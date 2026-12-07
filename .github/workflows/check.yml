@@ -20,7 +20,6 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 60
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       WW_CHECK_CI: "1"
       WW_CHECK_DERIVED_DATA: build/check
     steps:
@@ -29,8 +28,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # Select Xcode 27.2 machine-wide (not just DEVELOPER_DIR): the test host is launched outside
+      # this shell, and tests that call /usr/bin/nm must resolve the same toolchain.
+      - name: Select Xcode 27.2
+        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+
       - name: Show toolchain
         run: |
+          xcode-select --print-path
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
 
