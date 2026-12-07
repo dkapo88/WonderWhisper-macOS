@@ -11,6 +11,10 @@ struct SettingsWindowTests {
     #expect(SettingsTab.Integration.allCases.map(\.title) == ["Codex", "Beeper", "Hermes"])
   }
 
+  @Test func settingsSidebarListsEveryPageOnceInOrder() {
+    #expect(SettingsTab.sidebarGroups.flatMap { $0 } == SettingsTab.allCases)
+  }
+
   @Test func shortcutOwnerIgnoresTheFlowBeingEdited() {
     let assignments: [ShortcutFlow: HotkeyManager.Selection] = [
       .dictation: .fnGlobe,

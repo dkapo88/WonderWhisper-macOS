@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Root of the Settings window (Cmd+,): one toolbar tab per area, each a grouped form.
+/// Root of the Settings window (Cmd+,): a sidebar of pages beside the selected page, each a
+/// grouped form. The window title follows the selected page.
 struct SettingsRootView: View {
   @ObservedObject var vm: DictationViewModel
   @ObservedObject var router: SettingsRouter = .shared
@@ -8,15 +9,18 @@ struct SettingsRootView: View {
   @Environment(\.openWindow) private var openWindow
 
   var body: some View {
-    TabView(selection: $router.selectedTab) {
-      ForEach(SettingsTab.allCases) { tab in
-        pane(for: tab)
-          .tabItem { Label(tab.title, systemImage: tab.systemImage) }
-          .tag(tab)
-      }
-    }
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      noticeBar
+    NavigationSplitView {
+      SettingsSidebar(selection: $router.selectedTab)
+        .navigationSplitViewColumnWidth(DesignTokens.Width.settingsSidebar)
+        .toolbar(removing: .sidebarToggle)
+    } detail: {
+      pane(for: router.selectedTab)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.Palette.windowBackground)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+          noticeBar
+        }
+        .navigationTitle(router.selectedTab.title)
     }
     .frame(
       width: DesignTokens.Width.settingsWindow,
@@ -76,5 +80,35 @@ struct SettingsRootView: View {
       .background(.bar)
       .overlay(alignment: .top) { Divider() }
     }
+  }
+}
+
+/// The Settings window's page list: one `SidebarItem` per page, in `SettingsTab.sidebarGroups`.
+struct SettingsSidebar: View {
+  @Binding var selection: SettingsTab
+
+  var body: some View {
+    List(selection: optionalSelection) {
+      ForEach(Array(SettingsTab.sidebarGroups.enumerated()), id: \.offset) { _, group in
+        Section {
+          ForEach(group) { tab in
+            SidebarItem(tab.title, systemImage: tab.systemImage)
+              .tag(tab)
+          }
+        }
+      }
+    }
+    .listStyle(.sidebar)
+    .accessibilityLabel("Settings pages")
+  }
+
+  /// `List` selection is optional; clicking empty space must not clear the page.
+  private var optionalSelection: Binding<SettingsTab?> {
+    Binding(
+      get: { selection },
+      set: { newValue in
+        if let newValue { selection = newValue }
+      }
+    )
   }
 }

@@ -28,12 +28,12 @@ struct StatusBadge: View {
 
     var tint: Color {
       switch self {
-      case .ok: return .green
-      case .warning: return .orange
-      case .error: return .red
+      case .ok: return DesignTokens.Palette.success
+      case .warning: return DesignTokens.Palette.warning
+      case .error: return DesignTokens.Palette.error
       case .neutral: return .secondary
       case .info: return Color(nsColor: .systemGray)
-      case .experimental: return .orange
+      case .experimental: return DesignTokens.Palette.experimental
       }
     }
   }
@@ -54,7 +54,7 @@ struct StatusBadge: View {
       Image(systemName: kind.symbol)
         .foregroundStyle(kind.tint)
     }
-    .font(.callout)
+    .font(DesignTokens.Typography.secondary)
     .labelStyle(.titleAndIcon)
     .accessibilityElement(children: .combine)
   }

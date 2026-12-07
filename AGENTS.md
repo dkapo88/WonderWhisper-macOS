@@ -142,13 +142,17 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
 ## Feature Scope & Providers
 - The main window sidebar holds work surfaces only, grouped as Library (History, Meetings),
   Modes (Dictation, Command), Agents (Hermes chat) and Tools (Vocabulary, Compare).
-  Configuration lives in a native Settings window (Cmd+, / menu bar "Settings…") with tabs
-  General, Transcription, Models, Audio, Meetings, Shortcuts, Integrations (Codex, Beeper,
-  Hermes connection) and Permissions. Settings surfaces use `SettingsPage` (grouped `Form`) and
-  the shared components (`StatusBadge`, `APIKeyRow`, `NumberStepperRow`, `ModelPickerRow`,
-  `FolderPickerRow`) plus `DesignTokens` spacing/radius and `OverlayPalette` for floating
-  surfaces; new settings should follow that pattern. `SettingsRouter.shared.show(_:)` opens a
-  specific tab. Moving a control never changes its UserDefaults/Keychain key. Scratchpad, Pro
+  Configuration lives in a native Settings window (Cmd+, / menu bar "Settings…") with a
+  sidebar of pages (`SettingsTab.sidebarGroups`): General; Transcription, Models, Audio;
+  Meetings, Shortcuts; Integrations (Codex, Beeper, Hermes connection) and Permissions. Settings
+  surfaces use `SettingsPage` (grouped `Form`) and the shared components (`SettingsRow`,
+  `SettingsToggleRow`, `InfoButton`, `StatusBadge`, `APIKeyRow`, `NumberStepperRow`,
+  `ModelPickerRow`, `FolderPickerRow`); other surfaces use `CardSurface`, `SectionHeader`,
+  `PillChip`, `EmptyStateView` and `SidebarItem`. All take values from `DesignTokens` (spacing,
+  radii, type, colour roles); `OverlayPalette` covers floating surfaces until they move onto the
+  tokens. Text budget: one title and at most one short subtitle per row; longer help goes in an
+  `InfoButton`, not a footer. General (`GeneralSettingsPane`) is the exemplar page; new settings
+  should follow it (issue #54). `SettingsRouter.shared.show(_:)` opens a specific page. Moving a control never changes its UserDefaults/Keychain key. Scratchpad, Pro
   mode, and file transcription workflows have been removed; keep new work within these surfaces.
 - Transcription uses Groq Whisper Large V3 Turbo through stable file upload (legacy engine ID `groq-streaming`), local Parakeet (`parakeet-local`), local Qwen3-ASR 0.6B (`qwen-local`, MLX, offline file decode only), Soniox V6 (`soniox-streaming`, `stt-rt-v6`), OpenRouter speech-to-text models (`openrouter-transcription`), or xAI Grok Speech-to-Text (`xai-stt`). Users pick the engine in **Settings → Transcription**; default is Parakeet. Parakeet runs English Parakeet Unified (default) or multilingual Parakeet Ultra (`parakeet.version`), and Unified rescores toward the Vocabulary list via FluidAudio CTC boosting (`ParakeetVocabularyBoosting`). Do not reintroduce other providers without explicitly updating this document. Qwen is dictation-only and is not a meeting engine.
 - Meetings retain separate microphone and system-audio capture tracks. System audio comes from a
@@ -405,6 +409,10 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-07: Settings window moved from 8 toolbar tabs to a sidebar of pages; added colour,
+  type and layout tokens and shared components (`SettingsRow`, `InfoButton`, `CardSurface`,
+  `PillChip`, `EmptyStateView`, `SidebarItem`); General rebuilt on them as the exemplar, with
+  long help moved behind info buttons (issue #54, phase 1).
 - 2026-12-07: Added `Scripts/check.sh` as the single check before every push: secret scan, Python
   script tests, Debug build and full test suite, with a pass/fail summary (#47).
 - 2026-11-09: Added persistent meeting Discard with safe confirmation; resumed discard restores

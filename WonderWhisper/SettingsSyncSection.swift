@@ -5,21 +5,28 @@ struct SettingsSyncSection: View {
   @ObservedObject var sync: SettingsSyncService
   @State private var confirmsRepair = false
 
+  /// What travels and what stays per Mac, shown behind the toggle's info button.
+  static let syncScopeMessage = "Vocabulary, prompts, models, shortcuts and preferences match "
+    + "on every Mac signed in to your iCloud account. API keys stay in each Mac's Keychain and "
+    + "are never synced, so add them on every Mac. Microphones, folders, integration "
+    + "connections and history also stay on each Mac. Settings are stored in iCloud Drive › "
+    + "WonderWhisper › settings.json."
+
   static let recoveryMessage = "This Mac's settings will replace the selected iCloud copies "
     + "on all Macs. Previous copies are backed up next to settings.json before they are replaced."
 
   var body: some View {
     Section {
-      Toggle(isOn: enabledBinding) {
-        Text("Sync settings with iCloud")
-        Text("Vocabulary, prompts, models, shortcuts and preferences match on every Mac "
-          + "signed in to your iCloud account.")
-      }
+      SettingsToggleRow(
+        "Sync settings with iCloud",
+        subtitle: "Prompts, vocabulary, shortcuts and preferences.",
+        info: Self.syncScopeMessage,
+        isOn: enabledBinding
+      )
       .disabled(!sync.isICloudAvailable && !sync.isEnabled)
 
       if !sync.isICloudAvailable {
-        StatusBadge(.warning, "iCloud Drive is off on this Mac. Turn it on in System Settings → "
-          + "your Apple Account → iCloud → iCloud Drive.")
+        StatusBadge(.warning, "Turn on iCloud Drive in System Settings to sync.")
       } else if sync.isEnabled {
         LabeledContent {
           Button("Sync Now") {
@@ -57,11 +64,6 @@ struct SettingsSyncSection: View {
       }
     } header: {
       Text("iCloud")
-    } footer: {
-      Text("API keys stay in each Mac's Keychain and are never synced, so add them on every Mac. "
-        + "Microphones, folders, integration connections and history also stay per Mac. "
-        + "Settings are stored in iCloud Drive → WonderWhisper → settings.json.")
-        .settingsFootnote()
     }
     .alert(
       "iCloud already has WonderWhisper settings",

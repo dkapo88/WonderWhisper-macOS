@@ -1,15 +1,29 @@
 import AppKit
 import Foundation
+import ScreenCaptureKit
 import SwiftUI
 import Testing
 @testable import WonderWhisper
 
-/// Renders the main screens offscreen to PNG (dark mode) for visual review. Opt-in: runs only
-/// when `WW_RENDER_DIR` is set, e.g.
+/// Renders the main screens offscreen to PNG for visual review, once per appearance. Opt-in: runs
+/// only when `WW_RENDER_DIR` is set, e.g.
 /// `TEST_RUNNER_WW_RENDER_DIR=/path xcodebuild test -only-testing:WonderWhisperTests/UIRenderSnapshotTests`.
+/// `WW_RENDER_APPEARANCES` picks the appearances (`dark`, `light` or `dark,light`, the default);
+/// each image name ends in `-dark` or `-light`.
 @MainActor
 struct UIRenderSnapshotTests {
   private static let outputDirectory = ProcessInfo.processInfo.environment["WW_RENDER_DIR"]
+  private static let appearances: [ColorScheme] = {
+    let raw = ProcessInfo.processInfo.environment["WW_RENDER_APPEARANCES"] ?? "dark,light"
+    let schemes = raw.split(separator: ",").compactMap { name -> ColorScheme? in
+      switch name.trimmingCharacters(in: .whitespaces) {
+      case "dark": return .dark
+      case "light": return .light
+      default: return nil
+      }
+    }
+    return schemes.isEmpty ? [.dark, .light] : schemes
+  }()
 
   @Test(.enabled(if: outputDirectory != nil))
   func renderScreens() async throws {
@@ -21,7 +35,10 @@ struct UIRenderSnapshotTests {
     let vm = try await liveViewModel()
 
     // Taller than the real window so each pane renders top to bottom in one image.
-    let settingsSize = CGSize(width: DesignTokens.Width.settingsWindow, height: 1500)
+    let settingsSize = CGSize(
+      width: DesignTokens.Width.settingsWindow - DesignTokens.Width.settingsSidebar,
+      height: 1500
+    )
     let router = SettingsRouter.shared
     let panes: [(String, AnyView)] = [
       ("settings-1-general", AnyView(GeneralSettingsPane(vm: vm))),
@@ -35,6 +52,25 @@ struct UIRenderSnapshotTests {
       ("settings-6-shortcuts", AnyView(ShortcutsSettingsPane(vm: vm))),
       ("settings-8-permissions", AnyView(PermissionsView()))
     ]
+    // The whole Settings window, chrome and sidebar included, at its real size.
+    let tabs: [SettingsTab] = [.general, .audio]
+    let originalTab = router.selectedTab
+    for tab in tabs {
+      router.selectedTab = tab
+      try await render(
+        AnyView(SettingsRootView(vm: vm)),
+        size: CGSize(
+          width: DesignTokens.Width.settingsWindow,
+          height: DesignTokens.Width.settingsWindowHeight
+        ),
+        to: directory,
+        name: "settings-window-\(tab.rawValue)",
+        includeTitlebar: true,
+        composited: true
+      )
+    }
+    router.selectedTab = originalTab
+
     for (name, view) in panes {
       try await render(view, size: settingsSize, to: directory, name: name)
     }
@@ -101,7 +137,30 @@ struct UIRenderSnapshotTests {
     size: CGSize,
     to directory: String,
     name: String,
-    includeTitlebar: Bool = false
+    includeTitlebar: Bool = false,
+    composited: Bool = false
+  ) async throws {
+    for scheme in Self.appearances {
+      try await render(
+        view,
+        size: size,
+        to: directory,
+        name: "\(name)-\(scheme == .dark ? "dark" : "light")",
+        includeTitlebar: includeTitlebar,
+        composited: composited,
+        scheme: scheme
+      )
+    }
+  }
+
+  private func render(
+    _ view: AnyView,
+    size: CGSize,
+    to directory: String,
+    name: String,
+    includeTitlebar: Bool,
+    composited: Bool,
+    scheme: ColorScheme
   ) async throws {
     let styleMask: NSWindow.StyleMask = includeTitlebar
       ? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -113,19 +172,32 @@ struct UIRenderSnapshotTests {
       defer: false
     )
     window.isReleasedWhenClosed = false
-    window.appearance = NSAppearance(named: .darkAqua)
-    let host = NSHostingView(rootView: view.preferredColorScheme(.dark))
+    window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+    let host = NSHostingView(rootView: view.preferredColorScheme(scheme))
     host.frame = NSRect(origin: .zero, size: size)
     if includeTitlebar {
-      let controller = NSHostingController(rootView: view.preferredColorScheme(.dark))
+      let controller = NSHostingController(rootView: view.preferredColorScheme(scheme))
       window.contentViewController = controller
       window.setContentSize(size)
     } else {
       window.contentView = host
     }
+    // A composited capture reads the window server's image, which is the only way materials
+    // such as the vibrant sidebar render. It needs screen capture access already granted (it
+    // never asks) and keeps the window off every display; otherwise the view is drawn directly.
+    let usesWindowServer = composited && CGPreflightScreenCaptureAccess()
     window.orderFrontRegardless()
-    window.alphaValue = 0.01
+    window.alphaValue = usesWindowServer ? 1 : 0.01
     try await Task.sleep(nanoseconds: includeTitlebar ? 2_500_000_000 : 1_200_000_000)
+
+    if usesWindowServer, let image = try await windowServerImage(of: window) {
+      window.orderOut(nil)
+      window.close()
+      let rep = NSBitmapImageRep(cgImage: image)
+      let url = URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")
+      try rep.representation(using: .png, properties: [:])?.write(to: url)
+      return
+    }
 
     guard let target = includeTitlebar ? window.contentView?.superview : window.contentView else {
       return
@@ -137,5 +209,26 @@ struct UIRenderSnapshotTests {
     window.close()
     let url = URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")
     try rep.representation(using: .png, properties: [:])?.write(to: url)
+  }
+
+  private func windowServerImage(of window: NSWindow) async throws -> CGImage? {
+    let content = try await SCShareableContent.excludingDesktopWindows(
+      false,
+      onScreenWindowsOnly: false
+    )
+    guard let scWindow = content.windows.first(where: {
+      $0.windowID == CGWindowID(window.windowNumber)
+    }) else { return nil }
+    let filter = SCContentFilter(desktopIndependentWindow: scWindow)
+    let configuration = SCStreamConfiguration()
+    let scale = window.backingScaleFactor
+    configuration.width = Int(scWindow.frame.width * scale)
+    configuration.height = Int(scWindow.frame.height * scale)
+    configuration.showsCursor = false
+    configuration.ignoreShadowsSingleWindow = true
+    return try await SCScreenshotManager.captureImage(
+      contentFilter: filter,
+      configuration: configuration
+    )
   }
 }
