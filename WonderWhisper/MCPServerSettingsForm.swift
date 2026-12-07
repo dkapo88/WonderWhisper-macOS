@@ -50,7 +50,6 @@ struct MCPServerSettingsForm: View {
             .textFieldStyle(.roundedBorder)
             .frame(width: 80)
             .onSubmit(applyPort)
-            .accessibilityLabel("Port")
           if portText != String(controller.port) {
             Button("Apply", action: applyPort)
           }
@@ -125,7 +124,6 @@ struct MCPServerSettingsForm: View {
               .textSelection(.enabled)
               .lineLimit(1)
               .truncationMode(.middle)
-              .accessibilityLabel(isTokenRevealed ? "Access token" : "Access token, hidden")
             Button(isTokenRevealed ? "Hide" : "Reveal") { isTokenRevealed.toggle() }
             Button("Copy") { controller.copyToPasteboard(token) }
               .accessibilityLabel("Copy access token")
@@ -174,7 +172,6 @@ struct MCPServerSettingsForm: View {
           .frame(width: 260)
           .onSubmit { controller.setTailscaleHostname(hostnameText) }
           .onChange(of: hostnameText) { _, value in controller.setTailscaleHostname(value) }
-          .accessibilityLabel("Tailscale hostname")
       } label: {
         Text("Tailscale hostname")
         Text(controller.tailscaleHostnameIsInvalid
