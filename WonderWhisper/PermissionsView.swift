@@ -62,9 +62,7 @@ struct PermissionsView: View {
       _ = CGRequestScreenCaptureAccess()
       refreshAfterDelay()
     case .accessibility:
-      let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-      let options: CFDictionary = [key: true] as CFDictionary
-      _ = AXIsProcessTrustedWithOptions(options)
+      _ = AccessibilityTrust.requestIfNeeded()
       refreshAfterDelay()
     case .inputMonitoring:
       _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
