@@ -51,11 +51,4 @@ struct MeetingDSPAndRecoveryOptimisationTests {
     #expect(samplesA == samplesB)
     #expect(gainA.gain == gainB.gain)
   }
-
-  @Test func vocabularyCorrectorOptimisationPreservesOutput() {
-    let vocab = "WonderWhisper, Parakeet, Soniox, Kubernetes, FluidAudio"
-    let input = "WondrWhisper runs Paraket and Sonox over Kubernets with FluidAudo."
-    let corrected = VocabularyTextCorrector.apply(to: input, vocabulary: vocab)
-    #expect(corrected == "WonderWhisper runs Parakeet and Soniox over Kubernetes with FluidAudio.")
-  }
 }

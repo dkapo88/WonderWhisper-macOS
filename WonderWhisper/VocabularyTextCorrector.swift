@@ -1,59 +1,33 @@
 import Foundation
 
 enum VocabularyTextCorrector {
-  private static let wordRegex = try! NSRegularExpression(pattern: #"[A-Za-z][A-Za-z'’-]*"#)
-
-  private struct IndexedTerm {
-    let term: String
-    let normalized: String
-    let scalars: [UInt32]
-  }
-
   static func apply(to text: String, vocabulary: String) -> String {
     let terms = parseVocabulary(vocabulary)
       .filter { !$0.contains(" ") && !$0.contains("\t") }
     guard !terms.isEmpty, !text.isEmpty else { return text }
 
-    // Pre-normalize and bucket terms by first scalar once instead of linearly scanning
-    // every term for every matched word. Terms shorter than 4 normalized chars never match.
-    var termsByFirst: [UInt32: [IndexedTerm]] = [:]
-    for term in terms {
-      let n = normalized(term)
-      guard n.count >= 4 else { continue }
-      let scalars = n.unicodeScalars.map(\.value)
-      guard let first = scalars.first else { continue }
-      termsByFirst[first, default: []].append(
-        IndexedTerm(term: term, normalized: n, scalars: scalars)
-      )
+    // Pre-normalize the term list once instead of recomputing normalized(term) for every
+    // (matched word x term) pair. Terms shorter than 4 normalized chars can never match.
+    let normalizedTerms: [(term: String, normalized: String)] = terms.compactMap {
+      let n = normalized($0)
+      return n.count >= 4 ? (term: $0, normalized: n) : nil
     }
-    guard !termsByFirst.isEmpty else { return text }
+    guard !normalizedTerms.isEmpty else { return text }
+
+    let pattern = #"[A-Za-z][A-Za-z'’-]*"#
+    guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
 
     let nsText = text as NSString
-    let matches = wordRegex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-    guard !matches.isEmpty else { return text }
+    let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+    var corrected = text
 
-    var previousRow: [Int] = []
-    var currentRow: [Int] = []
-    var replacements: [(NSRange, String)] = []
-
-    for match in matches {
+    for match in matches.reversed() {
       let word = nsText.substring(with: match.range)
-      if let replacement = bestReplacement(
-        for: word,
-        termsByFirst: termsByFirst,
-        previousRow: &previousRow,
-        currentRow: &currentRow
-      ) {
-        replacements.append((match.range, replacement))
-      }
+      guard let replacement = bestReplacement(for: word, vocabularyTerms: normalizedTerms) else { continue }
+      corrected = (corrected as NSString).replacingCharacters(in: match.range, with: replacement)
     }
 
-    guard !replacements.isEmpty else { return text }
-    let mutable = NSMutableString(string: text)
-    for (range, replacement) in replacements.reversed() {
-      mutable.replaceCharacters(in: range, with: replacement)
-    }
-    return mutable as String
+    return corrected
   }
 
   private static func parseVocabulary(_ vocabulary: String) -> [String] {
@@ -72,33 +46,20 @@ enum VocabularyTextCorrector {
     return result
   }
 
-  private static func bestReplacement(
-    for word: String,
-    termsByFirst: [UInt32: [IndexedTerm]],
-    previousRow: inout [Int],
-    currentRow: inout [Int]
-  ) -> String? {
+  private static func bestReplacement(for word: String, vocabularyTerms: [(term: String, normalized: String)]) -> String? {
     let normalizedWord = normalized(word)
     guard normalizedWord.count >= 4 else { return nil }
     guard !commonWords.contains(normalizedWord) else { return nil }
 
-    let wordScalars = normalizedWord.unicodeScalars.map(\.value)
-    guard let first = wordScalars.first, let bucket = termsByFirst[first] else { return nil }
-
     var best: (term: String, distance: Int)?
-    for entry in bucket {
-      let termScalars = entry.scalars
-      guard abs(wordScalars.count - termScalars.count) <= 2 else { continue }
-      guard normalizedWord != entry.normalized else { continue }
+    for entry in vocabularyTerms {
+      let normalizedTerm = entry.normalized
+      guard abs(normalizedWord.count - normalizedTerm.count) <= 2 else { continue }
+      guard normalizedWord.first == normalizedTerm.first else { continue }
+      guard normalizedWord != normalizedTerm else { continue }
 
-      let limit = maxDistance(forLength: termScalars.count)
-      let distance = levenshtein(
-        wordScalars,
-        termScalars,
-        maxDistance: limit,
-        previous: &previousRow,
-        current: &currentRow
-      )
+      let distance = levenshtein(normalizedWord, normalizedTerm)
+      let limit = maxDistance(forLength: normalizedTerm.count)
       guard distance <= limit else { continue }
 
       if best == nil || distance < best!.distance {
@@ -127,43 +88,26 @@ enum VocabularyTextCorrector {
     "want", "were", "what", "when", "where", "which", "will", "with", "would", "your"
   ]
 
-  private static func levenshtein(
-    _ a: [UInt32],
-    _ b: [UInt32],
-    maxDistance: Int,
-    previous: inout [Int],
-    current: inout [Int]
-  ) -> Int {
-    let m = a.count
-    let n = b.count
-    if m == 0 { return n }
-    if n == 0 { return m }
+  private static func levenshtein(_ lhs: String, _ rhs: String) -> Int {
+    let a = Array(lhs)
+    let b = Array(rhs)
+    if a.isEmpty { return b.count }
+    if b.isEmpty { return a.count }
 
-    let rowWidth = n + 1
-    if previous.count < rowWidth {
-      previous = Array(repeating: 0, count: rowWidth)
-      current = Array(repeating: 0, count: rowWidth)
-    }
-    for j in 0...n { previous[j] = j }
+    var previous = Array(0...b.count)
+    var current = Array(repeating: 0, count: b.count + 1)
 
-    for i in 1...m {
+    for i in 1...a.count {
       current[0] = i
-      var rowMin = i
-      let ai = a[i - 1]
-      for j in 1...n {
-        let substitution = previous[j - 1] + (ai == b[j - 1] ? 0 : 1)
+      for j in 1...b.count {
+        let substitution = previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1)
         let insertion = current[j - 1] + 1
         let deletion = previous[j] + 1
-        let cell = min(substitution, insertion, deletion)
-        current[j] = cell
-        if cell < rowMin { rowMin = cell }
-      }
-      if rowMin > maxDistance {
-        return maxDistance + 1
+        current[j] = min(substitution, insertion, deletion)
       }
       swap(&previous, &current)
     }
 
-    return previous[n]
+    return previous[b.count]
   }
 }
