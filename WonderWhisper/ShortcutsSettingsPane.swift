@@ -14,8 +14,11 @@ struct ShortcutsSettingsPane: View {
       } header: {
         Text("Activation keys")
       } footer: {
-        Text("Each key can drive one flow. Keys used elsewhere are labeled and unavailable.")
-          .settingsFootnote()
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall) {
+          Text("Each key can drive one flow. Keys used elsewhere are labeled and unavailable.")
+          Text(ExperimentalBadge.explanation)
+        }
+        .settingsFootnote()
       }
 
       Section {
@@ -45,10 +48,16 @@ struct ShortcutsSettingsPane: View {
           .disabled(owner != nil)
       }
     } label: {
-      Text(flow.title)
+      if flow.isExperimental {
+        ExperimentalTitle(title: flow.title)
+      } else {
+        Text(flow.title)
+      }
       Text(flow.detail)
     }
-    .accessibilityLabel("\(flow.title) shortcut")
+    .accessibilityLabel(
+      flow.isExperimental ? "\(flow.title) shortcut, experimental" : "\(flow.title) shortcut"
+    )
   }
 
   private var assignments: [ShortcutFlow: HotkeyManager.Selection] {

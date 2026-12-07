@@ -115,8 +115,10 @@ private func makeRuntime(
   )
 }
 
+/// Returns as soon as `condition` holds. The timeout only bounds a hung test, so it is generous:
+/// 5 s ran out under full-suite load with other test runs on the same Mac.
 private func waitUntil(
-  timeout: TimeInterval = 5,
+  timeout: TimeInterval = 30,
   _ condition: () async -> Bool
 ) async -> Bool {
   let deadline = Date().addingTimeInterval(timeout)

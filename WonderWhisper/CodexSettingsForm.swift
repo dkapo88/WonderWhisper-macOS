@@ -41,7 +41,7 @@ struct CodexSettingsForm: View {
           Text("Uses Codex's local App Server. No API key needed.")
         }
       } header: {
-        Text("Codex")
+        ExperimentalTitle(title: "Codex")
       }
 
       Section {

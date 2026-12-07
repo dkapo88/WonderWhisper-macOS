@@ -10,12 +10,35 @@ struct AppConfig {
     /// the Beeper chat list has been clobbered by a test fixture this way before.
     /// It is a `SyncProvenanceUserDefaults`, which drops writes to synced keys made as a side
     /// effect of applying settings received through iCloud sync.
+    /// The suite is per test process: several test runs on one Mac (parallel worktrees) shared
+    /// one suite before, and each wiped it at load under the others' feet.
     static let defaults: UserDefaults = {
-        let suite = isTestRun ? "com.danekapoor.hermeswhisper.tests" : nil
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let suite = isTestRun ? testDefaultsSuitePrefix + "\(pid)" : nil
         guard let store = SyncProvenanceUserDefaults(suiteName: suite) else { return .standard }
-        if let suite { store.removePersistentDomain(forName: suite) }
+        if let suite {
+            store.removePersistentDomain(forName: suite)
+            removeStaleTestDefaults(using: store)
+        }
         return store
     }()
+
+    private static let testDefaultsSuitePrefix = "com.danekapoor.hermeswhisper.tests."
+
+    /// Drops the scratch suites of test processes that have exited, so they do not pile up.
+    private static func removeStaleTestDefaults(using store: UserDefaults) {
+        let preferences = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Preferences", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: preferences.path)) ?? []
+        let prefix = testDefaultsSuitePrefix
+        for name in names where name.hasPrefix(prefix) && name.hasSuffix(".plist") {
+            let suite = String(name.dropLast(".plist".count))
+            guard let pid = Int32(suite.dropFirst(prefix.count)),
+                  kill(pid, 0) != 0, errno == ESRCH else { continue }
+            store.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: preferences.appendingPathComponent(name))
+        }
+    }
 
     /// True when running inside the unit-test host.
     static let isTestRun: Bool = NSClassFromString("XCTestCase") != nil
