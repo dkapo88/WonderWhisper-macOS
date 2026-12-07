@@ -33,7 +33,7 @@ page.
 | Spacing | `xxSmall` / `xSmall` / `small` / `medium` / `large` / `xLarge` | 4 / 8 / 12 / 16 / 24 / 32 | Gaps within a row use 4 to 8, padding inside a card 16, gaps between cards 24 |
 | Radius | `control` | 6 | Inline controls |
 | | `card` | 10 | Cards, grouped content |
-| | `panel` | 16 | Floating overlays only, until they move onto `card` |
+| | `panel` | 16 | Floating windows over other apps (streaming preview, Hermes panel, live meeting panel) |
 | Type | `pageTitle` | `.title2` semibold | One heading per page (meeting title) |
 | | `headline` | `.headline` | Section titles |
 | | `body` | `.body` | Row titles, body text |
@@ -46,7 +46,7 @@ page.
 | | `success` | green | Saved, enabled |
 | | `warning`, `experimental` | orange | Needs attention, experimental features |
 | Width | `settingsWindow` × `settingsWindowHeight` | 840 × 620 | Settings window, sidebar included |
-| | `settingsSidebar` | 200 | Settings sidebar column |
+| | `settingsSidebar` | 172 | Settings sidebar column (applied as a minimum width; the column width alone is ignored in the fixed window) |
 | | `settingsContent` | 720 | Readable width for forms and meeting text |
 
 The surfaces step from the sidebar (system material) to the window background to cards. The
@@ -68,6 +68,8 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 | `PillChip` | `PillChip.swift` | One key fact (key, date, app), optionally a button |
 | `EmptyStateView` | `EmptyStateView.swift` | Symbol, short title, at most one line, optional action |
 | `SidebarItem` | `SidebarItem.swift` | A row in the main window or Settings sidebar |
+| `MeetingNoteChip` | `MeetingCompanionComponents.swift` | A note the live meeting panel drew on (context cards, Ask answers) |
+| `.meetingPanelSurface()` | `MeetingCompanionComponents.swift` | Material on the panel radius with a hairline, for the live meeting panel and toast |
 
 ## Layout
 
@@ -79,6 +81,11 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 - **Meetings:** the list is grouped by day, each row a title plus one metadata line. The meeting
   page has a title, chips, attendees and speakers, then Notes / Transcript for finished
   meetings with notes.
+- **Floating overlays:** the streaming preview draws from `OverlayPalette` (a dark surface that
+  sits over any app). The dictation recording bar is being replaced separately (#68). The Hermes response panel and the live meeting panel
+  are system material on `Radius.panel` with token type and spacing. The live meeting header
+  keeps the title on the controls row when it fits and gives it its own row otherwise, so the
+  meeting name is whole at the 300 pt minimum.
 
 ## Checking a change
 
@@ -91,13 +98,15 @@ TEST_RUNNER_WW_RENDER_DIR=/path/to/out xcodebuild -project WonderWhisper.xcodepr
   test -only-testing:WonderWhisperTests/UIRenderSnapshotTests
 ```
 
+`renderOverlays` (in the same suite) and `LiveMeetingRenderTests` render the floating overlays
+and each live meeting tab at its default and minimum sizes, with made-up data and no overlay
+controller running.
+
 `WW_RENDER_APPEARANCES=dark` (or `light`) limits the appearances. When screen capture access is
 already granted, window renders are window-server composites, so materials such as the sidebar
 show. They never ask for access. Keep output folders out of Git (`ui-audit/` is ignored).
 
 ## Still to move onto the system
 
-- The Transcription, Models, Meetings and Integrations settings pages, after the PRs that touch
-  them land.
-- The live meeting window and companion, after the Ask tab lands.
-- The dictation pill, streaming preview and Hermes response panel (`OverlayPalette`).
+Nothing in issue #54. History's header still clips its Reprocess button at the 780 pt minimum
+and needs a layout change of its own.

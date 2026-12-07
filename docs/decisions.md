@@ -27,6 +27,8 @@ in [spec.md](spec.md).
 | Long help in an info popover | Footers and two-line subtitles | Most of the text on a page was help few people read twice; one click away keeps it without the noise. |
 | Notes / Transcript switch only for finished meetings with notes | A switch on live meetings too | Live transcript following (#37) stays exactly as it was. |
 | Rendered evidence (offscreen, composited when capture is already allowed) | Hands-on QA windows during the day | Opening Settings brings a window forward over the user's work; renders show the real views at real sizes in both appearances. |
+| Keep `Radius.panel` (16) for floating windows | Fold it into `card` (10) | The overlays sit beside system windows, whose corners are larger than a card's; 10 pt looked boxy next to them. |
+| Live meeting header on two rows only when the title would be cut | Always two rows, or truncate the title | One row keeps the panel short at the default size; the second row appears only when the meeting name would not fit beside the controls. |
 
 ## 2026-12-07: Read-only MCP server for meetings (issue #38)
 

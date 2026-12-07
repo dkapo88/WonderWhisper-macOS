@@ -389,7 +389,7 @@ enum HermesResponseWindowLayout {
 }
 
 @MainActor
-private final class HermesTextReplyDraft: ObservableObject {
+final class HermesTextReplyDraft: ObservableObject {
   @Published var text: String = ""
 }
 
@@ -1148,7 +1148,7 @@ private extension View {
   }
 }
 
-private struct HermesResponsePanelView: View {
+struct HermesResponsePanelView: View {
   var state: HermesResponseWindowState
   var isForeground: Bool
   @ObservedObject var textReplyDraft: HermesTextReplyDraft
@@ -1165,10 +1165,10 @@ private struct HermesResponsePanelView: View {
   var onOpenBeeper: () -> Void
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.small) {
       // The status line is context for the body you are about to read, not a footnote, so it
-      // groups tight to the header rather than taking the stack's full 14pt.
-      VStack(alignment: .leading, spacing: 6) {
+      // groups tight to the header rather than taking the stack's full spacing.
+      VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall) {
         header
         beeperStatusLine
       }
@@ -1180,7 +1180,7 @@ private struct HermesResponsePanelView: View {
       ScrollView {
         HermesMarkdownView(text: state.text, isHTML: state.isHTML)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.trailing, 4)
+          .padding(.trailing, DesignTokens.Spacing.xxSmall)
       }
       .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity)
       .layoutPriority(1)
@@ -1191,7 +1191,7 @@ private struct HermesResponsePanelView: View {
 
       actionRow
     }
-    .padding(18)
+    .padding(DesignTokens.Spacing.medium)
     .frame(
       minWidth: HermesResponseWindowLayout.minimumContentSize.width,
       idealWidth: HermesResponseWindowLayout.defaultContentSize.width,
@@ -1203,38 +1203,39 @@ private struct HermesResponsePanelView: View {
     )
     .background(
       (isForeground ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(Color(nsColor: .windowBackgroundColor).opacity(0.92))),
-      in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+      in: RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
     )
     .overlay {
       if !isForeground {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
+        RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
           .fill(Color.black.opacity(0.08))
           .allowsHitTesting(false)
       }
     }
     .overlay(
-      RoundedRectangle(cornerRadius: 8, style: .continuous)
+      RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
         .stroke(isForeground ? Color.accentColor.opacity(0.58) : Color.secondary.opacity(0.18), lineWidth: isForeground ? 2 : 1)
     )
   }
 
-  /// `waveform.and.sparkles` is a generic AI glyph, and a Beeper panel is a message from a
-  /// person. Source only — burst state stays in the status line, which can spell it
-  /// out; an icon cannot.
+  /// The source's own glyph, as on the minimised pill; a Beeper panel is a message from a
+  /// person, so it gets a single bubble. Source only — burst state stays in the status line,
+  /// which can spell it out; an icon cannot. (`waveform.and.sparkles`, used before, is not an
+  /// SF Symbol, so the header showed an empty slot.)
   private var headerGlyph: String {
     if state.isError { return "exclamationmark.triangle.fill" }
-    return state.beeperChat == nil ? "waveform.and.sparkles" : "bubble.left.fill"
+    return state.beeperChat == nil ? state.source.symbolName : "bubble.left.fill"
   }
 
   private var header: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
       Image(systemName: headerGlyph)
         .font(.title3)
-        .foregroundStyle(state.isError ? .red : .blue)
+        .foregroundStyle(state.isError ? DesignTokens.Palette.error : state.source.tint)
         .frame(width: 26, height: 26)
 
       Text(state.title)
-        .font(.headline)
+        .font(DesignTokens.Typography.headline)
         .lineLimit(1)
 
       Spacer()
@@ -1279,7 +1280,7 @@ private struct HermesResponsePanelView: View {
   @ViewBuilder
   private var beeperStatusLine: some View {
     if state.beeperChat != nil, let line = HermesBeeperStatusLine.line(newerCount: state.newerCount) {
-      HStack(spacing: 4) {
+      HStack(spacing: DesignTokens.Spacing.xxSmall) {
         // Secondary applies to the copy only. The link keeps the accent colour it needs to
         // read as clickable at all.
         Text(line).fontWeight(.medium)
@@ -1297,12 +1298,12 @@ private struct HermesResponsePanelView: View {
         .foregroundStyle(Color.accentColor)
         .pointerStyle(.link)
       }
-      .font(.caption)
+      .font(DesignTokens.Typography.caption)
     }
   }
 
   private var actionRow: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
       if state.beeperChat != nil {
         muteControl
       }
@@ -1383,7 +1384,7 @@ private struct HermesResponsePanelView: View {
   // has been opened once — and a shortcut on the Menu itself does not register cold either
   // (measured at 8942811: clipboard stayed empty until the menu had been opened). A plain
   // Button registers on first render, the same reason ⌘M works on the header's Minimize.
-  // It rides in .background so it claims none of actionRow's 10pt spacing.
+  // It rides in .background so it claims none of actionRow's spacing.
   private var copyRawShortcut: some View {
     Button("Copy Raw", action: onCopyRaw)
       .keyboardShortcut("c", modifiers: [.command, .shift])
@@ -1393,11 +1394,11 @@ private struct HermesResponsePanelView: View {
   }
 
   private var recordingIndicator: some View {
-    Label("Recording reply for this window", systemImage: "mic.fill")
-      .font(.caption.weight(.semibold))
+    Label("Recording reply", systemImage: "mic.fill")
+      .font(DesignTokens.Typography.caption.weight(.semibold))
       .foregroundColor(.accentColor)
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
+      .padding(.horizontal, DesignTokens.Spacing.small)
+      .padding(.vertical, DesignTokens.Spacing.xxSmall)
       .background(
         Capsule(style: .continuous)
           .fill(Color.accentColor.opacity(0.14))
@@ -1405,7 +1406,7 @@ private struct HermesResponsePanelView: View {
   }
 
   private var textReplyComposer: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
       HermesReplyTextView(
         text: $textReplyDraft.text,
         shouldFocus: true,
@@ -1419,35 +1420,30 @@ private struct HermesResponsePanelView: View {
         }
       )
         .frame(minHeight: 72, idealHeight: 90, maxHeight: 130)
-        .padding(6)
+        .padding(DesignTokens.Spacing.xSmall)
         .background(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
+          RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
             .fill(Color(nsColor: .textBackgroundColor).opacity(0.92))
         )
         .overlay(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .stroke(Color.secondary.opacity(0.18))
+          RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+            .stroke(DesignTokens.Palette.separator)
         )
 
-      HStack(spacing: 8) {
-        // One status slot, three states. Red is correct here and nowhere else in this panel: the
-        // line names the cause, the button below names the gesture. The idle copy replaces
-        // "Type a reply to this Hermes session.", which named Hermes on a message from Sam and on
-        // a Codex panel, and teaches the shortcut the composer actually implements.
+      HStack(spacing: DesignTokens.Spacing.xSmall) {
+        // One status slot: a failure or the in-flight state, empty when idle. Red is correct here
+        // and nowhere else in this panel: the line names the cause, the button names the gesture.
+        // The Return-to-send hint lives on Send Text's tooltip rather than as a third state.
         if let failure = state.replyFailure {
           Label(failure, systemImage: "exclamationmark.triangle.fill")
-            .font(.caption)
-            .foregroundStyle(.red)
+            .font(DesignTokens.Typography.caption)
+            .foregroundStyle(DesignTokens.Palette.error)
             .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
         } else if state.isSendingReply {
           // ponytail: static copy, no spinner. Add one only if real send latency makes it feel dead.
           Text("Sending…")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        } else {
-          Text("Return to send · ⇧Return for a new line.")
-            .font(.caption)
+            .font(DesignTokens.Typography.caption)
             .foregroundStyle(.secondary)
         }
         Spacer()
@@ -1469,17 +1465,13 @@ private struct HermesResponsePanelView: View {
           state.isSendingReply
             || textReplyDraft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         )
+        .help("Send (Return). ⇧Return adds a new line.")
       }
     }
-    .padding(10)
-    .background(
-      RoundedRectangle(cornerRadius: 8, style: .continuous)
-        .fill(Color.secondary.opacity(0.08))
-    )
   }
 }
 
-private struct HermesResponsePillView: View {
+struct HermesResponsePillView: View {
   var state: HermesResponseWindowState
   var onRestore: () -> Void
   @State private var isHovering = false

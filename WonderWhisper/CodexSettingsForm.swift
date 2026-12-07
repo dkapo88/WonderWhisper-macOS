@@ -10,17 +10,17 @@ struct CodexSettingsForm: View {
       Section {
         Toggle("Enable Codex voice tasks", isOn: $vm.codexEnabled)
 
-        LabeledContent {
+        SettingsRow(
+          "Task folder",
+          info: "New tasks go in a task folder inside today's date folder."
+        ) {
           TextField("Task folder", text: $vm.codexRootFolder, prompt: Text(CodexTaskDirectory.defaultRoot))
             .labelsHidden()
             .textFieldStyle(.roundedBorder)
             .frame(width: 280)
-        } label: {
-          Text("Task folder")
-          Text("New tasks go in a task folder inside today's date folder.")
         }
 
-        LabeledContent {
+        SettingsRow("Connection", info: "Uses Codex's local App Server. No API key needed.") {
           HStack(spacing: DesignTokens.Spacing.small) {
             if let status = vm.codexConnectionStatus {
               StatusBadge.connection(vm.codexConnectionSucceeded, status)
@@ -36,23 +36,22 @@ struct CodexSettingsForm: View {
             .disabled(isTestingConnection)
             .accessibilityLabel("Test Codex connection")
           }
-        } label: {
-          Text("Connection")
-          Text("Uses Codex's local App Server. No API key needed.")
         }
       } header: {
         ExperimentalTitle(title: "Codex")
       }
 
       Section {
-        Toggle(isOn: $vm.codexPostProcessingEnabled) {
-          Text("LLM post-processing")
-          Text("Clean the transcript with the Dictation prompt before sending.")
-        }
-        Toggle(isOn: $vm.codexClipboardContextEnabled) {
-          Text("Include copied text")
-          Text("Attach recently copied text to voice turns.")
-        }
+        SettingsToggleRow(
+          "LLM post-processing",
+          subtitle: "Cleans up with the Dictation prompt.",
+          isOn: $vm.codexPostProcessingEnabled
+        )
+        SettingsToggleRow(
+          "Include copied text",
+          subtitle: "Attaches recently copied text.",
+          isOn: $vm.codexClipboardContextEnabled
+        )
         NumberStepperRow(
           title: "Copied text freshness",
           value: $vm.codexClipboardTimeoutSeconds,
@@ -66,15 +65,18 @@ struct CodexSettingsForm: View {
       }
 
       Section {
-        Toggle(isOn: $vm.codexPinNewTasks) {
-          Text("Pin new tasks in Codex")
-          Text("Briefly opens the new task and uses Codex's Pin Task shortcut.")
-        }
-        Toggle(isOn: $vm.codexMonitorProjectlessTasks) {
-          Text("Monitor all projectless tasks")
-          Text("Shows newly completed replies from projectless tasks created in either app.")
-        }
-        LabeledContent {
+        SettingsToggleRow(
+          "Pin new tasks in Codex",
+          info: "Briefly opens the new task and uses Codex's Pin Task shortcut. Needs "
+            + "Accessibility permission.",
+          isOn: $vm.codexPinNewTasks
+        )
+        SettingsToggleRow(
+          "Monitor all projectless tasks",
+          subtitle: "Shows new replies from either app.",
+          isOn: $vm.codexMonitorProjectlessTasks
+        )
+        SettingsRow("Try it", subtitle: "Set the shortcut in Shortcuts.") {
           HStack(spacing: DesignTokens.Spacing.small) {
             if vm.codexIsSending {
               ProgressView().controlSize(.small)
@@ -89,16 +91,13 @@ struct CodexSettingsForm: View {
             }
             .disabled(!vm.codexEnabled || vm.codexIsSending)
           }
-        } label: {
-          Text("Try it")
-          Text("Set the Codex shortcut in Settings → Shortcuts.")
         }
       } header: {
-        Text("Tasks")
-      } footer: {
-        Text("Automatic pinning needs Accessibility permission. Codex's local APIs are "
-          + "experimental, so a Codex update may need a compatibility fix.")
-          .settingsFootnote()
+        SettingsSectionTitle(
+          "Tasks",
+          info: "Codex's local APIs are experimental, so a Codex update may need a "
+            + "compatibility fix."
+        )
       }
     }
   }

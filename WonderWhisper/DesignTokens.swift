@@ -24,8 +24,8 @@ enum DesignTokens {
     static let control: CGFloat = 6
     /// Cards and grouped content inside the main window.
     static let card: CGFloat = 10
-    /// Floating panels (overlay pill, companion, response windows). Folded into `card` when the
-    /// overlays move onto the system.
+    /// Floating windows over other apps: the streaming preview, Hermes response panel, live
+    /// meeting panel and its toast. Larger than `card` to match the system window corner.
     static let panel: CGFloat = 16
   }
 
@@ -68,8 +68,9 @@ enum DesignTokens {
     /// Fixed size of the Settings window content, sidebar included.
     static let settingsWindow: CGFloat = 840
     static let settingsWindowHeight: CGFloat = 620
-    /// The Settings window's sidebar column.
-    static let settingsSidebar: CGFloat = 200
+    /// The Settings window's sidebar column: the longest selected (bold) label, "Transcription",
+    /// in full at the Large sidebar size.
+    static let settingsSidebar: CGFloat = 172
     /// Popover text width for `InfoButton`.
     static let infoPopover: CGFloat = 280
   }

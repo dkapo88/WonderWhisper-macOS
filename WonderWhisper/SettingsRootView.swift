@@ -10,7 +10,10 @@ struct SettingsRootView: View {
 
   var body: some View {
     NavigationSplitView {
+      // The column width alone is ignored inside the fixed-size window (it stays at 144 pt and
+      // cuts "Transcription" short); a minimum width on the content is honoured.
       SettingsSidebar(selection: $router.selectedTab)
+        .frame(minWidth: DesignTokens.Width.settingsSidebar)
         .navigationSplitViewColumnWidth(DesignTokens.Width.settingsSidebar)
         .toolbar(removing: .sidebarToggle)
     } detail: {

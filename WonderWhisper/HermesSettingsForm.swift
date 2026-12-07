@@ -19,14 +19,14 @@ struct HermesSettingsForm: View {
     Section {
       Toggle("Enable Hermes agent", isOn: $vm.hermesAgentEnabled)
 
-      LabeledContent {
+      SettingsRow(
+        "API base URL",
+        info: "Local gateway or remote server. URLs ending in /v1 also work."
+      ) {
         TextField("API base URL", text: $vm.hermesBaseURLString, prompt: Text("https://…"))
           .labelsHidden()
           .textFieldStyle(.roundedBorder)
           .frame(width: 280)
-      } label: {
-        Text("API base URL")
-        Text("Local gateway or remote server. URLs ending in /v1 also work.")
       }
 
       APIKeyRow(
@@ -36,7 +36,7 @@ struct HermesSettingsForm: View {
         onSave: vm.saveHermesApiKey
       )
 
-      LabeledContent {
+      SettingsRow("Conversation prefix", info: "Prefix for new Hermes conversation names.") {
         TextField(
           "Conversation prefix",
           text: $vm.hermesConversationName,
@@ -45,19 +45,16 @@ struct HermesSettingsForm: View {
         .labelsHidden()
         .textFieldStyle(.roundedBorder)
         .frame(width: 200)
-      } label: {
-        Text("Conversation prefix")
-        Text("Prefix for new Hermes conversation names.")
       }
 
-      LabeledContent {
+      SettingsRow(
+        "Agent profile",
+        info: "Sent as the API model and checked by Test. Blank uses the server default."
+      ) {
         TextField("Agent profile", text: $vm.hermesProfileName, prompt: Text("Server default"))
           .labelsHidden()
           .textFieldStyle(.roundedBorder)
           .frame(width: 200)
-      } label: {
-        Text("Agent profile")
-        Text("Sent as the API model and checked by Test. Blank uses the server default.")
       }
 
       NumberStepperRow(
@@ -98,28 +95,29 @@ struct HermesSettingsForm: View {
       Toggle("Copied text", isOn: $vm.hermesClipboardContextEnabled)
       NumberStepperRow(
         title: "Copied text freshness",
-        subtitle: "Only included when the Hermes shortcut starts within this window.",
+        subtitle: "Only if copied this recently.",
         value: $vm.hermesClipboardTimeoutSeconds,
         range: HermesClipboardContextPolicy.minimumRetentionWindow
           ... HermesClipboardContextPolicy.maximumRetentionWindow,
         unit: "s"
       )
       .disabled(!vm.hermesClipboardContextEnabled)
-      Toggle(isOn: $vm.hermesPostProcessingEnabled) {
-        Text("LLM post-processing")
-        Text("Clean the transcript with the Dictation prompt before sending.")
-      }
+      SettingsToggleRow(
+        "LLM post-processing",
+        subtitle: "Cleans up with the Dictation prompt.",
+        isOn: $vm.hermesPostProcessingEnabled
+      )
     } header: {
-      Text("Context sent with voice turns")
-    } footer: {
-      Text("Set the Hermes shortcut in Settings → Shortcuts.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Context sent with voice turns",
+        info: "Set the Hermes shortcut in Settings → Shortcuts."
+      )
     }
   }
 
   private var setupSection: some View {
     Section {
-      LabeledContent {
+      SettingsRow("Setup prompt", subtitle: "Ask Hermes for this page's values.") {
         Button {
           HermesResponseClipboard.copyRaw(Self.hermesSetupPrompt)
           setupPromptCopied = true
@@ -133,9 +131,6 @@ struct HermesSettingsForm: View {
             systemImage: setupPromptCopied ? "checkmark" : "doc.on.doc"
           )
         }
-      } label: {
-        Text("Setup prompt")
-        Text("Give this to Hermes to get the values for this page.")
       }
       DisclosureGroup("Show prompt", isExpanded: $showsSetupPrompt) {
         Text(Self.hermesSetupPrompt)

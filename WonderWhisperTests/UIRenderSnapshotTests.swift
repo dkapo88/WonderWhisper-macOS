@@ -173,6 +173,111 @@ struct UIRenderSnapshotTests {
     }
   }
 
+  /// The floating overlays (streaming preview, Hermes response panel and its minimised pill) on a plain window background, with made-up text only. Builds the views
+  /// directly, never the overlay controllers, so nothing shows on screen and no view model runs:
+  /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderOverlays()`.
+  @Test(.enabled(if: outputDirectory != nil))
+  func renderOverlays() async throws {
+    let directory = try #require(Self.outputDirectory)
+    try FileManager.default.createDirectory(
+      atPath: directory,
+      withIntermediateDirectories: true
+    )
+
+    for (name, text) in [
+      ("overlay-preview", "Book the court for Thursday at seven and tell the group it's doubles."),
+      ("overlay-preview-empty", "")
+    ] {
+      let previewSize = CGSize(width: 400, height: 100)
+      try await render(
+        overlayStage(size: previewSize) {
+          let preview = TranscriptContentView(frame: NSRect(x: 0, y: 0, width: 400, height: 80))
+          preview.layoutSubtreeIfNeeded()
+          preview.setText(text)
+          let height = preview.preferredHeight()
+          preview.frame = NSRect(x: 0, y: (100 - height) / 2, width: 400, height: height)
+          let stage = NSView(frame: NSRect(origin: .zero, size: previewSize))
+          stage.addSubview(preview)
+          return stage
+        },
+        size: previewSize,
+        to: directory,
+        name: name,
+        composited: true
+      )
+    }
+
+    let hermes = HermesResponseWindowState(
+      source: .hermes,
+      title: "Hermes",
+      text: "## Court booked\n\nThursday 7pm is booked for **doubles**.\n\n"
+        + "- Court 3, 90 minutes\n- Reminder set for 6pm\n\nAnything else for the group?"
+    )
+    let beeper = HermesResponseWindowState(
+      source: .beeper,
+      title: "Padel group",
+      text: "Sounds good, see you all Thursday. Who's bringing balls?",
+      beeperChatID: "!sample:beeper.local",
+      newerCount: 2
+    )
+    let panelSize = HermesResponseWindowLayout.defaultContentSize
+    for (name, state, isComposerOpen) in [
+      ("overlay-hermes-panel", hermes, false),
+      ("overlay-beeper-panel-reply", beeper, true)
+    ] {
+      let draft = HermesTextReplyDraft()
+      draft.text = isComposerOpen ? "I'll bring them." : ""
+      try await render(
+        AnyView(
+          HermesResponsePanelView(
+            state: state,
+            isForeground: true,
+            textReplyDraft: draft,
+            isTextReplyVisible: isComposerOpen,
+            onCopyRaw: {},
+            onCopyFormatted: {},
+            onReply: {},
+            onToggleTextReply: {},
+            onCancelTextReply: {},
+            onSendTextReply: { _ in },
+            onMinimize: {},
+            onClose: {},
+            onMute: { _ in },
+            onOpenBeeper: {}
+          )
+          .padding(DesignTokens.Spacing.medium)
+          .background(DesignTokens.Palette.windowBackground)
+        ),
+        size: CGSize(width: panelSize.width + 32, height: panelSize.height + 32),
+        to: directory,
+        name: name,
+        composited: true
+      )
+    }
+
+    let pill = HermesResponseWindowLayout.pillSize
+    try await render(
+      AnyView(
+        HermesResponsePillView(state: beeper, onRestore: {})
+          .frame(width: pill.width + 48, height: pill.height + 32)
+          .background(DesignTokens.Palette.windowBackground)
+      ),
+      size: CGSize(width: pill.width + 48, height: pill.height + 32),
+      to: directory,
+      name: "overlay-hermes-pill",
+      composited: true
+    )
+  }
+
+  /// An AppKit overlay view centred on the window background, as a SwiftUI view for `render`.
+  private func overlayStage(size: CGSize, make: @escaping () -> NSView) -> AnyView {
+    AnyView(
+      AppKitStage(make: make)
+        .frame(width: size.width, height: size.height)
+        .background(DesignTokens.Palette.windowBackground)
+    )
+  }
+
   /// A coordinator over a scratch store holding three made-up meetings, newest selected.
   private func sampleMeetingCoordinator() async throws -> MeetingCoordinator {
     let root = FileManager.default.temporaryDirectory
@@ -300,7 +405,7 @@ struct UIRenderSnapshotTests {
     window.alphaValue = usesWindowServer ? 1 : 0.01
     try await Task.sleep(nanoseconds: includeTitlebar ? 2_500_000_000 : 1_200_000_000)
 
-    if usesWindowServer, let image = try await windowServerImage(of: window) {
+    if usesWindowServer, let image = try? await windowServerImage(of: window) {
       window.orderOut(nil)
       window.close()
       let rep = NSBitmapImageRep(cgImage: image)
@@ -341,4 +446,12 @@ struct UIRenderSnapshotTests {
       configuration: configuration
     )
   }
+}
+
+/// Hosts an AppKit view built on demand, so overlay views render through the SwiftUI path.
+private struct AppKitStage: NSViewRepresentable {
+  let make: () -> NSView
+
+  func makeNSView(context: Context) -> NSView { make() }
+  func updateNSView(_ nsView: NSView, context: Context) {}
 }

@@ -14,8 +14,7 @@ struct ParakeetModelCreditView: View {
       }
       .font(.caption)
     } label: {
-      Text("Credit")
-      Text(credit.summary)
+      SettingsRowLabel(title: "Credit", info: credit.summary)
     }
   }
 }

@@ -9,10 +9,11 @@ struct ModelsSettingsPane: View {
   var body: some View {
     SettingsPage {
       Section {
-        Toggle(isOn: $vm.simpleLLMEnabled) {
-          Text("Clean up transcripts with an LLM")
-          Text("Turn off to insert the raw transcription without formatting.")
-        }
+        SettingsToggleRow(
+          "Clean up transcripts with an LLM",
+          subtitle: "Off inserts the raw transcript.",
+          isOn: $vm.simpleLLMEnabled
+        )
       } header: {
         Text("Post-processing")
       }
@@ -29,7 +30,7 @@ struct ModelsSettingsPane: View {
   private var favoritesSection: some View {
     Section {
       if vm.favoriteOpenRouterModels.isEmpty {
-        Text("No favorites yet. Browse a catalog to add models.")
+        Text("No favorites yet.")
           .foregroundStyle(.secondary)
       } else {
         ForEach(vm.favoriteOpenRouterModels) { favorite in
@@ -41,11 +42,11 @@ struct ModelsSettingsPane: View {
         Button("Browse Models…") { showModelBrowser = true }
       }
     } header: {
-      Text("Favorite models")
-    } footer: {
-      Text("The active model is used for dictation and command cleanup. Favorites also appear "
-        + "in the meeting model pickers.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Favorite models",
+        info: "The active model is used for dictation and command cleanup. Favorites also "
+          + "appear in the meeting model pickers."
+      )
     }
   }
 
@@ -89,11 +90,11 @@ struct ModelsSettingsPane: View {
         onSave: vm.saveVercelGatewayKey
       )
     } header: {
-      Text("LLM gateways")
-    } footer: {
-      Text("Each favorite routes through the gateway it was added from, so you can mix both "
-        + "catalogs. Save a key for every gateway you use.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "LLM gateways",
+        info: "Each favorite routes through the gateway it was added from, so you can mix both "
+          + "catalogs. Save a key for every gateway you use."
+      )
     }
   }
 
@@ -114,14 +115,13 @@ struct ModelsSettingsPane: View {
           Text(mode.displayName).tag(mode)
         }
       } label: {
-        Text("Reasoning")
-        Text(vm.openrouterReasoning.detail)
+        SettingsRowLabel(title: "Reasoning", info: vm.openrouterReasoning.detail)
       }
     } header: {
-      Text("OpenRouter options")
-    } footer: {
-      Text("These apply to OpenRouter models only and are ignored for Vercel-routed models.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "OpenRouter options",
+        info: "These apply to OpenRouter models only and are ignored for Vercel-routed models."
+      )
     }
   }
 }
