@@ -343,7 +343,7 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   build, so any new integration must be justified and added here.
 
 ## Build, Test, and Development Commands
-**Single check:** run `Scripts/check.sh` before every push. It runs a grep-based secret scan of tracked files, the Python script tests, the Debug build and the full test suite with the standard flags below, prints a pass/fail summary with test counts, and exits non-zero on any failure. Derived data goes to `build/check` (override with `WW_CHECK_DERIVED_DATA`); `WW_CHECK_CI=1` builds without a signing identity and skips package macro validation, for CI runners. The individual commands below are for narrower runs.
+**Single check:** run `Scripts/check.sh` before every push. It runs a grep-based secret scan of tracked files, the Python script tests, the Debug build and the full test suite with the standard flags below, prints a pass/fail summary with test counts, and exits non-zero on any failure. Derived data goes to `build/check` (override with `WW_CHECK_DERIVED_DATA`); `WW_CHECK_CI=1` builds without a signing identity and skips package macro validation, for CI runners. CI (`.github/workflows/check.yml`, Xcode 27.2 on the `xcode-27` runner) runs the same script on every pull request; it is advisory, not a required check. The individual commands below are for narrower runs.
 
 Use `open "WonderWhisper.xcodeproj"` to launch Xcode. For a CLI build, run `xcodebuild -project "WonderWhisper.xcodeproj" -scheme "WonderWhisper" -configuration Debug -skipPackagePluginValidation build`. Execute tests with `xcodebuild -project "WonderWhisper.xcodeproj" -scheme "WonderWhisper" -destination 'platform=macOS' -skipPackagePluginValidation test`. To run a single test, use `xcodebuild -project "WonderWhisper.xcodeproj" -scheme "WonderWhisper" -destination 'platform=macOS' -skipPackagePluginValidation test -only-testing:WonderWhisperTests/WonderWhisperTests/testName`. After a successful script build, `open build/Build/Products/Debug/WonderWhisper.app` launches the latest artifact. The project uses Swift Testing framework (not XCTest) with `@Test` annotations. The `-skipPackagePluginValidation` flag is required because speech-swift pulls mlx-swift, whose unused CUDA plugin is blocked by Xcode until trusted. In the Xcode UI, enable the mlx-swift `CudaBuild` plugin when prompted (it is not used on Mac). MLX also needs the Metal toolchain: `xcodebuild -downloadComponent MetalToolchain` once per machine.
 
@@ -409,6 +409,8 @@ This repository includes Cursor-specific rules in `.cursor/rules/` covering proj
   it (with or without the `openai/` prefix), updated FluidAudio to 0.18.5, and added Nemotron
   Unified as an opt-in on-device multilingual dictation model (issue #32). Settings' Download
   fetches each Unified-backend model's own family and fails if its files are still missing.
+- 2026-12-07: Added the `check` GitHub Actions workflow running `Scripts/check.sh` on pull
+  requests (advisory) on Xcode 27.2 (#51).
 - 2026-12-07: Added `Scripts/check.sh` as the single check before every push: secret scan, Python
   script tests, Debug build and full test suite, with a pass/fail summary (#47).
 - 2026-11-09: Added persistent meeting Discard with safe confirmation; resumed discard restores
