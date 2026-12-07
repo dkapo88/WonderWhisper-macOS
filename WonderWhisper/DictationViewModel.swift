@@ -104,6 +104,9 @@ final class DictationViewModel: ObservableObject {
     /// Last user-facing dictation failure. The live preview overlay hides on stop, so without
     /// this a dead stream or failed recovery would be indistinguishable from silence.
     @Published var dictationError: String?
+    /// Fires when a recording is cancelled (the bar's Cancel button or Escape), so the
+    /// recording bar can show the cancel rather than a finished dictation.
+    let dictationCancelled = PassthroughSubject<Void, Never>()
     @Published var audioInputSelection: AudioInputSelection = AudioInputSelection.load() {
         didSet {
             guard audioInputSelection != oldValue else { return }
@@ -1183,6 +1186,7 @@ final class DictationViewModel: ObservableObject {
     }
 
     func cancel() {
+        dictationCancelled.send()
         Task {
             let session = dictationSessions.sessionID
             let wasStopping = dictationSessions.phase == .stopping

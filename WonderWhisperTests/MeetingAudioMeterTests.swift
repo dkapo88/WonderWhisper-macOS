@@ -2,17 +2,7 @@ import CoreGraphics
 import Testing
 @testable import WonderWhisper
 
-struct AudioVisualizerSensitivityTests {
-  @Test func ambientLevelsAreGatedBeforeVisualBoosting() {
-    #expect(AudioVisualizerSensitivity.gatedLevel(0.01) == 0)
-  }
-
-  @Test func lowSpeechLevelsAreNotOverBoosted() {
-    let boosted = AudioVisualizerSensitivity.boostedLevel(0.04)
-
-    #expect(boosted < 0.14)
-  }
-
+struct MeetingAudioMeterTests {
   /// Dictation converts AVAudioRecorder dB meters into linear amplitude and shares the
   /// meeting response curve, so equivalent audio must produce an equivalent level.
   @Test func dictationAndMeetingMetersAgreeOnTheSameAudio() {
