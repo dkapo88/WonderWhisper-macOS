@@ -226,8 +226,7 @@ final class DictationViewModel: ObservableObject {
     }
     @Published var openRouterTranscriptionModel: String = DictationViewModel.loadOpenRouterTranscriptionModel() {
         didSet {
-            let trimmed = openRouterTranscriptionModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            let final = trimmed.isEmpty ? AppConfig.defaultOpenRouterTranscriptionModel : trimmed
+            let final = OpenRouterVoiceModel.upgraded(openRouterTranscriptionModel)
             if final != openRouterTranscriptionModel {
                 openRouterTranscriptionModel = final
                 return
@@ -5987,9 +5986,10 @@ private extension DictationViewModel {
     }
 
     static func loadOpenRouterTranscriptionModel() -> String {
-        let stored = AppConfig.defaults.string(forKey: SimpleDefaultsKey.openRouterTranscriptionModel)
-        let trimmed = stored?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? AppConfig.defaultOpenRouterTranscriptionModel : trimmed
+        OpenRouterVoiceModel.loadSaved(
+            defaults: AppConfig.defaults,
+            key: SimpleDefaultsKey.openRouterTranscriptionModel
+        )
     }
 
     static func loadOpenRouterReasoning() -> OpenRouterReasoningMode {
@@ -5999,8 +5999,7 @@ private extension DictationViewModel {
 
     static func voiceModel(for engine: SimpleVoiceEngine, openRouterModel: String) -> String {
         if engine == .openRouterTranscription {
-            let trimmed = openRouterModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? AppConfig.defaultOpenRouterTranscriptionModel : trimmed
+            return OpenRouterVoiceModel.upgraded(openRouterModel)
         }
         return engine.transcriptionModel
     }
