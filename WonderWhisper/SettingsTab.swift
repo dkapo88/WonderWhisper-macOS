@@ -56,5 +56,10 @@ enum SettingsTab: String, CaseIterable, Identifiable {
       case .mcp: return "MCP server"
       }
     }
+
+    /// Codex, Beeper and Hermes are not actively maintained; the MCP server is.
+    var isExperimental: Bool {
+      self != .mcp
+    }
   }
 }
