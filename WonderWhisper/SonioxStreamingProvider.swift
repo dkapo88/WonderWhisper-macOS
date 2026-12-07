@@ -127,7 +127,6 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   private var onStreamError: (@Sendable (String) async -> Void)?
   private var lastStreamError: (message: String, date: Date)?
   private var lastPreviewUpdateTime: TimeInterval = 0
-  private var lastTokenMessageTime: Date?
 
   // Keepalive timer to prevent WebSocket timeout during silence
   private var keepaliveTask: Task<Void, Never>?
@@ -235,7 +234,6 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     streamFailureMessage = nil
     lastTotalAudioProcMs = 0
     lastPreviewUpdateTime = 0
-    lastTokenMessageTime = nil
     lastStreamError = nil
     verboseLoggingCached = AppConfig.defaults.bool(forKey: Self.verboseLoggingDefaultsKey)
     lastWireActivityUptime = DictationClock.now()
@@ -466,7 +464,6 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     accumulator.reset()
     await onNonFinalTokens?([])
     pendingAudioBuffer.removeAll(keepingCapacity: false)
-    lastTokenMessageTime = nil
     lastStreamError = nil
     streamFailureMessage = nil
     didReceiveFinished = false
@@ -489,8 +486,8 @@ actor SonioxStreamingProvider: TranscriptionProvider {
         guard !Task.isCancelled,
               isActiveSession(sessionID, task: task) else { break }
 
-        // Only send keepalive when no audio/control frame has travelled recently.
-        guard DictationClock.now() - lastWireActivityUptime >= Self.keepaliveIdleSeconds - 0.5 else {
+        // Only send keepalive when no audio/control frame has travelled for at least 12 s.
+        guard DictationClock.now() - lastWireActivityUptime >= Self.keepaliveIdleSeconds else {
           continue
         }
 
@@ -914,11 +911,8 @@ actor SonioxStreamingProvider: TranscriptionProvider {
       await onNonFinalTokens(nonFinalTokens)
     }
 
-    if !tokens.isEmpty {
-      lastTokenMessageTime = Date()
-      if shouldLogVerboseMessages {
-        AppLog.dictation.log("SonioxStreaming: Processed \(tokens.count) tokens (final: \(finalCount), non-final: \(nonFinalCount))")
-      }
+    if !tokens.isEmpty, shouldLogVerboseMessages {
+      AppLog.dictation.log("SonioxStreaming: Processed \(tokens.count) tokens (final: \(finalCount), non-final: \(nonFinalCount))")
     }
 
     // Notify about preview updates (throttled when only non-final tokens changed)
