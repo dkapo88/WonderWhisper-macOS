@@ -145,7 +145,7 @@ struct CloudBatchAndXAIReliabilityTests {
     #expect(xaiText == "Recovered xAI")
     #expect(xaiStub.requestCount == 2)
 
-    // OpenRouter retries 502 -> 200 and sends normalized Bearer header + flac format
+    // OpenRouter retries 502 -> 200
     let orStub = CloudRetryStub(responses: [
       (502, [:], Data("bad gateway".utf8)),
       (200, [:], Data(#"{"text":"Recovered OpenRouter"}"#.utf8))
@@ -154,7 +154,7 @@ struct CloudBatchAndXAIReliabilityTests {
 
     let orProvider = OpenRouterTranscriptionProvider(
       client: OpenRouterHTTPClient(
-        apiKeyProvider: { " sk-or-test-key \n" },
+        apiKeyProvider: { "sk-or-test-key" },
         session: CloudRetryStubProtocol.session(),
         retryBaseDelay: 0.001
       )
@@ -190,6 +190,97 @@ struct CloudBatchAndXAIReliabilityTests {
       )
     }
     #expect(badReqStub.requestCount == 1)
+  }
+
+  @Test func openRouterReturns429ImmediatelyWhenRetryAfterExceedsTwoSeconds() async throws {
+    let wavURL = try Self.makeToneWAV(sampleRate: 16_000, durationSeconds: 1.0)
+    defer { try? FileManager.default.removeItem(at: wavURL) }
+
+    let stub = CloudRetryStub(responses: [
+      (429, ["Retry-After": "10"], Data("rate limited".utf8)),
+      (200, [:], Data(#"{"text":"should not retry"}"#.utf8))
+    ])
+    CloudRetryStubProtocol.install(stub)
+    defer { CloudRetryStubProtocol.install(nil) }
+
+    let provider = OpenRouterTranscriptionProvider(
+      client: OpenRouterHTTPClient(
+        apiKeyProvider: { "sk-or-test-key" },
+        session: CloudRetryStubProtocol.session(),
+        retryBaseDelay: 0.5
+      )
+    )
+    let t0 = DictationClock.now()
+    do {
+      _ = try await provider.transcribe(
+        fileURL: wavURL,
+        settings: TranscriptionSettings(
+          endpoint: URL(string: "https://openrouter.test/api/v1/audio/transcriptions")!,
+          model: "google/gemini-2.5-flash-cap",
+          timeout: 5,
+          language: "en"
+        )
+      )
+      Issue.record("Expected ProviderError.http(429)")
+    } catch let ProviderError.http(status, _) {
+      let elapsedMs = (DictationClock.now() - t0) * 1_000
+      #expect(status == 429)
+      #expect(stub.requestCount == 1)
+      #expect(elapsedMs < 500, "Retry-After > 2 s must fail immediately, took \(Int(elapsedMs)) ms")
+    }
+  }
+
+  @Test func xaiAndOpenRouterDoNotRetryTimeoutsOrOfflineErrors() async throws {
+    let wavURL = try Self.makeToneWAV(sampleRate: 16_000, durationSeconds: 1.0)
+    defer { try? FileManager.default.removeItem(at: wavURL) }
+
+    for code: URLError.Code in [.timedOut, .notConnectedToInternet, .cannotFindHost] {
+      let stub = CloudRetryStub(urlError: URLError(code))
+      CloudRetryStubProtocol.install(stub)
+      defer { CloudRetryStubProtocol.install(nil) }
+
+      let xai = XAITranscriptionProvider(
+        client: XAIHTTPClient(
+          apiKeyProvider: { "xai-test-key" },
+          session: CloudRetryStubProtocol.session(),
+          retryBaseDelay: 0.001
+        )
+      )
+      await #expect(throws: Error.self) {
+        _ = try await xai.transcribe(
+          fileURL: wavURL,
+          settings: TranscriptionSettings(
+            endpoint: URL(string: "https://xai.test/v1/stt")!,
+            model: "xai-\(code.rawValue)",
+            timeout: 5,
+            language: "en"
+          )
+        )
+      }
+      #expect(stub.requestCount == 1, "xAI retried \(code)")
+
+      let orStub = CloudRetryStub(urlError: URLError(code))
+      CloudRetryStubProtocol.install(orStub)
+      let openrouter = OpenRouterTranscriptionProvider(
+        client: OpenRouterHTTPClient(
+          apiKeyProvider: { "sk-or-test-key" },
+          session: CloudRetryStubProtocol.session(),
+          retryBaseDelay: 0.001
+        )
+      )
+      await #expect(throws: Error.self) {
+        _ = try await openrouter.transcribe(
+          fileURL: wavURL,
+          settings: TranscriptionSettings(
+            endpoint: URL(string: "https://openrouter.test/api/v1/audio/transcriptions")!,
+            model: "or-\(code.rawValue)",
+            timeout: 5,
+            language: "en"
+          )
+        )
+      }
+      #expect(orStub.requestCount == 1, "OpenRouter retried \(code)")
+    }
   }
 
   // MARK: - XAIStreamingTranscriptionProvider fast-fail & event-driven completion
@@ -331,21 +422,30 @@ struct CloudBatchAndXAIReliabilityTests {
 }
 
 private final class CloudRetryStub: @unchecked Sendable {
+  enum Outcome {
+    case http(Int, [String: String], Data)
+    case error(Error)
+  }
+
   private let lock = NSLock()
-  private var queue: [(Int, [String: String], Data)]
+  private var queue: [Outcome]
   private var count = 0
   private var bodies: [Data] = []
   private var authHeaders: [String] = []
 
   init(responses: [(Int, [String: String], Data)]) {
-    self.queue = responses
+    self.queue = responses.map { .http($0.0, $0.1, $0.2) }
+  }
+
+  init(urlError: Error) {
+    self.queue = [.error(urlError), .error(urlError)]
   }
 
   var requestCount: Int { lock.withLock { count } }
   var capturedBodies: [Data] { lock.withLock { bodies } }
   var authorizations: [String] { lock.withLock { authHeaders } }
 
-  func next(request: URLRequest, body: Data?) -> (Int, [String: String], Data) {
+  func next(request: URLRequest, body: Data?) -> Outcome {
     lock.withLock {
       count += 1
       if let body { bodies.append(body) }
@@ -353,7 +453,7 @@ private final class CloudRetryStub: @unchecked Sendable {
         authHeaders.append(auth)
       }
       if queue.isEmpty {
-        return (500, [:], Data("no stub response".utf8))
+        return .http(500, [:], Data("no stub response".utf8))
       }
       return queue.removeFirst()
     }
@@ -383,19 +483,23 @@ private final class CloudRetryStubProtocol: URLProtocol {
       return
     }
     let body = Self.body(of: request)
-    let (status, headers, data) = stub.next(request: request, body: body)
-    var allHeaders = headers
-    allHeaders["Content-Type"] = allHeaders["Content-Type"] ?? "application/json"
-    if let response = HTTPURLResponse(
-      url: url,
-      statusCode: status,
-      httpVersion: "HTTP/1.1",
-      headerFields: allHeaders
-    ) {
-      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    switch stub.next(request: request, body: body) {
+    case .error(let error):
+      client?.urlProtocol(self, didFailWithError: error)
+    case .http(let status, let headers, let data):
+      var allHeaders = headers
+      allHeaders["Content-Type"] = allHeaders["Content-Type"] ?? "application/json"
+      if let response = HTTPURLResponse(
+        url: url,
+        statusCode: status,
+        httpVersion: "HTTP/1.1",
+        headerFields: allHeaders
+      ) {
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+      }
+      client?.urlProtocol(self, didLoad: data)
+      client?.urlProtocolDidFinishLoading(self)
     }
-    client?.urlProtocol(self, didLoad: data)
-    client?.urlProtocolDidFinishLoading(self)
   }
 
   override func stopLoading() {}

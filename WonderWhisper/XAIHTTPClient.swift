@@ -30,8 +30,8 @@ struct XAIHTTPClient {
     )
 
     private static let session: URLSession = {
-        let cfg = NetworkConfiguration.createConfiguration(timeout: 120, maxConnections: 8)
-        cfg.timeoutIntervalForResource = 300
+        let cfg = NetworkConfiguration.createConfiguration(timeout: 20, maxConnections: 4)
+        cfg.timeoutIntervalForResource = 180
         return URLSession(configuration: cfg)
     }()
 

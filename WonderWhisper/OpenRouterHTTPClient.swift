@@ -18,7 +18,7 @@ struct OpenRouterHTTPClient {
     }
 
     static let session: URLSession = {
-        let cfg = NetworkConfiguration.createConfiguration(timeout: 120, maxConnections: 8)
+        let cfg = NetworkConfiguration.createConfiguration(timeout: 15, maxConnections: 8)
         // Individual requests still enforce their own timeout. Keep the session-wide resource
         // limit above the longest supported LLM request so it cannot cut a 120-second meeting
         // summary request short.
@@ -27,9 +27,7 @@ struct OpenRouterHTTPClient {
     }()
 
     private func authHeader() throws -> String {
-        guard let rawKey = apiKeyProvider() else { throw ProviderError.missingAPIKey }
-        let key = KeychainService.normalizedSecret(rawKey)
-        guard !key.isEmpty else { throw ProviderError.missingAPIKey }
+        guard let key = apiKeyProvider(), !key.isEmpty else { throw ProviderError.missingAPIKey }
         return "Bearer \(key)"
     }
 
@@ -220,7 +218,6 @@ struct OpenRouterHTTPClient {
         req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
         req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
         req.httpBody = try JSONEncoder().encode(body)
-        req.networkServiceType = .voice
 
         return try await CloudHTTPRetry.perform(
             request: req,

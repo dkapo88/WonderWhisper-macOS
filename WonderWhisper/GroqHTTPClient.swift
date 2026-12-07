@@ -19,8 +19,8 @@ struct GroqHTTPClient {
     }
 
     static let session: URLSession = {
-        let cfg = NetworkConfiguration.createConfiguration(timeout: 120, maxConnections: 8)
-        cfg.timeoutIntervalForResource = 300
+        let cfg = NetworkConfiguration.createConfiguration(timeout: 10, maxConnections: 8)
+        cfg.timeoutIntervalForResource = 30
         cfg.connectionProxyDictionary = nil // Direct connections
         return URLSession(configuration: cfg, delegate: GroqURLSessionDelegate.shared, delegateQueue: nil)
     }()
@@ -98,6 +98,12 @@ struct GroqHTTPClient {
             session: customSession ?? Self.session,
             spLog: Self.spLog,
             context: context,
+            retryableURLErrorCodes: [
+                NSURLErrorTimedOut,
+                NSURLErrorNetworkConnectionLost,
+                NSURLErrorCannotFindHost,
+                NSURLErrorCannotConnectToHost
+            ],
             baseDelay: retryBaseDelay
         )
     }

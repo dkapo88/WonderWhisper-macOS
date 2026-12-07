@@ -7,11 +7,6 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
   private static let maxFinalizeWaitMs = 10_000
   private static let previewUpdateInterval: TimeInterval = 0.05
   private static let maxPendingAudioBytes = 2_000_000
-  private static let sharedSession: URLSession = {
-    let config = NetworkConfiguration.createConfiguration(timeout: 120, maxConnections: 8)
-    config.timeoutIntervalForResource = 300
-    return URLSession(configuration: config)
-  }()
 
   private let apiKeyProvider: () -> String?
   private let endpointURL: URL?
@@ -19,6 +14,7 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
   private nonisolated let audioChunkSource = XAIStreamingAudioChunkSource()
 
   private var webSocketTask: URLSessionWebSocketTask?
+  private var urlSession: URLSession?
   private var activeSessionID: UUID?
   private var isStreaming = false
   private var isServerDone = false
@@ -31,7 +27,7 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
   private var lockedUtteranceBuffer = ""
   private var committedSegments: [String] = []
   private var previewTranscript = ""
-  private var lastPreviewUpdateTime: TimeInterval = 0
+  private var lastPreviewUpdateTime: Date = .distantPast
   private var totalBytesSent = 0
   private var firstAudioSent = false
   private var pendingAudioBuffer: [Data] = []
@@ -76,12 +72,17 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
       "xAIStreaming: Connecting language=\(Self.language(for: settings) ?? "auto", privacy: .public) keyterms=\(settings.vocabularyTerms.count, privacy: .public)"
     )
 
+    let config = URLSessionConfiguration.default
+    config.timeoutIntervalForRequest = max(30, settings.timeout)
+    config.timeoutIntervalForResource = max(30, settings.timeout + 30)
+    let session = URLSession(configuration: config)
+
     var request = URLRequest(url: url)
-    request.timeoutInterval = max(30, settings.timeout)
     request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
-    let task = Self.sharedSession.webSocketTask(with: request)
+    let task = session.webSocketTask(with: request)
     let sessionID = UUID()
+    urlSession = session
     webSocketTask = task
     activeSessionID = sessionID
     isStreaming = true
@@ -95,7 +96,7 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     lockedUtteranceBuffer = ""
     committedSegments.removeAll(keepingCapacity: true)
     previewTranscript = ""
-    lastPreviewUpdateTime = 0
+    lastPreviewUpdateTime = .distantPast
     totalBytesSent = 0
     firstAudioSent = false
     pendingAudioBuffer.removeAll(keepingCapacity: true)
@@ -280,8 +281,8 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
         previewTranscript = Self.joinSegments(committedSegments.joined(separator: " "), currentUtterance)
       }
 
-      let now = DictationClock.now()
-      if (now - lastPreviewUpdateTime) >= Self.previewUpdateInterval {
+      let now = Date()
+      if now.timeIntervalSince(lastPreviewUpdateTime) >= Self.previewUpdateInterval {
         lastPreviewUpdateTime = now
         onPreviewUpdate?(currentTranscript())
       }
@@ -342,6 +343,8 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     receiveTask = nil
     webSocketTask?.cancel(with: .normalClosure, reason: nil)
     webSocketTask = nil
+    urlSession?.invalidateAndCancel()
+    urlSession = nil
     isCreated = false
     isServerDone = false
     didReceiveDone = false
@@ -551,7 +554,7 @@ private final class XAIStreamingAudioChunkSource: @unchecked Sendable {
     continuation = nil
     lock.unlock()
 
-    return AsyncStream(bufferingPolicy: .bufferingNewest(6_000)) { [weak self] continuation in
+    return AsyncStream(bufferingPolicy: .unbounded) { [weak self] continuation in
       self?.lock.lock()
       self?.continuation = continuation
       self?.lock.unlock()
