@@ -77,19 +77,6 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
     }
   }
 
-  /// One-line description shown as the window subtitle.
-  var subtitle: String {
-    switch self {
-    case .dictation: return "How dictation is cleaned up before it's inserted"
-    case .command: return "How selected or on-screen text is transformed"
-    case .hermes: return "Conversations with your Hermes agent"
-    case .meetings: return "Recorded meetings, transcripts, and notes"
-    case .vocabulary: return "Names and spellings for every mode"
-    case .history: return "Recent dictations"
-    case .comparison: return "Run the same text through several models"
-    }
-  }
-
   var systemImage: String {
     switch self {
     case .dictation: return "mic"

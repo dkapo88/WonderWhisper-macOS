@@ -33,9 +33,6 @@ struct SimplePromptEditorView: View {
     SettingsPage {
       shortcutSection
       captureSection
-      if kind == .dictation {
-        promptTemplateSection
-      }
       promptSection
     }
     .sheet(item: $templateDraft) { draft in
@@ -71,20 +68,20 @@ struct SimplePromptEditorView: View {
 
   private var shortcutSection: some View {
     Section {
-      LabeledContent {
-        HStack(spacing: DesignTokens.Spacing.small) {
-          Text(settings.selection?.displayName ?? "None")
-            .foregroundStyle(.secondary)
-          Button("Change…") {
-            SettingsRouter.shared.show(.shortcuts)
-          }
-          .accessibilityLabel("Change \(kind.title) shortcut in Settings")
+      SettingsRow(
+        "Shortcut",
+        subtitle: kind == .dictation
+          ? "Hold to dictate into the focused app."
+          : "Press to transform selected or on-screen text."
+      ) {
+        PillChip(settings.selection?.displayName ?? "None", systemImage: "keyboard") {
+          SettingsRouter.shared.show(.shortcuts)
         }
-      } label: {
-        Text("Shortcut")
-        Text(kind == .dictation
-          ? "Hold the key to dictate into the focused app."
-          : "Press the key to transform selected or on-screen text.")
+        .help("Change in Settings")
+        .accessibilityLabel(
+          "\(kind.title) shortcut, \(settings.selection?.displayName ?? "none")"
+        )
+        .accessibilityHint("Opens Shortcuts settings")
       }
     } header: {
       Text("Activation")
@@ -93,111 +90,130 @@ struct SimplePromptEditorView: View {
 
   private var captureSection: some View {
     Section {
-      Toggle(isOn: Binding(
-        get: { settings.enableScreenContext },
-        set: { vm.setSimpleScreenContext($0, for: kind) }
-      )) {
-        Text("Screen context")
-        Text("OCR the active window on-device and send key terms to the model.")
-      }
+      SettingsToggleRow(
+        "Screen context",
+        subtitle: "Key terms from the active window.",
+        info: "Reads the active window on this Mac (OCR) and sends key terms to the model.",
+        isOn: Binding(
+          get: { settings.enableScreenContext },
+          set: { vm.setSimpleScreenContext($0, for: kind) }
+        )
+      )
 
-      Toggle(isOn: Binding(
-        get: { settings.enableClipboardContext },
-        set: { vm.setSimpleClipboard($0, for: kind) }
-      )) {
-        Text("Clipboard")
-        Text("Include recently copied text when available.")
-      }
+      SettingsToggleRow(
+        "Clipboard",
+        subtitle: "Recently copied text.",
+        isOn: Binding(
+          get: { settings.enableClipboardContext },
+          set: { vm.setSimpleClipboard($0, for: kind) }
+        )
+      )
 
-      Toggle(isOn: Binding(
-        get: { settings.enableSelectedText },
-        set: { vm.setSimpleSelectedText($0, for: kind) }
-      )) {
-        Text("Selected text")
-        Text("Send highlighted text from the current app. Needs screen context or clipboard.")
-      }
+      SettingsToggleRow(
+        "Selected text",
+        subtitle: "Highlighted text in the current app.",
+        info: "Needs screen context or clipboard turned on.",
+        isOn: Binding(
+          get: { settings.enableSelectedText },
+          set: { vm.setSimpleSelectedText($0, for: kind) }
+        )
+      )
       .disabled(!settings.enableScreenContext && !settings.enableClipboardContext)
 
-      Toggle(isOn: Binding(
-        get: { settings.enableActiveTextField },
-        set: { vm.setSimpleActiveTextField($0, for: kind) }
-      )) {
-        Text("Active text field")
-        Text("Send the whole field you're typing in, even with nothing selected.")
-      }
+      SettingsToggleRow(
+        "Active text field",
+        subtitle: "The whole field, even with nothing selected.",
+        isOn: Binding(
+          get: { settings.enableActiveTextField },
+          set: { vm.setSimpleActiveTextField($0, for: kind) }
+        )
+      )
     } header: {
-      Text("Context inputs")
+      Text("Context")
     }
   }
 
-  private var promptTemplateSection: some View {
-    Section {
-      Picker(selection: Binding<UUID?>(
-        get: { vm.selectedDictationPromptTemplateID },
-        set: { newValue in
-          guard let id = newValue else {
-            vm.selectedDictationPromptTemplateID = nil
-            return
-          }
-          vm.applyDictationPromptTemplate(id: id)
-        }
-      )) {
-        Text("None").tag(UUID?.none)
-        ForEach(vm.dictationPromptTemplates) { template in
-          Text(template.name).tag(Optional(template.id))
-        }
-      } label: {
-        Text("Template")
-        Text(templateDetail)
-      }
-
+  private var templateRow: some View {
+    SettingsRow(
+      "Template",
+      subtitle: templateDetail,
+      info: "Choosing a template replaces the rules and footer. Save a built-in template as "
+        + "your own to edit it."
+    ) {
       HStack(spacing: DesignTokens.Spacing.xSmall) {
-        Spacer()
-        Button("Save as Template…") {
-          templateDraft = PromptTemplateDraft(
-            mode: .save,
-            title: "Save Template",
-            name: suggestedTemplateName,
-            rules: settings.rules,
-            footer: settings.footer
-          )
+        Picker("Template", selection: Binding<UUID?>(
+          get: { vm.selectedDictationPromptTemplateID },
+          set: { newValue in
+            guard let id = newValue else {
+              vm.selectedDictationPromptTemplateID = nil
+              return
+            }
+            vm.applyDictationPromptTemplate(id: id)
+          }
+        )) {
+          Text("None").tag(UUID?.none)
+          ForEach(vm.dictationPromptTemplates) { template in
+            Text(template.name).tag(Optional(template.id))
+          }
         }
-        Button("Edit…") {
-          guard let template = selectedEditableTemplate else { return }
-          templateDraft = PromptTemplateDraft(
-            mode: .edit(template.id),
-            title: "Edit Template",
-            name: template.name,
-            rules: template.rules,
-            footer: template.footer
-          )
-        }
-        .disabled(selectedEditableTemplate == nil)
-        .accessibilityLabel("Edit template")
-        Button("Delete…", role: .destructive) {
-          pendingTemplateDeletion = selectedEditableTemplate
-        }
-        .disabled(selectedEditableTemplate == nil)
-        .accessibilityLabel("Delete template")
+        .labelsHidden()
+        .fixedSize()
+
+        templateActions
       }
-    } header: {
-      Text("Prompt template")
     }
   }
 
-  private var templateDetail: String {
-    guard let selected = selectedTemplate else {
-      return "Choosing a template replaces the rules and footer."
+  /// Save, edit and delete in one menu beside the picker.
+  private var templateActions: some View {
+    Menu {
+      Button("Save as Template…") {
+        templateDraft = PromptTemplateDraft(
+          mode: .save,
+          title: "Save Template",
+          name: suggestedTemplateName,
+          rules: settings.rules,
+          footer: settings.footer
+        )
+      }
+      Button("Edit Template…") {
+        guard let template = selectedEditableTemplate else { return }
+        templateDraft = PromptTemplateDraft(
+          mode: .edit(template.id),
+          title: "Edit Template",
+          name: template.name,
+          rules: template.rules,
+          footer: template.footer
+        )
+      }
+      .disabled(selectedEditableTemplate == nil)
+      Divider()
+      Button("Delete Template…", role: .destructive) {
+        pendingTemplateDeletion = selectedEditableTemplate
+      }
+      .disabled(selectedEditableTemplate == nil)
+    } label: {
+      Image(systemName: "ellipsis.circle")
     }
-    return selected.isBuiltIn
-      ? "Built-in. Save it as a template to customize."
-      : "Custom template."
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .help("Template actions")
+    .accessibilityLabel("Template actions")
+  }
+
+  private var templateDetail: String? {
+    guard let selected = selectedTemplate else { return nil }
+    return selected.isBuiltIn ? "Built-in." : "Custom."
   }
 
   // MARK: - Prompt
 
   private var promptSection: some View {
     Section {
+      if kind == .dictation {
+        templateRow
+      }
       ZStack(alignment: .topLeading) {
         TextEditor(text: binding(for: promptPart))
           .font(.body.monospaced())
@@ -216,9 +232,7 @@ struct SimplePromptEditorView: View {
         }
       }
     } header: {
-      HStack(spacing: DesignTokens.Spacing.small) {
-        Text("Prompt")
-        Spacer()
+      SettingsSectionTitle("Prompt", info: promptPart.detail) {
         Picker("Prompt part", selection: $promptPart) {
           ForEach(PromptPart.allCases) { part in
             Text(part.rawValue).tag(part)
@@ -230,9 +244,7 @@ struct SimplePromptEditorView: View {
         .accessibilityLabel("Prompt part")
       }
     } footer: {
-      HStack(alignment: .firstTextBaseline) {
-        Text(promptPart.detail)
-          .settingsFootnote()
+      HStack {
         Spacer()
         Button(promptPart == .rules ? "Restore Default Rules" : "Restore Default") {
           restoreDefault(promptPart)

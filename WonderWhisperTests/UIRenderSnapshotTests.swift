@@ -93,7 +93,8 @@ struct UIRenderSnapshotTests {
         size: mainSize,
         to: directory,
         name: "main-\(SimpleSidebarItem.displayOrder.firstIndex(of: item) ?? 0)-\(item.rawValue)",
-        includeTitlebar: true
+        includeTitlebar: true,
+        composited: true
       )
     }
     vm.simpleSidebarSelection = original

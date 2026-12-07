@@ -7,19 +7,19 @@ struct VocabularyView: View {
     SettingsPage {
       editorSection(
         title: "Custom vocabulary",
-        footer: "One term per line (commas also work), for example WonderWhisper, Groq, "
-          + "Parakeet. Used by Dictation, Command, and on-device models.",
+        info: "One term per line (commas also work), for example WonderWhisper, Groq, "
+          + "Parakeet. Used by Dictation, Command and on-device models.",
         text: $vm.vocabCustom,
-        placeholder: "Product names, acronyms, or phrases",
+        placeholder: "Names, acronyms or phrases, one per line",
         minHeight: 180
       )
 
       editorSection(
         title: "Spelling corrections",
-        footer: "One pair per line as \"spoken -> replacement\", for example "
+        info: "One pair per line as \"spoken -> replacement\", for example "
           + "\"organisation -> organization\".",
         text: $vm.vocabSpelling,
-        placeholder: "colour -> color",
+        placeholder: "spoken -> replacement, one per line",
         minHeight: 140
       )
     }
@@ -27,7 +27,7 @@ struct VocabularyView: View {
 
   private func editorSection(
     title: String,
-    footer: String,
+    info: String,
     text: Binding<String>,
     placeholder: String,
     minHeight: CGFloat
@@ -50,9 +50,7 @@ struct VocabularyView: View {
         }
       }
     } header: {
-      HStack {
-        Text(title)
-        Spacer()
+      SettingsSectionTitle(title, info: info) {
         Button("Clear", role: .destructive) {
           text.wrappedValue = ""
         }
@@ -61,9 +59,6 @@ struct VocabularyView: View {
         .disabled(text.wrappedValue.isEmpty)
         .accessibilityLabel("Clear \(title.lowercased())")
       }
-    } footer: {
-      Text(footer)
-        .settingsFootnote()
     }
   }
 }
