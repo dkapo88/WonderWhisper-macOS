@@ -1379,7 +1379,8 @@ final class DictationViewModel: ObservableObject {
         ParakeetTranscriptionProvider(
             modelsDirectory: AppConfig.testScratchParakeetModels,
             residency: .whileSelected,
-            padsInput: true
+            padsInput: true,
+            keepResidentSeconds: { ParakeetKeepInMemory.current().idleSeconds }
         )
     }
 
@@ -1396,6 +1397,16 @@ final class DictationViewModel: ObservableObject {
     private func wireParakeetObservers(_ provider: ParakeetTranscriptionProvider) {
         let status = modelStatus
         Task {
+            await provider.setBusyCheck(Self.idleUnloadBusyCheck(
+                startupInProgress: { [weak self] in await self?.recordingStartInProgress ?? false },
+                controllerState: { [weak self] in
+                    guard let controller = await self?.controller else { return .idle }
+                    return await controller.currentState()
+                },
+                meetingActive: { [weak self] in await self?.isMeetingRunning ?? false }
+            ))
+        }
+        Task {
             await provider.setRuntimeObserver { snapshot in
                 Task { @MainActor in status.apply(snapshot) }
             }
@@ -1407,6 +1418,35 @@ final class DictationViewModel: ObservableObject {
                 await MainActor.run { self?.dictationError = message }
             }
         }
+    }
+
+    /// The idle unload waits while a dictation is starting (before the controller records),
+    /// while the controller itself is recording, transcribing, processing or inserting
+    /// (including controller-only work such as History Reprocess), or while a meeting starts
+    /// or runs. Reads the controller, never the view model's mirrored status.
+    nonisolated static func idleUnloadBusyCheck(
+        startupInProgress: @escaping @Sendable () async -> Bool,
+        controllerState: @escaping @Sendable () async -> DictationController.State,
+        meetingActive: @escaping @Sendable () async -> Bool
+    ) -> @Sendable () async -> Bool {
+        {
+            if await startupInProgress() { return true }
+            if await meetingActive() { return true }
+            switch await controllerState() {
+            case .idle, .error: return false
+            case .recording, .transcribing, .processing, .inserting: return true
+            }
+        }
+    }
+
+    private var isMeetingRunning: Bool {
+        meetingCoordinator.activeSessionID != nil || meetingCoordinator.isStarting
+    }
+
+    /// "Keep model in memory" changed: restart the idle clock under the new duration.
+    func keepModelInMemoryDidChange() {
+        guard let provider = dictationParakeet else { return }
+        Task { await provider.scheduleIdleUnload() }
     }
 
     /// Parakeet is selected when it is the dictation engine or a prompt's voice override.

@@ -747,6 +747,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `parakeet.barkCleanDefault.migrated` | Bool | Per-Mac, not synced. Set once the Bark Clean default migration has run on this Mac (new or existing install). |
 | `parakeet.barkCleanRecommendation.pending` | Bool | Per-Mac, not synced. Shows the one-time "New recommended model" note in Settings → Transcription; set for existing installs not on Bark Clean, cleared by Dismiss or by choosing Bark Clean. |
 | `parakeet.vocabularyBoosting.enabled` | Bool | Boost Vocabulary terms with CTC rescoring for Parakeet Bark Clean and Unified dictation and for meetings (default true). Synced through iCloud as a bool; Ultra does not use boosting. |
+| `parakeet.keepInMemory` | Int | Per-Mac, not synced. "Keep model in memory": idle seconds before the selected dictation Parakeet model is released, `600` (10 minutes), `120` (2 minutes) or `0` (always keep). Unset or any other value reads as `600`. A recording, transcription or meeting in progress postpones the release; the key-down warm-up loads it again. |
 | `qwen.injectVocabulary` | Bool | Inject Vocabulary-tab terms into Qwen decoder context (default true). Post-decode spelling correction still runs when this is off. |
 | `audio.input.uid` | String | Preferred microphone UID; absent means follow the macOS system default |
 | `audio.input.priorities` | Data | JSON-encoded ordered `AudioDeviceInfo[]` with stable UIDs and last-known names; the first available device is used before falling back to the system default |

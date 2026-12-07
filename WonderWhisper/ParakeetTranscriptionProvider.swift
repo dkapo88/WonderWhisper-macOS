@@ -127,6 +127,12 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     // The dictation model selection (`parakeet.version`), for work not tied to a transcription.
     private let selectedModel: @Sendable () -> ParakeetModelKind
     private let prewarmRunner: PrewarmRunner?
+    // "Keep model in memory" for a selected dictation engine: idle seconds before unloading
+    // (nil keeps it loaded), how the wait sleeps (a seam so tests need no real time), and
+    // whether a recording, meeting or transcription is running, which postpones the unload.
+    private let keepResidentSeconds: @Sendable () -> TimeInterval?
+    private let idleSleep: @Sendable (TimeInterval) async -> Void
+    private var isBusy: @Sendable () async -> Bool = { false }
     // Told once per selected/used pair when a missing Bark Clean falls back to another model.
     private var onModelFallback: (@Sendable (_ selected: ParakeetModelKind, _ used: ParakeetModelKind) async -> Void)?
     private var reportedFallbacks: Set<ParakeetModelKind> = []
@@ -174,8 +180,14 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         },
         selectedModel: @escaping @Sendable () -> ParakeetModelKind = { ParakeetModelKind.selected },
         backendLoader: BackendLoader? = nil,
-        prewarmRunner: PrewarmRunner? = nil
+        prewarmRunner: PrewarmRunner? = nil,
+        keepResidentSeconds: @escaping @Sendable () -> TimeInterval? = { nil },
+        idleSleep: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        }
     ) {
+        self.keepResidentSeconds = keepResidentSeconds
+        self.idleSleep = idleSleep
         self.backendLoader = backendLoader
         self.selectedModel = selectedModel
         self.residency = residency
@@ -198,6 +210,11 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         _ callback: (@Sendable (_ selected: ParakeetModelKind, _ used: ParakeetModelKind) async -> Void)?
     ) {
         onModelFallback = callback
+    }
+
+    /// Tells the idle unload whether dictation or a meeting is running right now.
+    func setBusyCheck(_ check: @escaping @Sendable () async -> Bool) {
+        isBusy = check
     }
 
     /// Receives every change to what this provider has loaded, loading or failed, starting with
@@ -252,6 +269,9 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         // switch) never loads in the background; a real transcription still can.
         if residency == .whileSelected, !isSelected { return }
         if let requestedAt, let lastUnloadAt, requestedAt < lastUnloadAt { return }
+        // A dictation is starting: no idle unload while it loads and records.
+        idleUnloadTask?.cancel()
+        idleUnloadTask = nil
         memoryPressureHold = false
         let generation = residencyGeneration
         do {
@@ -284,21 +304,34 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         }
     }
 
-    private func scheduleIdleUnload() {
+    /// Restarts the idle clock. A selected dictation engine unloads after "Keep model in memory"
+    /// (never when that is Always); anything else after `idleSeconds`.
+    func scheduleIdleUnload() {
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
-        // A selected dictation engine stays resident until deselected or memory pressure.
-        if residency == .whileSelected, isSelected, !memoryPressureHold { return }
-        idleUnloadTask = Task { [weak self, idleSeconds] in
-            // Sleep for idle window; cancel will abort
-            try? await Task.sleep(nanoseconds: UInt64(idleSeconds * 1_000_000_000))
+        var seconds = idleSeconds
+        if residency == .whileSelected, isSelected, !memoryPressureHold {
+            guard let keep = keepResidentSeconds() else { return }
+            seconds = keep
+        }
+        idleUnloadTask = Task { [weak self, idleSleep] in
+            await idleSleep(seconds)
             if Task.isCancelled { return }
-            await self?.performIdleUnload()
+            await self?.performIdleUnload(after: seconds)
         }
     }
 
-    private func performIdleUnload() async {
-        await unloadModels(reason: "idle timeout \(Int(idleSeconds))s")
+    private func performIdleUnload(after seconds: TimeInterval) async {
+        // Nothing loaded: nothing to release (a load in flight restarts the clock when done).
+        guard asrManager != nil || unifiedManager != nil else { return }
+        // Never during a recording, meeting or transcription: wait another idle period.
+        if await isBusy() {
+            if !Task.isCancelled { scheduleIdleUnload() }
+            return
+        }
+        // A dictation started while the busy check ran.
+        if Task.isCancelled { return }
+        await unloadModels(reason: "idle timeout \(Int(seconds))s")
     }
 
     /// Releases both backends. Bumps the residency generation first, so any background load or

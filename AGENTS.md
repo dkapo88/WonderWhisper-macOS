@@ -42,9 +42,11 @@ Dictation uses one `ParakeetTranscriptionProvider` (`residency: .whileSelected`,
 `padsInput: true`), shared by every Parakeet model id and the controller's initial transcriber.
 While Parakeet is the engine (or a prompt's voice override) the selected backend loads in the
 background at launch and after a Unified/Ultra switch, followed by one silent prewarm decode
-serialised with real decoding through `ParakeetBoostingCoordinator`; it unloads on an engine switch
-or a system memory-pressure warning, and a generation counter stops a late load or prewarm from
-bringing it back. Key-down prewarms again after 2 idle minutes. Audio sent to Unified and Ultra is
+serialised with real decoding through `ParakeetBoostingCoordinator`; it unloads on an engine switch,
+a system memory-pressure warning, or after the "Keep model in memory" idle time
+(`parakeet.keepInMemory`, default 10 minutes; postponed while a recording, transcription or
+meeting runs; the key-down warm-up reloads it), and a generation counter stops a late load or
+prewarm from bringing it back. Key-down prewarms again after 2 idle minutes. Audio sent to Unified and Ultra is
 padded to `max(n, 24_000) + 6_400` samples at 16 kHz (`ParakeetInputPadding`); the saved recording
 is unchanged. Meeting recovery and Qwen fallbacks keep their own idle-unload instances.
 
@@ -432,6 +434,9 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-08: Added "Keep model in memory" (Always, 10 minutes, 2 minutes; default 10 minutes) to
+  Settings → Transcription (issue #74): after that long without dictation the selected Parakeet
+  model is released (about 600 MB of Neural Engine memory) and the key-down warm-up loads it again.
 - 2026-12-07: Added the Ask tab to the live meeting window (issue #33): chat about the meeting so
   far with the meeting-notes model, streamed answers, follow-ups, long-meeting reduction, an
   optional read-only Obsidian notes search that names the notes used, and the chat saved with the
