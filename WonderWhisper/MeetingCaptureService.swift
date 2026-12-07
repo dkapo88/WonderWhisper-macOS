@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 import AppKit
 import AVFoundation
@@ -95,20 +94,19 @@ final class MeetingAudioChunkFramer {
 
 enum MeetingAudioMeter {
   static func level(from samples: [Float]) -> Float {
-    let count = samples.count
-    guard count > 0 else { return 0 }
-    let sampleStride = max(1, count / 1_024)
-    let stridedCount = (count + sampleStride - 1) / sampleStride
-    guard stridedCount > 0 else { return 0 }
-    var rms: Float = 0
+    guard !samples.isEmpty else { return 0 }
+    let sampleStride = max(1, samples.count / 1_024)
+    var sumSquares: Float = 0
     var peak: Float = 0
-    samples.withUnsafeBufferPointer { buffer in
-      guard let ptr = buffer.baseAddress else { return }
-      let stride = vDSP_Stride(sampleStride)
-      let length = vDSP_Length(stridedCount)
-      vDSP_rmsqv(ptr, stride, &rms, length)
-      vDSP_maxmgv(ptr, stride, &peak, length)
+    var sampleCount = 0
+    for index in stride(from: 0, to: samples.count, by: sampleStride) {
+      let sample = abs(samples[index])
+      sumSquares += sample * sample
+      peak = max(peak, sample)
+      sampleCount += 1
     }
+    guard sampleCount > 0 else { return 0 }
+    let rms = sqrt(sumSquares / Float(sampleCount))
     return level(rms: rms, peak: peak)
   }
 
@@ -147,8 +145,6 @@ final class MeetingCaptureService: NSObject {
   )
   private let systemConverter = AudioConverter()
   private let microphoneConverter = AudioConverter()
-  private let systemResampler = StatefulMonoResampler(targetSampleRate: 16_000)
-  private let microphoneResampler = StatefulMonoResampler(targetSampleRate: 16_000)
   private let systemFramer = MeetingAudioChunkFramer(source: .systemAudio)
   private let microphoneFramer = MeetingAudioChunkFramer(source: .microphone)
   private let systemTap = HWSystemAudioTapCapture()
@@ -366,25 +362,11 @@ final class MeetingCaptureService: NSObject {
     systemQueue.sync {
       flushSystemTapSamples()
       flushSystemNativeSamples()
-      let trailingSystem = systemResampler.flush()
-      if !trailingSystem.isEmpty {
-        try? systemWriter?.append(samples: trailingSystem)
-        systemFramer.append(samples: trailingSystem, startTime: systemTapNextStartTime ?? 0).forEach {
-          onChunk?($0)
-        }
-      }
       systemFramer.finish().forEach { onChunk?($0) }
       systemWriter?.finish()
     }
     microphoneQueue.sync {
       flushMicrophoneNativeSamples()
-      let trailingMic = microphoneResampler.flush()
-      if !trailingMic.isEmpty {
-        try? microphoneWriter?.append(samples: trailingMic)
-        microphoneFramer.append(samples: trailingMic, startTime: microphoneWrittenEnd).forEach {
-          onChunk?($0)
-        }
-      }
       microphoneFramer.finish().forEach { onChunk?($0) }
       microphoneWriter?.finish()
     }
@@ -457,7 +439,7 @@ final class MeetingCaptureService: NSObject {
       let endIndex = consumedSampleCount + sampleCount
       let nativeSamples = Array(systemTapPendingSamples[consumedSampleCount..<endIndex])
       do {
-        let samples = try systemResampler.resample(nativeSamples, from: sampleRate)
+        let samples = try systemConverter.resample(nativeSamples, from: sampleRate)
         if !samples.isEmpty {
           try systemWriter?.append(samples: samples)
           systemFramer.append(samples: samples, startTime: nextStartTime).forEach {
@@ -560,7 +542,7 @@ final class MeetingCaptureService: NSObject {
     _ chunk: MeetingAudioChunk,
     sampleRate: Double
   ) throws {
-    let samples = try systemResampler.resample(chunk.samples, from: sampleRate)
+    let samples = try systemConverter.resample(chunk.samples, from: sampleRate)
     guard !samples.isEmpty else { return }
     try systemWriter?.append(samples: samples)
     systemFramer.append(samples: samples, startTime: chunk.startTime).forEach {
@@ -587,7 +569,7 @@ final class MeetingCaptureService: NSObject {
     _ chunk: MeetingAudioChunk,
     sampleRate: Double
   ) throws {
-    let samples = try microphoneResampler.resample(chunk.samples, from: sampleRate)
+    let samples = try microphoneConverter.resample(chunk.samples, from: sampleRate)
     guard !samples.isEmpty else { return }
     let padding = MeetingAudioGapPadding.silenceSamples(
       writtenEnd: microphoneWrittenEnd,

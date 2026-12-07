@@ -39,44 +39,22 @@ enum TextReplacement {
         return result
     }
 
-    private static let regexLock = NSLock()
-    private static var regexCache: [String: NSRegularExpression] = [:]
-    private static let maxCachedRegexes = 256
-
-    private static func cachedWordBoundaryRegex(for from: String) -> NSRegularExpression? {
-        let key = from.lowercased()
-        regexLock.lock()
-        if let existing = regexCache[key] {
-            regexLock.unlock()
-            return existing
-        }
-        regexLock.unlock()
-
+    private static func replaceWordBoundary(in text: String, from: String, to: String) -> String {
         let escaped = NSRegularExpression.escapedPattern(for: from)
         let pattern = "\\b\(escaped)\\b"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
-
-        regexLock.lock()
-        if regexCache.count >= maxCachedRegexes {
-            regexCache.removeAll(keepingCapacity: true)
-        }
-        regexCache[key] = regex
-        regexLock.unlock()
-        return regex
-    }
-
-    private static func replaceWordBoundary(in text: String, from: String, to: String) -> String {
-        guard let regex = cachedWordBoundaryRegex(for: from) else { return text }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return text }
         let nsText = text as NSString
         let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: nsText.length))
         guard !matches.isEmpty else { return text }
-        let mutable = NSMutableString(string: text)
-        for m in matches.reversed() {
+        var out = text
+        var offset = 0
+        for m in matches {
+            let range = NSRange(location: m.range.location + offset, length: m.range.length)
             // Output must exactly match the 'to' string as provided by the user
-            mutable.replaceCharacters(in: m.range, with: to)
+            let replacement = to
+            out = (out as NSString).replacingCharacters(in: range, with: replacement)
+            offset += replacement.count - m.range.length
         }
-        return mutable as String
+        return out
     }
 }
