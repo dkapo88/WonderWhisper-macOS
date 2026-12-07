@@ -467,8 +467,8 @@ private struct MeetingOverlayView: View {
 
         MeetingOverlayTabPicker(selection: selectedTab) { selectedTab = $0 }
           .equatable()
-          .padding(.horizontal, 14)
-          .padding(.bottom, 10)
+          .padding(.horizontal, DesignTokens.Spacing.small)
+          .padding(.bottom, DesignTokens.Spacing.xSmall)
 
         Divider()
           .opacity(0.6)
@@ -491,14 +491,7 @@ private struct MeetingOverlayView: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(
-      .regularMaterial,
-      in: RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
-        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-    }
+    .meetingPanelSurface()
     .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous))
   }
 
@@ -516,7 +509,7 @@ private struct MeetingOverlayView: View {
       ),
       sessionID: session.id
     ) {
-      LazyVStack(alignment: .leading, spacing: 14) {
+      LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.small) {
         let previewSources = MeetingAudioSource.allCases.filter {
           !(coordinator.liveTranscriptPreviews[$0] ?? "").isEmpty
         }
@@ -543,19 +536,19 @@ private struct MeetingOverlayView: View {
           .id("live-\(source.rawValue)")
         }
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 12)
+      .padding(.horizontal, DesignTokens.Spacing.small)
+      .padding(.vertical, DesignTokens.Spacing.small)
     }
   }
 
   private var context: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 10) {
+      LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
         if !coordinator.liveObsidianContextEnabled {
           MeetingCompanionEmptyState(
             systemImage: "books.vertical",
             title: "Live context is off",
-            message: "Turn it on in Settings → Meetings to search your Obsidian vault."
+            message: "Turn it on in Settings → Meetings."
           )
         } else if coordinator.obsidianVaultPath == nil {
           MeetingCompanionEmptyState(
@@ -572,8 +565,8 @@ private struct MeetingOverlayView: View {
 
         if let error = coordinator.contextError {
           Label(error, systemImage: "exclamationmark.triangle.fill")
-            .font(.system(size: 12))
-            .foregroundStyle(.orange)
+            .font(DesignTokens.Typography.secondary)
+            .foregroundStyle(DesignTokens.Palette.warning)
             .fixedSize(horizontal: false, vertical: true)
         }
 
@@ -594,8 +587,8 @@ private struct MeetingOverlayView: View {
           )
         }
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 12)
+      .padding(.horizontal, DesignTokens.Spacing.small)
+      .padding(.vertical, DesignTokens.Spacing.small)
     }
   }
 
@@ -629,16 +622,12 @@ private struct MeetingManualNotesView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(
-        Color.primary.opacity(0.035),
+        DesignTokens.Palette.cardFill,
         in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
       )
-      .overlay {
-        RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-          .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-      }
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 12)
+    .padding(.horizontal, DesignTokens.Spacing.small)
+    .padding(.vertical, DesignTokens.Spacing.small)
     .onChange(of: session.id, initial: true) { _, _ in
       draft = session.manualNotesMarkdown ?? ""
     }
@@ -660,22 +649,22 @@ private struct MeetingManualNotesView: View {
   }
 }
 
-private struct MeetingAutoStartToastView: View {
+struct MeetingAutoStartToastView: View {
   let appName: String
   let onDiscard: () -> Void
   let onKeep: () -> Void
 
   var body: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
       Image(systemName: "record.circle.fill")
         .symbolRenderingMode(.hierarchical)
-        .foregroundStyle(.red)
+        .foregroundStyle(DesignTokens.Palette.recording)
         .font(.title3)
       VStack(alignment: .leading, spacing: 2) {
         Text("Recording meeting")
-          .font(.callout.weight(.semibold))
+          .font(DesignTokens.Typography.headline)
         Text(appName)
-          .font(.caption)
+          .font(DesignTokens.Typography.caption)
           .foregroundStyle(.secondary)
           .lineLimit(1)
       }
@@ -686,15 +675,8 @@ private struct MeetingAutoStartToastView: View {
         .controlSize(.small)
         .buttonStyle(.borderedProminent)
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 10)
-    .background(
-      .regularMaterial,
-      in: RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
-        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-    }
+    .padding(.horizontal, DesignTokens.Spacing.small)
+    .padding(.vertical, DesignTokens.Spacing.small)
+    .meetingPanelSurface()
   }
 }

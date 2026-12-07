@@ -27,14 +27,14 @@ struct MeetingAskTabView: View {
   private var conversation: some View {
     ScrollViewReader { proxy in
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 16) {
+        LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.medium) {
           if controller.turns.isEmpty, controller.pending == nil {
             MeetingCompanionEmptyState(
               systemImage: "bubble.left.and.text.bubble.right",
               title: "Ask about this meeting",
               message: controller.notesSearchActive
-                ? "Answers use the transcript so far and can look in your Obsidian notes."
-                : "Answers use the transcript so far."
+                ? "Uses the transcript so far and your Obsidian notes."
+                : "Uses the transcript so far."
             )
           }
           ForEach(controller.turns) { turn in
@@ -52,8 +52,8 @@ struct MeetingAskTabView: View {
           }
           Color.clear.frame(height: 1).id("bottom")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, DesignTokens.Spacing.small)
+        .padding(.vertical, DesignTokens.Spacing.small)
       }
       .onChange(of: controller.turns.count) { _, _ in
         proxy.scrollTo("bottom", anchor: .bottom)
@@ -67,7 +67,7 @@ struct MeetingAskTabView: View {
 
   @ViewBuilder
   private func pendingView(_ pending: MeetingAskController.PendingTurn) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
       MeetingAskQuestionBubble(text: pending.question)
       switch pending.phase {
       case .searchingNotes:
@@ -77,13 +77,13 @@ struct MeetingAskTabView: View {
       case .streaming:
         MeetingAskAnswerText(text: MeetingAskSourcesParser.streamingDisplay(pending.answer))
       case .failed(let message):
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
           Label(message, systemImage: "exclamationmark.triangle.fill")
-            .font(.system(size: 12))
-            .foregroundStyle(.orange)
+            .font(DesignTokens.Typography.secondary)
+            .foregroundStyle(DesignTokens.Palette.warning)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-          HStack(spacing: 8) {
+          HStack(spacing: DesignTokens.Spacing.xSmall) {
             Button("Retry", action: controller.retry)
               .controlSize(.small)
               .buttonStyle(.borderedProminent)
@@ -94,7 +94,7 @@ struct MeetingAskTabView: View {
       }
       if let warning = pending.notesWarning {
         Label(warning, systemImage: "books.vertical")
-          .font(.system(size: 11))
+          .font(DesignTokens.Typography.caption)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
@@ -103,13 +103,13 @@ struct MeetingAskTabView: View {
   }
 
   private func missingProvider(model: String, keyName: String) -> some View {
-    VStack(spacing: 10) {
+    VStack(spacing: DesignTokens.Spacing.xSmall) {
       MeetingCompanionEmptyState(
         systemImage: "key",
         title: "No AI provider configured",
         message: model.isEmpty
-          ? "Choose a meeting notes model in Settings → Meetings to ask questions."
-          : "Add your \(keyName) API key in Settings → Models to ask questions."
+          ? "Choose a notes model in Settings → Meetings."
+          : "Add your \(keyName) key in Settings → Models."
       )
       Button("Open Settings") {
         SettingsRouter.shared.show(model.isEmpty ? .meetings : .models)
@@ -122,14 +122,14 @@ struct MeetingAskTabView: View {
   // MARK: - Composer
 
   private var composer: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
+      HStack(spacing: DesignTokens.Spacing.xSmall) {
         Toggle(isOn: Binding(
           get: { controller.notesSearchActive },
           set: { controller.searchNotes = $0 }
         )) {
           Text("Search my Obsidian notes")
-            .font(.system(size: 11.5))
+            .font(DesignTokens.Typography.secondary)
             .foregroundStyle(controller.notesAvailable ? .secondary : .tertiary)
         }
         .toggleStyle(.switch)
@@ -141,29 +141,25 @@ struct MeetingAskTabView: View {
         Spacer(minLength: 0)
       }
       if !controller.notesAvailable {
-        Text("Choose an Obsidian folder in Settings → Meetings to search your notes.")
-          .font(.system(size: 11))
+        Text("Choose a folder in Settings → Meetings.")
+          .font(DesignTokens.Typography.caption)
           .foregroundStyle(.tertiary)
           .fixedSize(horizontal: false, vertical: true)
       }
-      HStack(alignment: .bottom, spacing: 8) {
+      HStack(alignment: .bottom, spacing: DesignTokens.Spacing.xSmall) {
         TextField("Ask about this meeting…", text: $controller.draft, axis: .vertical)
           .textFieldStyle(.plain)
-          .font(.system(size: 13))
+          .font(DesignTokens.Typography.body)
           .lineLimit(1...4)
           .focused($inputFocused)
           .onSubmit(controller.send)
           .disabled(!isReady)
-          .padding(.horizontal, 10)
-          .padding(.vertical, 7)
+          .padding(.horizontal, DesignTokens.Spacing.small)
+          .padding(.vertical, DesignTokens.Spacing.xSmall)
           .background(
-            Color.primary.opacity(0.05),
+            DesignTokens.Palette.cardFill,
             in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
           )
-          .overlay {
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-              .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-          }
           .accessibilityLabel("Question")
         if controller.isBusy {
           Button(action: controller.stop) {
@@ -187,9 +183,9 @@ struct MeetingAskTabView: View {
         }
       }
     }
-    .padding(.horizontal, 14)
-    .padding(.top, 10)
-    .padding(.bottom, 12)
+    .padding(.horizontal, DesignTokens.Spacing.small)
+    .padding(.top, DesignTokens.Spacing.xSmall)
+    .padding(.bottom, DesignTokens.Spacing.small)
   }
 
   private var isReady: Bool {
@@ -211,36 +207,18 @@ struct MeetingAskTurnView: View {
   let vaultRootPath: String?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
       MeetingAskQuestionBubble(text: question)
       MeetingAskAnswerText(text: answer)
       if !sources.isEmpty {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall) {
           Text("From your notes")
-            .font(.system(size: 11, weight: .semibold))
+            .font(DesignTokens.Typography.caption.weight(.semibold))
             .foregroundStyle(.secondary)
-          MeetingChipFlowLayout(spacing: 5) {
+          MeetingChipFlowLayout {
             ForEach(sources, id: \.self) { source in
-              Button { open(source) } label: {
-                HStack(spacing: 4) {
-                  Image(systemName: "doc.text")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                  Text(source.title)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .frame(maxWidth: 170)
-                .fixedSize(horizontal: true, vertical: false)
-                .background(Color.primary.opacity(0.05), in: Capsule(style: .continuous))
-                .contentShape(Capsule(style: .continuous))
-              }
-              .buttonStyle(.plain)
-              .help(source.relativePath)
-              .disabled(vaultRootPath == nil)
+              MeetingNoteChip(title: source.title, help: source.relativePath) { open(source) }
+                .disabled(vaultRootPath == nil)
             }
           }
         }
@@ -264,10 +242,10 @@ struct MeetingAskQuestionBubble: View {
     HStack {
       Spacer(minLength: 36)
       Text(text)
-        .font(.system(size: 13))
+        .font(DesignTokens.Typography.body)
         .textSelection(.enabled)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, DesignTokens.Spacing.small)
+        .padding(.vertical, DesignTokens.Spacing.xSmall)
         .background(
           Color.accentColor.opacity(0.14),
           in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
@@ -282,7 +260,7 @@ struct MeetingAskAnswerText: View {
 
   var body: some View {
     Text(Self.attributed(text))
-      .font(.system(size: 13))
+      .font(DesignTokens.Typography.body)
       .lineSpacing(2)
       .textSelection(.enabled)
       .fixedSize(horizontal: false, vertical: true)

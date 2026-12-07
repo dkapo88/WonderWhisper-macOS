@@ -20,7 +20,7 @@ enum MeetingCompanionStyle {
   static func tint(for source: MeetingAudioSource) -> Color {
     source == .microphone ? microphoneTint : remoteTint
   }
-  static let recordingTint = Color(red: 1, green: 0.27, blue: 0.23)
+  static let recordingTint = DesignTokens.Palette.recording
 
   static func elapsed(since start: Date, now: Date) -> String {
     let total = max(0, Int(now.timeIntervalSince(start).rounded(.down)))
@@ -132,44 +132,75 @@ struct MeetingCompanionHeader: View {
 
   private func statusText(now: Date) -> String {
     if isStopping { return isDiscarding ? "Discarding…" : "Saving…" }
-    let elapsed = MeetingCompanionStyle.elapsed(since: startedAt, now: now)
-    return isMicrophoneMuted ? "Recording · \(elapsed) · Mic muted" : "Recording · \(elapsed)"
+    return "Recording · \(MeetingCompanionStyle.elapsed(since: startedAt, now: now))"
   }
 
+  /// One row when the whole title fits beside the controls, otherwise the title gets its own
+  /// row (up to two lines) so it is never cut short at the panel's minimum width.
   var body: some View {
-    HStack(spacing: 10) {
-      HStack(spacing: 10) {
-        MeetingRecordingDot()
-          .padding(.leading, 2)
-        VStack(alignment: .leading, spacing: 1) {
-          Text(title)
-            .font(.system(size: 13, weight: .semibold))
-            .lineLimit(1)
-            .truncationMode(.tail)
-          TimelineView(.periodic(from: .now, by: 1)) { context in
-            Text(statusText(now: context.date))
-              .font(.system(size: 11))
-              .monospacedDigit()
-              .foregroundStyle(.secondary)
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: DesignTokens.Spacing.xSmall) {
+        HStack(spacing: DesignTokens.Spacing.xSmall) {
+          MeetingRecordingDot()
+          VStack(alignment: .leading, spacing: 1) {
+            titleText.fixedSize()
+            status
           }
         }
+        .allowsHitTesting(false)
+        Spacer(minLength: DesignTokens.Spacing.xSmall)
+        controls
       }
-      // Let presses fall through to the drag handle behind the header.
-      .allowsHitTesting(false)
-      Spacer(minLength: 8)
+      VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall) {
+        HStack(spacing: DesignTokens.Spacing.xSmall) {
+          MeetingRecordingDot()
+          titleText
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .allowsHitTesting(false)
+        HStack(spacing: DesignTokens.Spacing.xSmall) {
+          status
+            .allowsHitTesting(false)
+          Spacer(minLength: DesignTokens.Spacing.xSmall)
+          controls
+        }
+      }
+    }
+    .padding(.horizontal, DesignTokens.Spacing.small)
+    .padding(.top, DesignTokens.Spacing.small)
+    .padding(.bottom, DesignTokens.Spacing.xSmall)
+  }
+
+  private var titleText: some View {
+    Text(title)
+      .font(DesignTokens.Typography.headline)
+      .lineLimit(1)
+  }
+
+  private var status: some View {
+    TimelineView(.periodic(from: .now, by: 1)) { context in
+      Text(statusText(now: context.date))
+        .font(DesignTokens.Typography.caption)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+        .fixedSize()
+    }
+  }
+
+  // Presses on the title and status fall through to the drag handle behind the header; the
+  // controls stay clickable.
+  private var controls: some View {
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
       if let onToggleMicrophoneMute {
         Button(action: onToggleMicrophoneMute) {
-          Image(systemName: isMicrophoneMuted ? "mic.slash.fill" : "mic.fill")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(isMicrophoneMuted ? MeetingCompanionStyle.recordingTint : .secondary)
-            .frame(width: 26, height: 26)
-            .background(
-              isMicrophoneMuted
-                ? MeetingCompanionStyle.recordingTint.opacity(0.16)
-                : Color.primary.opacity(0.06),
-              in: Circle()
-            )
-            .contentShape(Circle())
+          circleIcon(
+            isMicrophoneMuted ? "mic.slash.fill" : "mic.fill",
+            tint: isMicrophoneMuted ? MeetingCompanionStyle.recordingTint : .secondary,
+            fill: isMicrophoneMuted
+              ? MeetingCompanionStyle.recordingTint.opacity(0.16)
+              : DesignTokens.Palette.cardFill
+          )
         }
         .buttonStyle(.plain)
         .disabled(isStopping)
@@ -179,23 +210,14 @@ struct MeetingCompanionHeader: View {
         .accessibilityLabel(isMicrophoneMuted ? "Unmute microphone" : "Mute microphone")
       }
       Button(action: onMinimize) {
-        Image(systemName: "arrow.down.right.and.arrow.up.left")
-          .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(.secondary)
-          .frame(width: 26, height: 26)
-          .background(Color.primary.opacity(0.06), in: Circle())
-          .contentShape(Circle())
+        circleIcon("arrow.down.right.and.arrow.up.left")
       }
       .buttonStyle(.plain)
       .help("Collapse to pill")
+      .accessibilityLabel("Collapse to pill")
       if let onDiscard {
         Button(role: .destructive, action: onDiscard) {
-          Image(systemName: "trash")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .frame(width: 26, height: 26)
-            .background(Color.primary.opacity(0.06), in: Circle())
-            .contentShape(Circle())
+          circleIcon("trash")
         }
         .buttonStyle(.plain)
         .disabled(isStopping)
@@ -204,9 +226,9 @@ struct MeetingCompanionHeader: View {
       }
       Button(action: onStop) {
         Text(isStopping ? "Stopping" : "Stop")
-          .font(.system(size: 12, weight: .semibold))
+          .font(DesignTokens.Typography.secondary.weight(.semibold))
           .foregroundStyle(.white)
-          .padding(.horizontal, 12)
+          .padding(.horizontal, DesignTokens.Spacing.small)
           .frame(height: 26)
           .background(MeetingCompanionStyle.recordingTint, in: Capsule(style: .continuous))
           .contentShape(Capsule(style: .continuous))
@@ -217,9 +239,20 @@ struct MeetingCompanionHeader: View {
       .opacity(isStopping ? 0.6 : 1)
       .help("Stop and save the meeting")
     }
-    .padding(.horizontal, 14)
-    .padding(.top, 12)
-    .padding(.bottom, 10)
+    .fixedSize()
+  }
+
+  private func circleIcon(
+    _ systemImage: String,
+    tint: Color = .secondary,
+    fill: Color = DesignTokens.Palette.cardFill
+  ) -> some View {
+    Image(systemName: systemImage)
+      .font(DesignTokens.Typography.caption.weight(.semibold))
+      .foregroundStyle(tint)
+      .frame(width: 26, height: 26)
+      .background(fill, in: Circle())
+      .contentShape(Circle())
   }
 }
 
@@ -269,7 +302,7 @@ struct MeetingOverlayTabPicker: View, Equatable {
           withAnimation(.snappy(duration: 0.22)) { onSelect(tab) }
         } label: {
           Text(tab.title)
-            .font(.system(size: 12, weight: tab == selection ? .semibold : .medium))
+            .font(DesignTokens.Typography.secondary.weight(tab == selection ? .semibold : .medium))
             .foregroundStyle(tab == selection ? .primary : .secondary)
             .frame(maxWidth: .infinity)
             .frame(height: 24)
@@ -301,25 +334,25 @@ struct MeetingSpeakerTurnView: View {
   var isLive = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
-      HStack(spacing: 6) {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall) {
+      HStack(spacing: DesignTokens.Spacing.xxSmall) {
         Circle()
           .fill(tint)
           .frame(width: 6, height: 6)
         Text(speaker)
-          .font(.system(size: 11, weight: .semibold))
+          .font(DesignTokens.Typography.caption.weight(.semibold))
           .foregroundStyle(tint)
         Text(timestamp)
-          .font(.system(size: 11))
+          .font(DesignTokens.Typography.caption)
           .monospacedDigit()
           .foregroundStyle(.tertiary)
       }
       Text(text)
-        .font(.system(size: 13))
+        .font(DesignTokens.Typography.body)
         .lineSpacing(2)
         .foregroundStyle(isLive ? .secondary : .primary)
         .textSelection(.enabled)
-        .padding(.leading, 12)
+        .padding(.leading, DesignTokens.Spacing.small)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -331,17 +364,17 @@ struct MeetingCompanionStatusRow: View {
   var isBusy = false
 
   var body: some View {
-    HStack(spacing: 7) {
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
       if isBusy {
         ProgressView()
           .controlSize(.mini)
       } else {
         Image(systemName: "waveform")
-          .font(.system(size: 11))
+          .font(DesignTokens.Typography.caption)
           .foregroundStyle(.tertiary)
       }
       Text(text)
-        .font(.system(size: 12))
+        .font(DesignTokens.Typography.secondary)
         .foregroundStyle(.secondary)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -365,21 +398,21 @@ struct MeetingContextCardView: View {
   let onOpenChip: (MeetingContextChip) -> Void
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(alignment: .firstTextBaseline, spacing: 6) {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
+      HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Spacing.xSmall) {
         Text(term)
-          .font(.system(size: 13, weight: .semibold))
+          .font(DesignTokens.Typography.headline)
           .lineLimit(2)
-        Spacer(minLength: 6)
+        Spacer(minLength: DesignTokens.Spacing.xSmall)
         if hasTicket {
           Button(action: onOpenTicket) {
             Label("Ticket", systemImage: "arrow.up.right")
               .labelStyle(.titleAndIcon)
-              .font(.system(size: 11, weight: .medium))
+              .font(DesignTokens.Typography.caption.weight(.medium))
               .foregroundStyle(.secondary)
-              .padding(.horizontal, 8)
+              .padding(.horizontal, DesignTokens.Spacing.xSmall)
               .frame(height: 20)
-              .background(Color.primary.opacity(0.06), in: Capsule(style: .continuous))
+              .background(DesignTokens.Palette.cardFill, in: Capsule(style: .continuous))
               .contentShape(Capsule(style: .continuous))
           }
           .buttonStyle(.plain)
@@ -387,47 +420,52 @@ struct MeetingContextCardView: View {
         }
       }
       Text(summary)
-        .font(.system(size: 12.5))
+        .font(DesignTokens.Typography.secondary)
         .lineSpacing(1.5)
-        .foregroundStyle(.primary.opacity(0.82))
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
       if !chips.isEmpty {
-        MeetingChipFlowLayout(spacing: 5) {
+        MeetingChipFlowLayout {
           ForEach(chips) { chip in
-            Button { onOpenChip(chip) } label: {
-              HStack(spacing: 4) {
-                Image(systemName: "doc.text")
-                  .font(.system(size: 10))
-                  .foregroundStyle(.tertiary)
-                Text(chip.title)
-                  .font(.system(size: 11))
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-              }
-              .padding(.horizontal, 8)
-              .frame(height: 22)
-              .frame(maxWidth: 170)
-              .fixedSize(horizontal: true, vertical: false)
-              .background(Color.primary.opacity(0.05), in: Capsule(style: .continuous))
-              .contentShape(Capsule(style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .help(chip.path)
+            MeetingNoteChip(title: chip.title, help: chip.path) { onOpenChip(chip) }
           }
         }
       }
     }
-    .padding(12)
+    .padding(DesignTokens.Spacing.small)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(
-      Color.primary.opacity(0.035),
+      DesignTokens.Palette.cardFill,
       in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
     )
-    .overlay {
-      RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+  }
+}
+
+/// A note the companion drew on, as a chip that opens it. Used by context cards and Ask answers.
+struct MeetingNoteChip: View {
+  let title: String
+  let help: String
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: DesignTokens.Spacing.xxSmall) {
+        Image(systemName: "doc.text")
+          .foregroundStyle(.tertiary)
+        Text(title)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
+      .font(DesignTokens.Typography.caption)
+      .padding(.horizontal, DesignTokens.Spacing.xSmall)
+      .frame(height: 22)
+      .frame(maxWidth: 240)
+      .fixedSize(horizontal: true, vertical: false)
+      .background(DesignTokens.Palette.cardFill, in: Capsule(style: .continuous))
+      .contentShape(Capsule(style: .continuous))
     }
+    .buttonStyle(.plain)
+    .help(help)
   }
 }
 
@@ -438,28 +476,28 @@ struct MeetingCompanionEmptyState: View {
   let message: String
 
   var body: some View {
-    VStack(spacing: 6) {
+    VStack(spacing: DesignTokens.Spacing.xxSmall) {
       Image(systemName: systemImage)
         .font(.system(size: 20, weight: .light))
         .foregroundStyle(.tertiary)
-        .padding(.bottom, 2)
+        .padding(.bottom, DesignTokens.Spacing.xxSmall)
       Text(title)
-        .font(.system(size: 13, weight: .semibold))
+        .font(DesignTokens.Typography.headline)
       Text(message)
-        .font(.system(size: 12))
+        .font(DesignTokens.Typography.secondary)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: 240)
     .frame(maxWidth: .infinity)
-    .padding(.top, 36)
+    .padding(.top, DesignTokens.Spacing.xLarge)
   }
 }
 
 /// Lays chips out left to right and wraps to a new row when the card runs out of width.
 struct MeetingChipFlowLayout: Layout {
-  var spacing: CGFloat = 5
+  var spacing: CGFloat = DesignTokens.Spacing.xxSmall
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
@@ -508,5 +546,20 @@ struct MeetingChipFlowLayout: Layout {
     }
     if !current.indices.isEmpty { rows.append(current) }
     return rows
+  }
+}
+
+extension View {
+  /// The floating meeting surfaces (live panel, auto-start toast): material on the panel radius
+  /// with a hairline edge.
+  func meetingPanelSurface() -> some View {
+    background(
+      .regularMaterial,
+      in: RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
+    )
+    .overlay {
+      RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
+        .strokeBorder(DesignTokens.Palette.separator, lineWidth: 0.5)
+    }
   }
 }
