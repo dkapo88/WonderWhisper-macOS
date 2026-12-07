@@ -147,6 +147,8 @@ actor MeetingTranscriptionService {
   nonisolated private let stereoIngress = MeetingStereoStreamIngress()
   nonisolated private let microphoneGate: MeetingLiveMicrophoneGate
   private let participantNames: [String]
+  private let sonioxAPIKeyProvider: @Sendable () -> String?
+  private let xaiAPIKeyProvider: @Sendable () -> String?
   private let tokenHandler: TokenHandler
   private let previewHandler: PreviewHandler
   private let correctionHandler: CorrectionHandler
@@ -169,6 +171,20 @@ actor MeetingTranscriptionService {
   private var isReady = false
   private var isFinishing = false
 
+  /// Shared stateless Keychain handle; returns `nil` under the test runner so tests and
+  /// benchmarks can never accidentally read secrets from the user's real Keychain.
+  private nonisolated(unsafe) static let defaultKeychain = KeychainService()
+
+  private static func defaultSonioxAPIKey() -> String? {
+    guard !AppConfig.isTestRun else { return nil }
+    return defaultKeychain.getSecret(forKey: AppConfig.sonioxAPIKeyAlias)
+  }
+
+  private static func defaultXAIAPIKey() -> String? {
+    guard !AppConfig.isTestRun else { return nil }
+    return defaultKeychain.getSecret(forKey: AppConfig.xaiAPIKeyAlias)
+  }
+
   /// `participantNames` (the user and the attendees) bias cloud recognition towards the
   /// names people will say.
   init(
@@ -177,6 +193,12 @@ actor MeetingTranscriptionService {
     participantNames: [String] = [],
     microphoneGateMode: MeetingMicrophoneGateMode = .off,
     microphoneMuteRecorder: MeetingMicrophoneMuteRecorder? = nil,
+    sonioxAPIKeyProvider: @escaping @Sendable () -> String? = {
+      MeetingTranscriptionService.defaultSonioxAPIKey()
+    },
+    xaiAPIKeyProvider: @escaping @Sendable () -> String? = {
+      MeetingTranscriptionService.defaultXAIAPIKey()
+    },
     tokenHandler: @escaping TokenHandler,
     previewHandler: @escaping PreviewHandler = { _, _ in },
     correctionHandler: @escaping CorrectionHandler = { _ in }
@@ -184,6 +206,8 @@ actor MeetingTranscriptionService {
     self.engine = engine.normalized
     self.timelineOffset = max(0, timelineOffset)
     self.participantNames = participantNames
+    self.sonioxAPIKeyProvider = sonioxAPIKeyProvider
+    self.xaiAPIKeyProvider = xaiAPIKeyProvider
     self.microphoneGate = MeetingLiveMicrophoneGate(
       mode: microphoneGateMode,
       muteRecorder: microphoneMuteRecorder
@@ -488,7 +512,11 @@ actor MeetingTranscriptionService {
     source: MeetingAudioSource,
     terms: [String]
   ) async -> SonioxStreamingProvider {
-    let provider = await Self.sonioxStreamProvider(source: source, terms: terms)
+    let provider = await Self.sonioxStreamProvider(
+      source: source,
+      terms: terms,
+      apiKeyProvider: sonioxAPIKeyProvider
+    )
     await provider.setOnFinalTokens { [weak self] tokens in
       await self?.emitSoniox(tokens, source: source)
     }
@@ -512,9 +540,7 @@ actor MeetingTranscriptionService {
   private func prepareGrok() async throws {
     let language = AppConfig.defaults.string(forKey: "transcription.language") ?? "en"
     let provider = XAIMeetingStreamingProvider(
-      apiKeyProvider: {
-        KeychainService().getSecret(forKey: AppConfig.xaiAPIKeyAlias)
-      },
+      apiKeyProvider: xaiAPIKeyProvider,
       keyterms: currentVocabularyTerms(),
       language: language
     )
