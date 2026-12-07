@@ -977,8 +977,10 @@ final class DictationViewModel: ObservableObject {
             || ["Recording", "Transcribing", "Processing", "Inserting"].contains(status)
     }
 
-    private func startStatePollingIfActive() {
-        guard timer == nil, isStateActive else { return }
+    /// - Parameter force: start even though nothing published yet, for controller-only work
+    ///   (History Reprocess, Paste Last); the poll stops itself once the controller is idle.
+    private func startStatePollingIfActive(force: Bool = false) {
+        guard timer == nil, force || isStateActive else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -5743,6 +5745,7 @@ final class DictationViewModel: ObservableObject {
     // Reprocess a saved history entry with current settings
     func reprocessHistoryEntry(_ entry: HistoryEntry) async {
         await waitForLatestProviderUpdate()
+        startStatePollingIfActive(force: true)
         await controller.reprocess(entry: entry, userPrompt: userPrompt)
     }
 
@@ -5751,6 +5754,7 @@ final class DictationViewModel: ObservableObject {
         guard let first = history.entries.first else { return }
         let text = first.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? first.transcript : first.output
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+        startStatePollingIfActive(force: true)
         Task { await controller.insert(text) }
     }
 
