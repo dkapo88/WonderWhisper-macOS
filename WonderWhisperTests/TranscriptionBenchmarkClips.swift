@@ -196,11 +196,13 @@ enum TranscriptionBenchmarkCorpus {
 
   static func synthesizeMeetingFixture(in directory: URL) throws -> GeneratedMeetingFixture {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let resolvedVoices = resolveMeetingVoices()
     var rendered: [(MeetingTurnSpec, [Float])] = []
     var totalSamples = sampleRate * 18
     for (index, turn) in meetingTurns.enumerated() {
       let turnURL = directory.appendingPathComponent("turn-\(index).wav")
-      try runSay(voice: turn.voice, text: turn.text, outputURL: turnURL)
+      let voice = resolvedVoices.voice(for: turn.voice)
+      try runSay(voice: voice, text: turn.text, outputURL: turnURL)
       defer { try? FileManager.default.removeItem(at: turnURL) }
       let samples = try readMono16kFloat(from: turnURL)
       let startIndex = Int((turn.startTime * Double(sampleRate)).rounded())
@@ -246,8 +248,80 @@ enum TranscriptionBenchmarkCorpus {
       microphoneReference: micRef,
       systemReference: sysRef,
       combinedReference: allRef,
-      expectedRemoteSpeakerCount: 2,
+      expectedRemoteSpeakerCount: resolvedVoices.distinctRemoteVoiceCount,
       participantNames: ["Daniel", "Priya", "Samantha", "Karen"]
+    )
+  }
+
+  private struct ResolvedMeetingVoices {
+    let mapping: [String: String?]
+    let distinctRemoteVoiceCount: Int
+
+    func voice(for requested: String) -> String? {
+      mapping[requested] ?? requested
+    }
+  }
+
+  private static func availableEnglishVoices() -> [String] {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+    process.arguments = ["-v", "?"]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = FileHandle.nullDevice
+    do {
+      try process.run()
+      process.waitUntilExit()
+    } catch {
+      return []
+    }
+    guard process.terminationStatus == 0 else { return [] }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    let output = String(decoding: data, as: UTF8.self)
+    var names: [String] = []
+    var seen: Set<String> = []
+    for line in output.split(separator: "\n") {
+      guard let localeRange = line.range(of: #"\s+en[_-][A-Za-z]+\s+"#, options: .regularExpression) else {
+        continue
+      }
+      let name = String(line[..<localeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+      guard !name.isEmpty, seen.insert(name).inserted else { continue }
+      names.append(name)
+    }
+    return names
+  }
+
+  /// Resolves distinct available English voices for the microphone and the two remote speakers.
+  /// If a runner has fewer than two distinct voices for the remote track, `distinctRemoteVoiceCount`
+  /// drops to 1 so diarisation grading does not expect two speakers from one voice.
+  private static func resolveMeetingVoices() -> ResolvedMeetingVoices {
+    let available = availableEnglishVoices()
+    var remaining = available
+    func pick(preferred: String) -> String? {
+      if let idx = remaining.firstIndex(of: preferred) {
+        return remaining.remove(at: idx)
+      }
+      if !remaining.isEmpty {
+        return remaining.removeFirst()
+      }
+      return nil
+    }
+    let remote1 = pick(preferred: "Samantha")
+    let remote2 = pick(preferred: "Karen")
+    let mic = pick(preferred: "Daniel") ?? remote1
+    let distinctRemote: Int
+    if let remote1, let remote2, remote1 != remote2 {
+      distinctRemote = 2
+    } else {
+      distinctRemote = 1
+    }
+    return ResolvedMeetingVoices(
+      mapping: [
+        "Daniel": mic,
+        "Samantha": remote1,
+        "Karen": remote2 ?? remote1
+      ],
+      distinctRemoteVoiceCount: distinctRemote
     )
   }
 
@@ -263,26 +337,29 @@ enum TranscriptionBenchmarkCorpus {
     return dest
   }
 
-  static func runSay(voice: String, text: String, outputURL: URL) throws {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-    process.arguments = ["-v", voice, "-o", outputURL.path, "--data-format=LEI16@16000", text]
-    try process.run()
-    process.waitUntilExit()
-    if process.terminationStatus != 0 {
-      // Fallback to default system voice if named voice is unavailable on a runner.
-      let fallback = Process()
-      fallback.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-      fallback.arguments = ["-o", outputURL.path, "--data-format=LEI16@16000", text]
-      try fallback.run()
-      fallback.waitUntilExit()
-      guard fallback.terminationStatus == 0 else {
-        throw NSError(
-          domain: "TranscriptionBenchmarkCorpus",
-          code: Int(fallback.terminationStatus),
-          userInfo: [NSLocalizedDescriptionKey: "/usr/bin/say failed with status \(fallback.terminationStatus)"]
-        )
+  static func runSay(voice: String?, text: String, outputURL: URL) throws {
+    if let voice, !voice.isEmpty {
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+      process.arguments = ["-v", voice, "-o", outputURL.path, "--data-format=LEI16@16000", text]
+      try process.run()
+      process.waitUntilExit()
+      if process.terminationStatus == 0 {
+        return
       }
+    }
+    // Fallback to default system voice if named voice is unavailable on a runner.
+    let fallback = Process()
+    fallback.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+    fallback.arguments = ["-o", outputURL.path, "--data-format=LEI16@16000", text]
+    try fallback.run()
+    fallback.waitUntilExit()
+    guard fallback.terminationStatus == 0 else {
+      throw NSError(
+        domain: "TranscriptionBenchmarkCorpus",
+        code: Int(fallback.terminationStatus),
+        userInfo: [NSLocalizedDescriptionKey: "/usr/bin/say failed with status \(fallback.terminationStatus)"]
+      )
     }
   }
 

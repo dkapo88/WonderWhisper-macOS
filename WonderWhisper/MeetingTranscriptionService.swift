@@ -171,6 +171,20 @@ actor MeetingTranscriptionService {
   private var isReady = false
   private var isFinishing = false
 
+  /// Shared stateless Keychain handle; returns `nil` under the test runner so tests and
+  /// benchmarks can never accidentally read secrets from the user's real Keychain.
+  private nonisolated(unsafe) static let defaultKeychain = KeychainService()
+
+  private static func defaultSonioxAPIKey() -> String? {
+    guard !AppConfig.isTestRun else { return nil }
+    return defaultKeychain.getSecret(forKey: AppConfig.sonioxAPIKeyAlias)
+  }
+
+  private static func defaultXAIAPIKey() -> String? {
+    guard !AppConfig.isTestRun else { return nil }
+    return defaultKeychain.getSecret(forKey: AppConfig.xaiAPIKeyAlias)
+  }
+
   /// `participantNames` (the user and the attendees) bias cloud recognition towards the
   /// names people will say.
   init(
@@ -180,10 +194,10 @@ actor MeetingTranscriptionService {
     microphoneGateMode: MeetingMicrophoneGateMode = .off,
     microphoneMuteRecorder: MeetingMicrophoneMuteRecorder? = nil,
     sonioxAPIKeyProvider: @escaping @Sendable () -> String? = {
-      KeychainService().getSecret(forKey: AppConfig.sonioxAPIKeyAlias)
+      MeetingTranscriptionService.defaultSonioxAPIKey()
     },
     xaiAPIKeyProvider: @escaping @Sendable () -> String? = {
-      KeychainService().getSecret(forKey: AppConfig.xaiAPIKeyAlias)
+      MeetingTranscriptionService.defaultXAIAPIKey()
     },
     tokenHandler: @escaping TokenHandler,
     previewHandler: @escaping PreviewHandler = { _, _ in },

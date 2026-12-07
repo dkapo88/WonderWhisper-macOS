@@ -452,28 +452,55 @@ struct TranscriptionBackendBenchmarkTests {
       ))
     }
 
-    // 2. xAI Streaming mid-stream disconnect -> time to detect & recover
+    // 2. xAI Streaming mid-stream disconnect on a loopback WebSocket server -> time to detect & recover
     do {
-      let xai = XAIStreamingTranscriptionProvider(apiKeyProvider: { "invalid-test-key-for-drop" })
-      try? await xai.beginRealtime(settings: TranscriptionSettings(
+      let dropServer = try BenchDroppingWebSocketServer()
+      let port = try await dropServer.start()
+      defer { dropServer.stop() }
+      let loopbackURL = URL(string: "ws://127.0.0.1:\(port)/v1/stt")!
+
+      let xai = XAIStreamingTranscriptionProvider(
+        apiKeyProvider: { "test-loopback-xai-key" },
+        endpointURL: loopbackURL
+      )
+      try await xai.beginRealtime(settings: TranscriptionSettings(
         endpoint: AppConfig.xaiSpeechToTextStreaming,
         model: AppConfig.defaultXAIStreamingTranscriptionModel,
         timeout: 3,
         language: "en"
       ))
       xai.enqueuePCM16(Data(shortClip.pcm16Data.prefix(3_200)))
-      // Let handshake fail with 401/close so receiveMessages terminates before endRealtime.
-      try? await Task.sleep(nanoseconds: 1_500_000_000)
+      let sawDrop = await dropServer.waitForDrop(timeout: 3.0)
+      try? await Task.sleep(nanoseconds: 50_000_000)
+
       let t0 = DispatchTime.now().uptimeNanoseconds
-      let text = (try? await xai.endRealtime()) ?? ""
+      var didThrow = false
+      var returnedText = ""
+      do {
+        returnedText = try await xai.endRealtime()
+      } catch {
+        didThrow = true
+      }
       let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+      let recoveredFast = sawDrop && elapsedMs < 1_000 && (didThrow || returnedText.isEmpty)
       scenarios.append(FailureScenarioResult(
         scenario: "xAI Streaming endRealtime after socket error",
         elapsedMs: elapsedMs,
-        recovered: text.isEmpty,
+        recovered: recoveredFast,
         attempts: 1,
-        bytesSent: 0,
-        detail: String(format: "endRealtime returned in %.0f ms (hangs up to 10,000 ms if isServerDone not set)", elapsedMs)
+        bytesSent: 3_200,
+        detail: String(
+          format: "loopbackDrop=%@ threw=%@ endRealtime=%.0f ms (hangs up to 10,000 ms if isServerDone not set)",
+          sawDrop ? "yes" : "no",
+          didThrow ? "yes" : "no",
+          elapsedMs
+        )
+      ))
+    } catch {
+      scenarios.append(FailureScenarioResult(
+        scenario: "xAI Streaming endRealtime after socket error",
+        elapsedMs: 0, recovered: false, attempts: 0, bytesSent: 0,
+        detail: "Setup error: \(error.localizedDescription)"
       ))
     }
 
@@ -1159,7 +1186,7 @@ struct TranscriptionBackendBenchmarkTests {
           bytesSent: bytesSent,
           cpuMs: max(0, BenchmarkMetrics.processCPUTimeMs() - cpu0),
           rssMB: BenchmarkMetrics.residentMemoryMB(),
-          note: String(format: "micWER=%.1f%% sysWER=%.1f%% remoteSpeakers=%d/%d", micWER, sysWER, remoteSpeakers, meeting.expectedRemoteSpeakerCount)
+          note: Self.meetingNote(micWER: micWER, sysWER: sysWER, remoteSpeakers: remoteSpeakers, expectedRemote: meeting.expectedRemoteSpeakerCount)
         ))
       } catch {
         await service.cleanup()
@@ -1235,7 +1262,7 @@ struct TranscriptionBackendBenchmarkTests {
           bytesSent: bytesSent,
           cpuMs: max(0, BenchmarkMetrics.processCPUTimeMs() - cpu0),
           rssMB: BenchmarkMetrics.residentMemoryMB(),
-          note: String(format: "micWER=%.1f%% sysWER=%.1f%% remoteSpeakers=%d/%d", micWER, sysWER, remoteSpeakers, meeting.expectedRemoteSpeakerCount)
+          note: Self.meetingNote(micWER: micWER, sysWER: sysWER, remoteSpeakers: remoteSpeakers, expectedRemote: meeting.expectedRemoteSpeakerCount)
         ))
       } catch {
         await service.cleanup()
@@ -1280,9 +1307,7 @@ struct TranscriptionBackendBenchmarkTests {
         try await service.prepare()
         let loadMs = Double(DispatchTime.now().uptimeNanoseconds - prepStart) / 1e6
         firstAudioTime.setIfNil(DispatchTime.now().uptimeNanoseconds)
-        // Feed chunks without real-time sleep to measure compute throughput + finalization,
-        // or pace at 1x? Use 1x pacing for comparable TTFP, or fast feed? Use 1x? No, 18s x 2 = 36s,
-        // pacing at 1x matches live meeting behaviour and keeps TTFP comparable across meeting engines!
+        // Pace at 1x real time to match live meeting behaviour and keep TTFP comparable across meeting engines.
         try await feedMeetingRealTime(meeting: meeting, to: service)
         let finishStart = DispatchTime.now().uptimeNanoseconds
         try await service.finish()
@@ -1369,7 +1394,7 @@ struct TranscriptionBackendBenchmarkTests {
           bytesSent: bytesSent,
           cpuMs: max(0, BenchmarkMetrics.processCPUTimeMs() - cpu0),
           rssMB: BenchmarkMetrics.residentMemoryMB(),
-          note: String(format: "micWER=%.1f%% sysWER=%.1f%% remoteSpeakers=%d/%d", micWER, sysWER, remoteSpeakers, meeting.expectedRemoteSpeakerCount)
+          note: Self.meetingNote(micWER: micWER, sysWER: sysWER, remoteSpeakers: remoteSpeakers, expectedRemote: meeting.expectedRemoteSpeakerCount)
         ))
       } catch {
         samples.append(RunSample(
@@ -1504,13 +1529,17 @@ struct TranscriptionBackendBenchmarkTests {
         let clipIDs = Array(NSOrderedSet(array: r.samples.map(\.clipID))) as? [String] ?? []
         for clipID in clipIDs {
           let subset = r.samples.filter { $0.clipID == clipID }
+          let ok = subset.filter { $0.note?.hasPrefix("error:") != true }
+          let failedCount = subset.count - ok.count
           let dur = subset.first?.audioSeconds ?? 0
-          let ttfp = BenchmarkMetrics.summarize(subset.compactMap(\.ttfpMs))?.formatted() ?? "-"
-          let ttfa = BenchmarkMetrics.summarize(subset.compactMap(\.ttfaMs))?.formatted() ?? "-"
-          let e2e = BenchmarkMetrics.summarize(subset.map(\.e2eMs))?.formatted() ?? "-"
-          let wer = BenchmarkMetrics.summarize(subset.compactMap(\.werPct))?.formatted(decimals: 1) ?? "-"
-          let bytes = subset.first?.bytesSent ?? 0
-          let note = subset.compactMap(\.note).first ?? ""
+          let ttfp = BenchmarkMetrics.summarize(ok.compactMap(\.ttfpMs))?.formatted() ?? "-"
+          let ttfa = BenchmarkMetrics.summarize(ok.compactMap(\.ttfaMs))?.formatted() ?? "-"
+          let e2e = BenchmarkMetrics.summarize(ok.map(\.e2eMs))?.formatted() ?? "-"
+          let wer = BenchmarkMetrics.summarize(ok.compactMap(\.werPct))?.formatted(decimals: 1) ?? "-"
+          let bytes = ok.first?.bytesSent ?? subset.first?.bytesSent ?? 0
+          let baseNote = ok.compactMap(\.note).first ?? subset.compactMap(\.note).first ?? ""
+          let failNote = failedCount > 0 ? "failed=\(failedCount)/\(subset.count)" : ""
+          let note = [baseNote, failNote].filter { !$0.isEmpty }.joined(separator: " ")
           lines.append(
             "| \(clipID) | \(String(format: "%.1f", dur)) | \(ttfp) | \(ttfa) | \(e2e) | \(wer) | \(bytes) | \(note) |"
           )
@@ -1553,6 +1582,28 @@ struct TranscriptionBackendBenchmarkTests {
     }
 
     return lines.joined(separator: "\n")
+  }
+
+  private static func meetingNote(
+    micWER: Double,
+    sysWER: Double,
+    remoteSpeakers: Int,
+    expectedRemote: Int
+  ) -> String {
+    if expectedRemote >= 2 {
+      return String(
+        format: "micWER=%.1f%% sysWER=%.1f%% remoteSpeakers=%d/%d",
+        micWER,
+        sysWER,
+        remoteSpeakers,
+        expectedRemote
+      )
+    }
+    return String(
+      format: "micWER=%.1f%% sysWER=%.1f%% remoteSpeakers=n/a (single voice)",
+      micWER,
+      sysWER
+    )
   }
 }
 
@@ -1715,5 +1766,92 @@ private final class BenchHTTPStub: @unchecked Sendable {
       .first { $0.lowercased().hasPrefix("content-length:") }
       .flatMap { Int($0.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) } ?? 0
     return buffer[sep.upperBound...].count >= len
+  }
+}
+
+/// Loopback WebSocket server that completes the xAI handshake (`transcript.created`), accepts the
+/// first binary audio chunk, and then abruptly drops the connection to simulate a mid-stream outage
+/// without touching any external network endpoint.
+private final class BenchDroppingWebSocketServer: @unchecked Sendable {
+  private let lock = NSLock()
+  private let queue = DispatchQueue(label: "BenchDroppingWebSocketServer")
+  private let listener: NWListener
+  private var connections: [NWConnection] = []
+  private var didDrop = false
+
+  init() throws {
+    let params = NWParameters.tcp
+    params.requiredInterfaceType = .loopback
+    let wsOptions = NWProtocolWebSocket.Options()
+    wsOptions.autoReplyPing = true
+    wsOptions.setClientRequestHandler(queue) { _, _ in
+      NWProtocolWebSocket.Response(status: .accept, subprotocol: nil)
+    }
+    params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+    self.listener = try NWListener(using: params, on: .any)
+  }
+
+  func start() async throws -> UInt16 {
+    listener.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
+    return try await withCheckedThrowingContinuation { cont in
+      let once = NSLock()
+      var resumed = false
+      listener.stateUpdateHandler = { [listener] state in
+        let finish: (Result<UInt16, Error>) -> Void = { result in
+          let shouldResume = once.withLock { () -> Bool in
+            defer { resumed = true }
+            return !resumed
+          }
+          if shouldResume { cont.resume(with: result) }
+        }
+        switch state {
+        case .ready: finish(.success(listener.port?.rawValue ?? 0))
+        case .failed(let err): finish(.failure(err))
+        default: break
+        }
+      }
+      listener.start(queue: queue)
+    }
+  }
+
+  func stop() {
+    listener.cancel()
+    lock.withLock { connections }.forEach { $0.cancel() }
+  }
+
+  func waitForDrop(timeout: TimeInterval) async -> Bool {
+    let deadline = DictationClock.now() + timeout
+    while DictationClock.now() < deadline {
+      if lock.withLock({ didDrop }) { return true }
+      try? await Task.sleep(nanoseconds: 15_000_000)
+    }
+    return lock.withLock { didDrop }
+  }
+
+  private func accept(_ conn: NWConnection) {
+    lock.withLock { connections.append(conn) }
+    conn.stateUpdateHandler = { [weak self] state in
+      guard let self else { return }
+      if case .ready = state {
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let ctx = NWConnection.ContentContext(identifier: "text", metadata: [meta])
+        conn.send(
+          content: Data(#"{"type":"transcript.created"}"#.utf8),
+          contentContext: ctx,
+          isComplete: true,
+          completion: .idempotent
+        )
+        self.receiveAndDrop(conn)
+      }
+    }
+    conn.start(queue: queue)
+  }
+
+  private func receiveAndDrop(_ conn: NWConnection) {
+    conn.receiveMessage { [weak self] _, _, _, error in
+      guard let self, error == nil else { return }
+      self.lock.withLock { self.didDrop = true }
+      conn.forceCancel()
+    }
   }
 }

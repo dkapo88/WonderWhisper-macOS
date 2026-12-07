@@ -9,6 +9,7 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
   private static let maxPendingAudioBytes = 2_000_000
 
   private let apiKeyProvider: () -> String?
+  private let endpointURL: URL?
   private let fallbackProvider: XAITranscriptionProvider
   private nonisolated let audioChunkSource = XAIStreamingAudioChunkSource()
 
@@ -31,8 +32,9 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
   private var sendTask: Task<Void, Never>?
   private var onPreviewUpdate: ((String) -> Void)?
 
-  init(apiKeyProvider: @escaping () -> String?) {
+  init(apiKeyProvider: @escaping () -> String?, endpointURL: URL? = nil) {
     self.apiKeyProvider = apiKeyProvider
+    self.endpointURL = endpointURL
     self.fallbackProvider = XAITranscriptionProvider(client: XAIHTTPClient(apiKeyProvider: apiKeyProvider))
   }
 
@@ -54,7 +56,7 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
       try? await Task.sleep(nanoseconds: 100_000_000)
     }
 
-    guard let url = Self.websocketURL(for: settings) else {
+    guard let url = Self.websocketURL(for: settings, baseURL: endpointURL) else {
       throw ProviderError.invalidURL
     }
 
@@ -386,8 +388,9 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     committedSegments.append(trimmed)
   }
 
-  private static func websocketURL(for settings: TranscriptionSettings) -> URL? {
-    var components = URLComponents(string: "wss://api.x.ai/v1/stt")
+  private static func websocketURL(for settings: TranscriptionSettings, baseURL: URL? = nil) -> URL? {
+    var components = baseURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+      ?? URLComponents(string: "wss://api.x.ai/v1/stt")
     var queryItems: [URLQueryItem] = [
       URLQueryItem(name: "sample_rate", value: "16000"),
       URLQueryItem(name: "encoding", value: "pcm"),
