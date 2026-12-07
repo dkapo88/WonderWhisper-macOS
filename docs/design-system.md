@@ -46,7 +46,7 @@ page.
 | | `success` | green | Saved, enabled |
 | | `warning`, `experimental` | orange | Needs attention, experimental features |
 | Width | `settingsWindow` × `settingsWindowHeight` | 840 × 620 | Settings window, sidebar included |
-| | `settingsSidebar` | 200 | Settings sidebar column |
+| | `settingsSidebar` | 172 | Settings sidebar column (applied as a minimum width; the column width alone is ignored in the fixed window) |
 | | `settingsContent` | 720 | Readable width for forms and meeting text |
 
 The surfaces step from the sidebar (system material) to the window background to cards. The

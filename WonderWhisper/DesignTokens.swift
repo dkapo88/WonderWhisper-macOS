@@ -68,8 +68,9 @@ enum DesignTokens {
     /// Fixed size of the Settings window content, sidebar included.
     static let settingsWindow: CGFloat = 840
     static let settingsWindowHeight: CGFloat = 620
-    /// The Settings window's sidebar column.
-    static let settingsSidebar: CGFloat = 200
+    /// The Settings window's sidebar column: the longest selected (bold) label, "Transcription",
+    /// in full at the Large sidebar size.
+    static let settingsSidebar: CGFloat = 172
     /// Popover text width for `InfoButton`.
     static let infoPopover: CGFloat = 280
   }
