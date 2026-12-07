@@ -824,7 +824,8 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         guard replacementTask == nil else { return }
         let boosting = self.boosting
         replacementTask = Task { [weak self] in
-            let fresh = UnifiedAsrManager()
+            // Only an English Parakeet Unified manager is ever replaced (`commitReplacement`).
+            let fresh = UnifiedAsrManager(config: UnifiedConfig(family: .parakeetEnglish))
             do {
                 try await fresh.loadModels(to: ParakeetManager.modelsDirectory)
             } catch {

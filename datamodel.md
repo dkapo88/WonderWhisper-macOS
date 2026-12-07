@@ -444,7 +444,7 @@ erDiagram
 | `parakeet-local` | On-device Parakeet: Bark Clean (English, removes fillers), Unified (English), Ultra (multilingual) or Nemotron Unified (multilingual, punctuated), per `parakeet.version` | `parakeet-local` |
 | `qwen-local` | On-device Qwen3-ASR 0.6B (MLX 4-bit), offline file decode | `qwen-local` |
 | `groq-streaming` | Groq Whisper Large V3 Turbo over HTTPS chunks | `whisper-large-v3-turbo` (via Groq) |
-| `openrouter-transcription` | OpenRouter speech-to-text endpoint for cloud voice models | `openai/gpt-transcribe` by default; retired OpenAI ids (`gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, `whisper-1` and their snapshots) are moved to it on load and at request time |
+| `openrouter-transcription` | OpenRouter speech-to-text endpoint for cloud voice models | `openai/gpt-transcribe` by default; retired OpenAI ids (`gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, `whisper-1` and their snapshots, with or without the `openai/` prefix) are moved to it on load and at request time |
 | `xai-stt` | xAI Grok Speech-to-Text over HTTPS multipart upload | `xai-stt` service endpoint |
 | `soniox-streaming` | Soniox V5 real-time streaming with live preview | `stt-rt-v5` |
 

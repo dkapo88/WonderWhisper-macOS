@@ -21,10 +21,13 @@ enum OpenRouterVoiceModel {
 
   /// The model to store and send for `model`: a retired ID becomes `gpt-transcribe`, an empty
   /// one becomes the default, and anything else (including custom IDs) is kept as typed.
+  /// Settings' model field and the menu bar's custom ID prompt take free text, so a retired ID
+  /// typed without its `openai/` prefix (for example `whisper-1`) is retired too.
   static func upgraded(_ model: String) -> String {
     let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return AppConfig.defaultOpenRouterTranscriptionModel }
-    if retired.contains(trimmed.lowercased()) { return gptTranscribe }
+    let key = trimmed.lowercased()
+    if retired.contains(key) || retired.contains("openai/" + key) { return gptTranscribe }
     return trimmed
   }
 

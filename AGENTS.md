@@ -406,8 +406,9 @@ This repository includes Cursor-specific rules in `.cursor/rules/` covering proj
 
 ## Changelog
 - 2026-12-07: Moved OpenRouter Voice to `openai/gpt-transcribe` with retired OpenAI ids mapped to
-  it, updated FluidAudio to 0.18.5, and added Nemotron Unified as an opt-in on-device multilingual
-  dictation model (issue #32).
+  it (with or without the `openai/` prefix), updated FluidAudio to 0.18.5, and added Nemotron
+  Unified as an opt-in on-device multilingual dictation model (issue #32). Settings' Download
+  fetches each Unified-backend model's own family and fails if its files are still missing.
 - 2026-12-07: Added `Scripts/check.sh` as the single check before every push: secret scan, Python
   script tests, Debug build and full test suite, with a pass/fail summary (#47).
 - 2026-11-09: Added persistent meeting Discard with safe confirmation; resumed discard restores

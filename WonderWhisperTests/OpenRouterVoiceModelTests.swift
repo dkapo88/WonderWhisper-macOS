@@ -16,6 +16,17 @@ struct OpenRouterVoiceModelTests {
     "openai/gpt-4o-transcribe-diarize",
     " OpenAI/GPT-4o-Mini-Transcribe "
   ]
+  /// The same IDs typed without the `openai/` prefix into Settings' free-text field or the menu
+  /// bar's custom ID prompt.
+  private static let bareRetiredIDs = [
+    "whisper-1",
+    "gpt-4o-transcribe",
+    "gpt-4o-mini-transcribe",
+    "gpt-4o-mini-transcribe-2025-12-15",
+    "gpt-4o-mini-transcribe-2025-03-20",
+    "gpt-4o-transcribe-diarize",
+    " Whisper-1 "
+  ]
 
   private static func suite() throws -> UserDefaults {
     try #require(UserDefaults(suiteName: "OpenRouterVoiceModelTests-\(UUID().uuidString)"))
@@ -30,6 +41,31 @@ struct OpenRouterVoiceModelTests {
   @Test func retiredModelsUpgradeToGPTTranscribe() {
     for id in Self.retiredIDs {
       #expect(OpenRouterVoiceModel.upgraded(id) == "openai/gpt-transcribe", "\(id)")
+    }
+  }
+
+  @Test func bareRetiredModelsUpgradeToGPTTranscribeAndRouteToOpenRouter() {
+    for id in Self.bareRetiredIDs {
+      let model = OpenRouterVoiceModel.upgraded(id)
+      #expect(model == "openai/gpt-transcribe", "\(id)")
+      // Dictation routes a model ID to OpenRouter by its `vendor/` prefix; a bare ID would not.
+      #expect(model.contains("/"), "\(id)")
+    }
+    // Other bare IDs, such as Groq's Whisper, are not OpenAI's retired models.
+    #expect(OpenRouterVoiceModel.upgraded("whisper-large-v3") == "whisper-large-v3")
+    #expect(OpenRouterVoiceModel.upgraded("gpt-transcribe") == "gpt-transcribe")
+  }
+
+  @Test func savedBareRetiredModelIsMovedAndWrittenBack() throws {
+    let key = SimpleDefaultsKey.openRouterTranscriptionModel
+    for id in Self.bareRetiredIDs {
+      let defaults = try Self.suite()
+      defaults.set(id, forKey: key)
+      defaults.set("de", forKey: "transcription.language")
+      #expect(OpenRouterVoiceModel.loadSaved(defaults: defaults, key: key)
+        == "openai/gpt-transcribe", "\(id)")
+      #expect(defaults.string(forKey: key) == "openai/gpt-transcribe", "\(id)")
+      #expect(defaults.string(forKey: "transcription.language") == "de")
     }
   }
 
