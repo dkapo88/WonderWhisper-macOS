@@ -26,6 +26,11 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
     /// (`AsrModelVersion.ultra`). Replaced the plain v3 option; a stored `"v3"`
     /// reads as `.ultra`.
     case ultra
+    /// NVIDIA Nemotron Unified ASR 0.6B (`nemotron-labs-unified-asr-0.6b`): the multilingual
+    /// sibling of Parakeet Unified. 25 European languages with punctuation and capitalization,
+    /// language detected automatically. Loaded via FluidAudio's `UnifiedAsrManager` with the
+    /// `nemotronMultilingual` family. Opt-in: downloads only when chosen.
+    case nemotronUnified = "nemotron-unified"
 
     /// The `parakeet.version` UserDefaults key. Unchanged from when v3 was the
     /// multilingual option, so existing selections carry over.
@@ -54,6 +59,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         switch storedValue.lowercased() {
         case "bark-clean": self = .barkClean
         case "ultra", "v3": self = .ultra
+        case "nemotron-unified": self = .nemotronUnified
         default: self = .unified
         }
     }
@@ -63,7 +69,10 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
     /// the selection).
     init?(modelIdentifier: String) {
         let model = modelIdentifier.lowercased()
-        if model.contains("bark") {
+        if model.contains("nemotron") {
+            // Checked before "unified", which its id also contains.
+            self = .nemotronUnified
+        } else if model.contains("bark") {
             self = .barkClean
         } else if model.contains("unified") {
             self = .unified
@@ -114,6 +123,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case .barkClean: return "Bark Clean (On-device, English)"
         case .unified: return "Parakeet Unified (On-device, English)"
         case .ultra: return "Parakeet Ultra (On-device, multilingual)"
+        case .nemotronUnified: return "Nemotron Unified (On-device, multilingual)"
         }
     }
 
@@ -123,6 +133,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case .barkClean: return "Bark Clean"
         case .unified: return "Parakeet Unified"
         case .ultra: return "Parakeet Ultra"
+        case .nemotronUnified: return "Nemotron Unified"
         }
     }
 
@@ -131,6 +142,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case .barkClean: return "Clean English (Bark Clean)"
         case .unified: return "English (Unified)"
         case .ultra: return "Multilingual (Ultra)"
+        case .nemotronUnified: return "Multilingual (Nemotron Unified)"
         }
     }
 
@@ -145,6 +157,9 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case .ultra:
             return "Parakeet Ultra. 25 European languages. More accurate than Parakeet v3 "
                 + "at the same speed."
+        case .nemotronUnified:
+            return "NVIDIA Nemotron Unified. 25 European languages with automatic punctuation "
+                + "and capitalization; detects the language as you speak."
         }
     }
 
@@ -154,6 +169,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case .barkClean: return "About 460 MB"
         case .unified: return "About 600 MB"
         case .ultra: return "About 630 MB"
+        case .nemotronUnified: return "About 630 MB"
         }
     }
 
@@ -161,7 +177,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
     var credit: ParakeetModelCredit? {
         switch self {
         case .barkClean: return .barkClean
-        case .unified, .ultra: return nil
+        case .unified, .ultra, .nemotronUnified: return nil
         }
     }
 
@@ -169,7 +185,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
     var isEnglishOnly: Bool {
         switch self {
         case .barkClean, .unified: return true
-        case .ultra: return false
+        case .ultra, .nemotronUnified: return false
         }
     }
 
@@ -179,7 +195,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         switch self {
         case .barkClean: return .bark3Clean
         case .ultra: return .ultra
-        case .unified: return nil
+        case .unified, .nemotronUnified: return nil
         }
     }
     #endif
@@ -191,21 +207,43 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
     var supportsLiveStreaming: Bool {
         switch self {
         case .unified: return true
+        case .barkClean, .ultra, .nemotronUnified: return false
+        }
+    }
+
+    /// Unified and Nemotron Unified both run on FluidAudio's `UnifiedAsrManager`.
+    var usesUnifiedBackend: Bool {
+        switch self {
+        case .unified, .nemotronUnified: return true
         case .barkClean, .ultra: return false
         }
     }
+
+    /// FluidAudio's model family for the `UnifiedAsrManager` backends; nil for the TDT models.
+    /// Nemotron runs with automatic language detection.
+    #if canImport(FluidAudio)
+    var unifiedFamily: UnifiedModelFamily? {
+        switch self {
+        case .unified: return .parakeetEnglish
+        case .nemotronUnified: return .nemotronMultilingual(.auto)
+        case .barkClean, .ultra: return nil
+        }
+    }
+    #endif
 
     /// On-disk model folder under `FluidAudio/Models`, matching FluidAudio's
     /// `Repo.folderName`. As of 0.18.0 Unified and Ultra have no explicit
     /// `folderName` case, so both hit the default branch which strips the
     /// `-coreml` suffix from the repo slug; Bark Clean has an explicit case for
-    /// its subfolder of `bark-3.0-coreml`. A unit test pins these against
+    /// its subfolder of `bark-3.0-coreml`, and Nemotron Unified for the `coreml/`
+    /// subfolder of its repo. A unit test pins these against
     /// `Repo.folderName`.
     var folderName: String {
         switch self {
         case .barkClean: return "bark-3.0-clean"
         case .unified: return "parakeet-unified-en-0.6b"
         case .ultra: return "parakeet-ultra"
+        case .nemotronUnified: return "nemotron-labs-unified-asr/coreml"
         }
     }
 
@@ -218,6 +256,8 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         switch self {
         case .unified:
             return ModelNames.ParakeetUnified.requiredModels(variant: "offline").sorted()
+        case .nemotronUnified:
+            return ModelNames.NemotronUnified.requiredModels(variant: "offline").sorted()
         case .ultra, .barkClean:
             return ModelNames.ASR.requiredModelsV3().sorted() + [ModelNames.ASR.vocabularyFile]
         }
