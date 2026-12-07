@@ -193,7 +193,7 @@ final class PromptHotkeyManager {
             return Unmanaged.passUnretained(event)
         }, userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())) else {
             AppLog.hotkeys.error(
-                "Failed to install prompt selection event tap axTrusted=true"
+                "Failed to install prompt selection event tap axTrusted=\(AXIsProcessTrusted(), privacy: .public)"
             )
             return
         }
