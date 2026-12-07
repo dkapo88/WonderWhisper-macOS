@@ -87,7 +87,7 @@ struct HermesSettingsForm: View {
         Text("Connection")
       }
     } header: {
-      Text("Hermes")
+      ExperimentalTitle(title: "Hermes")
     }
   }
 

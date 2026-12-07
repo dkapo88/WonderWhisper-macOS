@@ -31,6 +31,14 @@ enum ShortcutFlow: String, CaseIterable, Identifiable {
     }
   }
 
+  /// Flows of integrations that are not actively maintained; badged in Settings.
+  var isExperimental: Bool {
+    switch self {
+    case .dictation, .command: return false
+    case .hermes, .beeper, .codex: return true
+    }
+  }
+
   /// The flow (other than `flow`) that currently uses `selection`, if any.
   static func owner(
     of selection: HotkeyManager.Selection,
