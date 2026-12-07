@@ -198,11 +198,23 @@ struct SimplePromptEditorView: View {
 
   private var promptSection: some View {
     Section {
-      TextEditor(text: binding(for: promptPart))
-        .font(.body.monospaced())
-        .scrollContentBackground(.hidden)
-        .frame(minHeight: 380)
-        .accessibilityLabel("\(kind.title) prompt \(promptPart.rawValue.lowercased())")
+      ZStack(alignment: .topLeading) {
+        TextEditor(text: binding(for: promptPart))
+          .font(.body.monospaced())
+          .scrollContentBackground(.hidden)
+          .frame(minHeight: 380)
+          .accessibilityLabel("\(kind.title) prompt \(promptPart.rawValue.lowercased())")
+
+        if binding(for: promptPart).wrappedValue
+          .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          Text(emptyPlaceholder(for: promptPart))
+            .font(.body.monospaced())
+            .foregroundStyle(.tertiary)
+            .padding(.leading, 5)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+      }
     } header: {
       HStack(spacing: DesignTokens.Spacing.small) {
         Text("Prompt")
@@ -236,6 +248,14 @@ struct SimplePromptEditorView: View {
     case .rules: return rulesBinding
     case .footer: return footerBinding
     }
+  }
+
+  /// An empty part is not sent empty: its default applies when the prompt is used.
+  private func emptyPlaceholder(for part: PromptPart) -> String {
+    let restore = part == .rules ? "Restore Default Rules" : "Restore Default"
+    let name = part == .rules ? "rules are" : "\(part.rawValue.lowercased()) is"
+    return "Empty, so the default \(name) used.\n"
+      + "Type a replacement, or choose \(restore) to edit the default."
   }
 
   private func restoreDefault(_ part: PromptPart) {

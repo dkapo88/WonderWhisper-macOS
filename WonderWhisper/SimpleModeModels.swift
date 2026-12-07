@@ -329,6 +329,41 @@ enum SimpleModeDefaults {
     text.replacingOccurrences(of: "<SCREEN_CONTENTS>", with: "<SCREEN_CONTEXT_TERMS>")
   }
 
+  /// The settings as edited and stored: an emptied Header, Rules or Footer stays empty so the
+  /// editor never refills while the user types. Only the legacy screen-context tag is migrated.
+  static func editableSettings(
+    _ settings: SimplePromptSettings,
+    for kind: SimplePromptKind
+  ) -> SimplePromptSettings {
+    var editable = settings
+    editable.rules = migratingLegacyScreenContextTag(in: editable.rules)
+    editable.footer = migratingLegacyScreenContextTag(in: editable.footer)
+    return editable
+  }
+
+  /// The settings used to compose the prompt at use time: an empty (or whitespace-only)
+  /// Header, Rules or Footer falls back to that part's default.
+  static func effectiveSettings(
+    _ settings: SimplePromptSettings,
+    for kind: SimplePromptKind
+  ) -> SimplePromptSettings {
+    var effective = editableSettings(settings, for: kind)
+    if isBlank(effective.rules) {
+      effective.rules = defaultRules(for: kind)
+    }
+    if isBlank(effective.header) {
+      effective.header = systemHeader(for: kind)
+    }
+    if isBlank(effective.footer) {
+      effective.footer = systemFooter(for: kind)
+    }
+    return effective
+  }
+
+  private static func isBlank(_ text: String) -> Bool {
+    text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
   /// SHA-256 of every earlier default dictation rules text, after the screen-context tag
   /// migration, taken from the git history of this file (both the string format and the
   /// legacy rule-array format joined the way `SimplePromptSettings` migrates it).
