@@ -63,3 +63,8 @@ dist/
 *.profraw
 
 __pycache__/
+
+# Local environment files (may hold secrets); keep shareable templates
+.env
+.env.*
+!.env.example
