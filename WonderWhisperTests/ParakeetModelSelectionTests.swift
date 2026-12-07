@@ -35,13 +35,16 @@ struct ParakeetModelSelectionTests {
     #expect(ParakeetModelKind.defaultsKey == "parakeet.version")
     #expect(ParakeetModelKind.ultra.rawValue == "ultra")
     #expect(ParakeetModelKind.unified.rawValue == "unified")
-    #expect(ParakeetModelKind.allCases == [.barkClean, .unified, .ultra])
+    #expect(ParakeetModelKind.allCases == [.barkClean, .unified, .ultra, .nemotronUnified])
   }
 
   @Test func pickerLabelsNameLanguageAndModel() {
     #expect(ParakeetModelKind.unified.displayName == "English (Unified)")
     #expect(ParakeetModelKind.ultra.displayName == "Multilingual (Ultra)")
     #expect(ParakeetModelKind.barkClean.displayName == "Clean English (Bark Clean)")
+    #expect(ParakeetModelKind.nemotronUnified.displayName == "Multilingual (Nemotron Unified)")
+    #expect(ParakeetModelKind.nemotronUnified.pickerName
+      == "Nemotron Unified (On-device, multilingual)")
   }
 
   @Test func modelIdentifiersNameTheirModel() {
@@ -50,6 +53,7 @@ struct ParakeetModelSelectionTests {
     #expect(ParakeetModelKind(modelIdentifier: "parakeet-ultra") == .ultra)
     #expect(ParakeetModelKind(modelIdentifier: "parakeet-v3") == .ultra)
     #expect(ParakeetModelKind(modelIdentifier: "Parakeet-V2") == .ultra)
+    #expect(ParakeetModelKind(modelIdentifier: "parakeet-nemotron-unified") == .nemotronUnified)
     #expect(ParakeetModelKind(modelIdentifier: "parakeet-local") == nil)
   }
 
@@ -85,6 +89,8 @@ struct ParakeetModelSelectionTests {
     #expect(ParakeetModelKind.unified.folderName == Repo.parakeetUnified.folderName)
     #expect(ParakeetModelKind.ultra.folderName == Repo.parakeetUltra.folderName)
     #expect(ParakeetModelKind.barkClean.folderName == Repo.bark3Clean.folderName)
+    #expect(ParakeetModelKind.nemotronUnified.folderName == "nemotron-labs-unified-asr/coreml")
+    #expect(ParakeetModelKind.nemotronUnified.folderName == Repo.nemotronUnified.folderName)
   }
 
   @Test func requiredFilesFollowEachModelsLayout() {
@@ -101,6 +107,14 @@ struct ParakeetModelSelectionTests {
 
     // Bark Clean ships the v3 layout, like Ultra.
     #expect(ParakeetModelKind.barkClean.requiredFiles == ultra)
+
+    #expect(ParakeetModelKind.nemotronUnified.requiredFiles == [
+      "metadata.json",
+      "nemotron_unified_decoder.mlmodelc",
+      "nemotron_unified_encoder_int8.mlmodelc",
+      "nemotron_unified_joint_decision_single_step.mlmodelc",
+      "vocab.json"
+    ])
   }
 
   @Test func missingFilesReportsAbsentEntriesAndNeverPassesAnEmptyList() throws {
