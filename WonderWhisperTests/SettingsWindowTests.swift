@@ -8,7 +8,7 @@ struct SettingsWindowTests {
       "General", "Transcription", "Models", "Audio", "Meetings", "Shortcuts", "Integrations",
       "Permissions"
     ])
-    #expect(SettingsTab.Integration.allCases.map(\.title) == ["Codex", "Beeper", "Hermes"])
+    #expect(SettingsTab.Integration.allCases.map(\.title) == ["Codex", "Beeper", "Hermes", "MCP server"])
   }
 
   @Test func shortcutOwnerIgnoresTheFlowBeingEdited() {

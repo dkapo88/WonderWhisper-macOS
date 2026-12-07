@@ -46,6 +46,8 @@ struct WonderWhisperApp: App {
                         vm?.applySyncedSettings(changedKeys: keys)
                     }
                     settingsSync.start()
+                    // Read-only MCP server for agents (off unless turned on in Settings).
+                    MCPServerController.shared.startIfEnabled()
                 }
         }
         .commands {

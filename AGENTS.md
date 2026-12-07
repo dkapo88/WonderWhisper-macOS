@@ -54,6 +54,14 @@ A QA build also takes API keys from `WW_QA_KEY_<alias>` launch environment varia
 `WW_QA_KEY_SONIOX_API_KEY`), reads `qa.*` switches (`QADefaultsKey`), and pastes only into the
 bundle named by `qa.insertion.targetBundle`; all of this is compiled out of Release.
 
+### MCP Server
+A read-only MCP server for meetings (`MCP*.swift`, guide in `docs/mcp.md`), off by default,
+switched on in Settings › Integrations › MCP server. It binds 127.0.0.1 only (remote access is
+Tailscale Serve, set up by the user), needs `Authorization: Bearer <token>` on every request
+(Keychain item `MCP_SERVER_TOKEN`, never in defaults or logs), checks `Host`/`Origin`, and reads
+meeting folders directly without writing. Never route it through `MeetingSessionStore.loadAll()`
+(it rewrites live meetings as interrupted). Authentication sits behind `MCPAuthenticating`.
+
 ### Microphone Selection
 The app includes persistent microphone priority ordering in **Settings → Audio**. Users can choose
 the system default or rank remembered microphones; unavailable choices fall through to the
@@ -139,7 +147,7 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   Modes (Dictation, Command), Agents (Hermes chat) and Tools (Vocabulary, Compare).
   Configuration lives in a native Settings window (Cmd+, / menu bar "Settings…") with tabs
   General, Transcription, Models, Audio, Meetings, Shortcuts, Integrations (Codex, Beeper,
-  Hermes connection) and Permissions. Settings surfaces use `SettingsPage` (grouped `Form`) and
+  Hermes connection, MCP server) and Permissions. Settings surfaces use `SettingsPage` (grouped `Form`) and
   the shared components (`StatusBadge`, `APIKeyRow`, `NumberStepperRow`, `ModelPickerRow`,
   `FolderPickerRow`) plus `DesignTokens` spacing/radius and `OverlayPalette` for floating
   surfaces; new settings should follow that pattern. `SettingsRouter.shared.show(_:)` opens a

@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Settings → Integrations: Codex, Beeper, and the Hermes connection, one at a time.
+/// Settings → Integrations: Codex, Beeper, the Hermes connection and the MCP server, one at a
+/// time.
 struct IntegrationsSettingsPane: View {
   @ObservedObject var vm: DictationViewModel
   @ObservedObject var router: SettingsRouter
@@ -25,6 +26,8 @@ struct IntegrationsSettingsPane: View {
         BeeperSettingsForm(vm: vm)
       case .hermes:
         HermesSettingsForm(vm: vm)
+      case .mcp:
+        MCPServerSettingsForm(controller: .shared)
       }
     }
     .background(Color(nsColor: .windowBackgroundColor))
