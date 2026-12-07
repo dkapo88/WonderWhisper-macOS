@@ -53,6 +53,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case codex
     case beeper
     case hermes
+    case mcp
 
     var id: String { rawValue }
 
@@ -61,7 +62,13 @@ enum SettingsTab: String, CaseIterable, Identifiable {
       case .codex: return "Codex"
       case .beeper: return "Beeper"
       case .hermes: return "Hermes"
+      case .mcp: return "MCP server"
       }
+    }
+
+    /// Codex, Beeper and Hermes are not actively maintained; the MCP server is.
+    var isExperimental: Bool {
+      self != .mcp
     }
   }
 }

@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// One aligned 100 ms slice of both capture sources, silence where a source had no audio.
@@ -13,19 +14,49 @@ struct MeetingStereoFrame: Equatable, Sendable {
   /// Interleaved little-endian PCM16, channel 0 the microphone and channel 1 the system audio.
   var interleavedPCM16: Data {
     let count = min(microphone.count, system.count)
-    var values = [Int16](repeating: 0, count: count * 2)
-    for index in 0..<count {
-      values[index * 2] = Self.pcm16(microphone[index])
-      values[index * 2 + 1] = Self.pcm16(system[index])
+    guard count > 0 else { return Data() }
+    var data = Data(count: count * 2 * MemoryLayout<Int16>.size)
+    data.withUnsafeMutableBytes { rawBuffer in
+      guard let out = rawBuffer.bindMemory(to: Int16.self).baseAddress else { return }
+      Self.writeVectorPCM16(from: microphone, count: count, to: out, stride: 2)
+      Self.writeVectorPCM16(from: system, count: count, to: out.advanced(by: 1), stride: 2)
     }
-    return values.withUnsafeBufferPointer { Data(buffer: $0) }
+    return data
   }
 
-  private static func pcm16(_ sample: Float) -> Int16 {
-    let finite = sample.isFinite ? sample : 0
-    let clamped = max(-1, min(1, finite))
-    let scale: Float = clamped < 0 ? 32_768 : 32_767
-    return Int16((clamped * scale).rounded()).littleEndian
+  static func writeVectorPCM16(
+    from samples: [Float],
+    count: Int,
+    to destination: UnsafeMutablePointer<Int16>,
+    stride: vDSP_Stride
+  ) {
+    guard count > 0 else { return }
+    let n = vDSP_Length(count)
+    var scaled = [Float](repeating: 0, count: count)
+    samples.withUnsafeBufferPointer { source in
+      guard let src = source.baseAddress else { return }
+      var sum: Float = 0
+      vDSP_sve(src, 1, &sum, n)
+      if sum.isFinite {
+        var factor: Float = 32_768
+        vDSP_vsmul(src, 1, &factor, &scaled, 1, n)
+      } else {
+        for i in 0..<count {
+          let value = src[i]
+          scaled[i] = value.isFinite ? value * 32_768 : 0
+        }
+      }
+    }
+    var low: Float = -32_768
+    var high: Float = 32_767
+    vDSP_vclip(scaled, 1, &low, &high, &scaled, 1, n)
+    vDSP_vfixr16(scaled, 1, destination, stride, n)
+    #if _endian(big)
+    let intStride = Int(stride)
+    for i in 0..<count {
+      destination[i * intStride] = destination[i * intStride].littleEndian
+    }
+    #endif
   }
 }
 

@@ -815,6 +815,10 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `beeper.response.monitoring.enabled` | Bool | Watch the configured Beeper chat and show new incoming text replies in response windows |
 | `beeper.response.polling.intervalSeconds` | Double | Beeper response polling interval; default 10 seconds, clamped from 2 to 60 seconds |
 | `beeper.response.polling.timeoutSeconds` | Double | Legacy bounded-response timeout retained for compatibility; default 120 seconds, clamped from 10 to 600 seconds |
+| `mcp.server.enabled` | Bool | Run the read-only MCP server for meetings; default false (nothing listens). A missing or non-Bool value reads as false. Never synced |
+| `mcp.server.port` | Int | MCP server port on 127.0.0.1; default 7373, allowed 1024 to 65535; a missing, non-Int or out-of-range value reads as 7373. Never synced |
+| `mcp.server.retiredTokenPending` | Bool | Set when a regenerated MCP token could not be saved and the old one could not be confirmed removed from the Keychain. While true, a stored token is never used and a new one is made instead; removed once a new token is saved. Not a secret. Never synced |
+| `mcp.server.tailscaleHostname` | String | Optional Tailscale Serve hostname the MCP server accepts as `Host` and shows as the remote URL; default empty. Stored as typed (trimmed) and normalised when used (lowercase, no scheme, path or trailing dot; an invalid name is ignored); a non-String value reads as empty. Never synced |
 | `settingsSync.enabled` | Bool | iCloud settings sync is on for this Mac (opt-in, default off). Never synced |
 | `settingsSync.deviceID` | String | Random per-Mac ID written into the iCloud settings file. Never synced |
 | `settingsSync.localState` | Data (JSON `SettingsSyncEngine`) | The whole per-Mac sync state: Lamport counter; per key the value fingerprint and version agreed with iCloud; pending local edits with immutable versions; un-agreed transaction observations and edited keys. Saved on every change. Never synced |
@@ -902,6 +906,7 @@ the original service, so it never sees the user's keys.
 | `BEEPER_ACCESS_TOKEN` | Beeper Desktop API access token |
 | `meeting.webhook.<id>.signingSecret` | Meeting webhook signing secret |
 | `meeting.webhook.<id>.headers` | Meeting webhook custom header values (JSON), including a moved MausBot `Authorization` header |
+| `MCP_SERVER_TOKEN` | MCP server bearer token: `wwmcp_` plus 43 base64url characters (32 random bytes). Created when first needed, replaced by Regenerate, never written to UserDefaults, logs or files |
 
 ---
 
@@ -986,6 +991,14 @@ struct AppConfig {
 - After updates: adjust migrations (if applicable), update tests, and verify any storage paths referenced in code and in AGENTS.md.
 
 ### Changelog
+
+- **v1.30 (December 7, 2026)**: Added the read-only MCP server (issue #38). New UserDefaults
+  keys `mcp.server.enabled` (default false), `mcp.server.port` (default 7373) and
+  `mcp.server.tailscaleHostname` (default empty), plus the fail-closed flag
+  `mcp.server.retiredTokenPending`, all excluded from settings sync, and the
+  Keychain alias `MCP_SERVER_TOKEN` under the existing Keychain service. Older preferences
+  without these keys read as the defaults; no migration. Meeting files are only read, never
+  written. See `docs/mcp.md`.
 
 - **v1.29 (November 9, 2026)**: Added the per-meeting `.resume-checkpoint.json` file for
   discard of only the resumed portion: original manifest/notes bytes and a file inventory,
