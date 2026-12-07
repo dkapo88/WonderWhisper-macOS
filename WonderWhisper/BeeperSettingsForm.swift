@@ -61,7 +61,7 @@ struct BeeperSettingsForm: View {
         Text("Connection")
       }
     } header: {
-      Text("Beeper")
+      ExperimentalTitle(title: "Beeper")
     } footer: {
       Text("Create a token in Beeper Desktop under Settings → Integrations → Approved "
         + "connections. WonderWhisper only sends to the chats listed below.")

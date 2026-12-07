@@ -19,6 +19,13 @@ struct IntegrationsSettingsPane: View {
       .padding(.top, DesignTokens.Spacing.medium)
       .accessibilityLabel("Integration")
 
+      // All three integrations are experimental, so the explanation is shown once for the group.
+      Text(ExperimentalBadge.explanation)
+        .settingsFootnote()
+        .multilineTextAlignment(.center)
+        .padding(.top, DesignTokens.Spacing.xSmall)
+        .padding(.horizontal, DesignTokens.Spacing.medium)
+
       switch router.selectedIntegration {
       case .codex:
         CodexSettingsForm(vm: vm)

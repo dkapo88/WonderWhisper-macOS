@@ -7,6 +7,9 @@ WonderWhisper is a macOS dictation app built with SwiftUI. It provides voice-to-
 
 ### Build & Run
 ```bash
+# Single check: run before every push (secret scan, Python tests, build, full test suite)
+Scripts/check.sh
+
 # Build
 xcodebuild -project "WonderWhisper.xcodeproj" -scheme "WonderWhisper" -configuration Debug -skipPackagePluginValidation build
 
