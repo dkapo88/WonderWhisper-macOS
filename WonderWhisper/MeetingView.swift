@@ -578,17 +578,18 @@ private struct MeetingDetailView: View {
         }
       }
 
-      HStack(spacing: DesignTokens.Spacing.xSmall) {
-        PillChip(
-          session.startedAt.formatted(date: .abbreviated, time: .shortened),
-          systemImage: "calendar"
-        )
-        PillChip(MeetingDurationText.text(for: session.duration), systemImage: "clock")
-        if let app = session.detectedApp {
-          PillChip(app, systemImage: "video")
+      // One row when it fits; otherwise the date gets its own line so it is never cut short.
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: DesignTokens.Spacing.xSmall) {
+          dateChip
+          otherFactChips
         }
-        if session.automaticallyStarted {
-          PillChip("Automatic", systemImage: "bolt")
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
+          dateChip
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: DesignTokens.Spacing.xSmall) { otherFactChips }
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) { otherFactChips }
+          }
         }
       }
 
@@ -678,6 +679,23 @@ private struct MeetingDetailView: View {
     onAttendeesChange(attendeesDraft)
   }
 
+  private var dateChip: some View {
+    PillChip(
+      session.startedAt.formatted(date: .abbreviated, time: .shortened),
+      systemImage: "calendar"
+    )
+  }
+
+  @ViewBuilder private var otherFactChips: some View {
+    PillChip(MeetingDurationText.text(for: session.duration), systemImage: "clock")
+    if let app = session.detectedApp {
+      PillChip(app, systemImage: "video")
+    }
+    if session.automaticallyStarted {
+      PillChip("Automatic", systemImage: "bolt")
+    }
+  }
+
   private var showsTerminalActions: Bool {
     !isActive && session.status.isTerminal
   }
@@ -688,6 +706,12 @@ private struct MeetingDetailView: View {
         Button("Retry Discard", systemImage: "trash", action: onRetryDiscard)
           .disabled(!canRetryDiscard)
           .help("Finish the discard already confirmed")
+      } else {
+        Button(action: onResume) {
+          Label("Resume Recording", systemImage: "record.circle")
+        }
+        .disabled(!canResume)
+        .help("Continue recording into this meeting and regenerate its summary when done")
       }
 
       Button(
@@ -697,13 +721,6 @@ private struct MeetingDetailView: View {
       .disabled(contentActionsDisabled || isGeneratingNotes)
 
       Menu {
-        if session.pendingDiscard == nil {
-          Button("Resume Recording", systemImage: "record.circle", action: onResume)
-            .disabled(!canResume)
-            .help("Continue recording into this meeting and regenerate its summary when done")
-          Divider()
-        }
-
         Button(
           session.notesMarkdown == nil ? "Retry Summary" : "Regenerate Summary",
           systemImage: "arrow.clockwise",
