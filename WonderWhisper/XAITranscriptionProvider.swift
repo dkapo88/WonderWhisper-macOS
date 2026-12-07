@@ -38,15 +38,12 @@ final class XAITranscriptionProvider: TranscriptionProvider {
             return cached
         }
 
-        let upload = try AudioUploadEncoder.prepareUpload(
-            fileURL: fileURL,
-            originalMimeType: mimeType
-        )
+        let data = try Data(contentsOf: fileURL)
         let file = XAIHTTPClient.MultipartFile(
             fieldName: "file",
-            filename: upload.filename,
-            mimeType: upload.mimeType,
-            data: upload.data
+            filename: fileURL.lastPathComponent,
+            mimeType: mimeType,
+            data: data
         )
         var fields: [(String, String)] = []
         if let language {
@@ -65,11 +62,11 @@ final class XAITranscriptionProvider: TranscriptionProvider {
             name: "XAITranscription",
             signpostID: signpostID,
             "bytes=%{public}lu mime=%{public}s",
-            UInt(upload.data.count),
-            upload.mimeType
+            UInt(data.count),
+            mimeType
         )
         AppLog.dictation.log(
-            "xAI transcription start bytes=\(upload.data.count, privacy: .public) mime=\(upload.mimeType, privacy: .public) keyterms=\(settings.vocabularyTerms.count, privacy: .public)"
+            "xAI transcription start bytes=\(data.count, privacy: .public) mime=\(mimeType, privacy: .public) keyterms=\(settings.vocabularyTerms.count, privacy: .public)"
         )
 
         let t0 = Date()

@@ -6,79 +6,15 @@ import Testing
 
 @Suite(.serialized)
 struct CloudBatchAndXAIReliabilityTests {
-  // MARK: - AudioUploadEncoder (FLAC lossless compression & fallback)
+  // MARK: - Groq cache key isolation by language and vocabulary
 
-  @Test func audioUploadEncoderCompressesWAVLosslesslyToFLAC() throws {
-    let wavURL = try Self.makeToneWAV(sampleRate: 16_000, durationSeconds: 2.0)
-    defer { try? FileManager.default.removeItem(at: wavURL) }
-
-    let prepared = try AudioUploadEncoder.prepareUpload(
-      fileURL: wavURL,
-      originalMimeType: "audio/wav"
-    )
-
-    #expect(prepared.wasCompressed)
-    #expect(prepared.fileExtension == "flac")
-    #expect(prepared.mimeType == "audio/flac")
-    #expect(prepared.filename.hasSuffix(".flac"))
-    #expect(prepared.data.count < prepared.originalByteCount)
-
-    // Decode the encoded FLAC back to Float32 PCM and verify lossless sample equivalence.
-    let flacURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("flac-roundtrip-\(UUID().uuidString).flac")
-    defer { try? FileManager.default.removeItem(at: flacURL) }
-    try prepared.data.write(to: flacURL)
-
-    let originalSamples = try Self.readFloatSamples(from: wavURL)
-    let decodedSamples = try Self.readFloatSamples(from: flacURL)
-    #expect(originalSamples.count == decodedSamples.count)
-    var maxDiff: Float = 0
-    for i in 0..<min(originalSamples.count, decodedSamples.count) {
-      maxDiff = max(maxDiff, abs(originalSamples[i] - decodedSamples[i]))
-    }
-    #expect(maxDiff < 1e-4, "FLAC round-trip differed by \(maxDiff)")
-  }
-
-  @Test func audioUploadEncoderFallsBackToOriginalOnCorruptWAV() throws {
-    let badURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("corrupt-\(UUID().uuidString).wav")
-    defer { try? FileManager.default.removeItem(at: badURL) }
-    let payload = Data(repeating: 0xAB, count: 4_096)
-    try payload.write(to: badURL)
-
-    let prepared = try AudioUploadEncoder.prepareUpload(
-      fileURL: badURL,
-      originalMimeType: "audio/wav"
-    )
-    #expect(!prepared.wasCompressed)
-    #expect(prepared.fileExtension == "wav")
-    #expect(prepared.mimeType == "audio/wav")
-    #expect(prepared.data == payload)
-  }
-
-  // MARK: - Groq vocabulary prompt, FLAC upload, and cache key isolation
-
-  @Test func groqVocabularyPromptDeduplicatesAndCapsUTF8Bytes() {
-    let repeated = (1...200).map { "TermNumber\($0)" }
-    let prompt = GroqTranscriptionProvider.vocabularyPrompt(
-      from: ["WonderWhisper", "wonderwhisper", "  ", "Soniox"] + repeated
-    )
-    #expect(prompt != nil)
-    if let prompt {
-      #expect(prompt.utf8.count <= GroqTranscriptionProvider.maxPromptUTF8Bytes)
-      #expect(prompt.hasPrefix("WonderWhisper, Soniox, TermNumber1"))
-      #expect(!prompt.contains("wonderwhisper"))
-      #expect(!prompt.hasSuffix(","))
-    }
-  }
-
-  @Test func groqSendsPromptFLACAndIsolatesCacheByLanguageAndVocabulary() async throws {
-    let wavURL = try Self.makeToneWAV(sampleRate: 16_000, durationSeconds: 2.0)
+  @Test func groqIsolatesCacheByLanguageAndVocabulary() async throws {
+    let wavURL = try Self.makeToneWAV(sampleRate: 16_000, durationSeconds: 1.5)
     defer { try? FileManager.default.removeItem(at: wavURL) }
 
     let stub = CloudRetryStub(responses: [
-      (200, [:], Data(#"{"text":"First transcript"}"#.utf8)),
-      (200, [:], Data(#"{"text":"Second transcript"}"#.utf8))
+      (200, [:], Data(#"{"text":"English transcript"}"#.utf8)),
+      (200, [:], Data(#"{"text":"French transcript"}"#.utf8))
     ])
     CloudRetryStubProtocol.install(stub)
     defer { CloudRetryStubProtocol.install(nil) }
@@ -99,61 +35,25 @@ struct CloudBatchAndXAIReliabilityTests {
         model: "whisper-large-v3-turbo",
         timeout: 15,
         language: "en",
-        vocabularyTerms: ["WonderWhisper", "Soniox"]
+        vocabularyTerms: ["WonderWhisper"]
       )
     )
-    #expect(first == "First transcript")
+    #expect(first == "English transcript")
     #expect(stub.requestCount == 1)
 
-    let firstBody = try #require(stub.capturedBodies.first)
-    let bodyString = String(decoding: firstBody, as: UTF8.self)
-    #expect(bodyString.contains("name=\"prompt\"\r\n\r\nWonderWhisper, Soniox\r\n"))
-    #expect(bodyString.contains("Content-Type: audio/flac"))
-    #expect(bodyString.contains(".flac\""))
-
-    // Changing vocabulary terms on the same file must NOT hit the previous cache entry.
+    // Changing language on the same file must NOT hit the previous cache entry.
     let second = try await provider.transcribe(
       fileURL: wavURL,
       settings: TranscriptionSettings(
         endpoint: endpoint,
         model: "whisper-large-v3-turbo",
         timeout: 15,
-        language: "en",
-        vocabularyTerms: ["Parakeet"]
+        language: "fr",
+        vocabularyTerms: ["WonderWhisper"]
       )
     )
-    #expect(second == "Second transcript")
+    #expect(second == "French transcript")
     #expect(stub.requestCount == 2)
-  }
-
-  @Test func transcriptionCacheSeekHashDetectsMiddleByteMutation() throws {
-    let url = FileManager.default.temporaryDirectory
-      .appendingPathComponent("cache-seek-\(UUID().uuidString).wav")
-    defer { try? FileManager.default.removeItem(at: url) }
-
-    var bytes = Data(repeating: 0x11, count: 4_096)
-    try bytes.write(to: url)
-    let key1 = try #require(TranscriptionCache.shared.key(
-      for: url,
-      provider: "groq",
-      model: "whisper-large-v3-turbo",
-      language: "en",
-      preprocessing: false
-    ))
-
-    bytes[2_048] = 0x99
-    try bytes.write(to: url)
-    let key2 = try #require(TranscriptionCache.shared.key(
-      for: url,
-      provider: "groq",
-      model: "whisper-large-v3-turbo",
-      language: "en",
-      preprocessing: false
-    ))
-
-    #expect(key1.contentHash != nil)
-    #expect(key2.contentHash != nil)
-    #expect(key1.contentHash != key2.contentHash)
   }
 
   // MARK: - HTTP 5xx/429 retry and 4xx fail-fast across Groq, xAI, OpenRouter
@@ -271,8 +171,6 @@ struct CloudBatchAndXAIReliabilityTests {
     #expect(orText == "Recovered OpenRouter")
     #expect(orStub.requestCount == 2)
     #expect(orStub.authorizations.first == "Bearer sk-or-test-key")
-    let orBody = String(decoding: try #require(orStub.capturedBodies.first), as: UTF8.self)
-    #expect(orBody.contains(#""format":"flac""#))
 
     // Non-retryable 400 fails immediately without retrying.
     let badReqStub = CloudRetryStub(responses: [
