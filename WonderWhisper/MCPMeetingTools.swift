@@ -29,6 +29,9 @@ struct MCPMeetingTools: Sendable {
     static let notesMaximumCharacters = 60_000
     static let queryMaximumCharacters = 200
     static let queryMaximumTerms = 8
+    /// Longer speaker turns are split into parts of at most this many characters, so a page
+    /// boundary never falls inside an entry and no text is skipped.
+    static let transcriptPartCharacters = 800
     static let excerptsPerMeeting = 3
     static let excerptRadius = 80
     /// Search stops scanning (and says so) after this long.
@@ -123,7 +126,7 @@ struct MCPMeetingTools: Sendable {
       "id": property("string", "The meeting id, a UUID such as "
         + "0F8E7D6C-5B4A-4392-8170-6E5D4C3B2A19."),
       "includeTranscript": property("boolean", "Include the transcript. Default false."),
-      "transcriptOffset": property("integer", "First transcript block to return (0-based). "
+      "transcriptOffset": property("integer", "First transcript entry to return (0-based). "
         + "Use the nextOffset from the previous page. Default 0.", ["minimum": 0]),
       "transcriptMaxChars": property(
         "integer",
@@ -141,8 +144,9 @@ struct MCPMeetingTools: Sendable {
     var properties = dateRangeProperties
     properties["query"] = property(
       "string",
-      "Words to find. Case and accents are ignored; a meeting matches when every word "
-        + "appears somewhere in its title, attendees, notes or transcript.",
+      "Up to \(Limits.queryMaximumTerms) words to find. Case and accents are ignored; a "
+        + "meeting matches when every word appears somewhere in its title, attendees, notes "
+        + "or transcript.",
       ["minLength": 2, "maxLength": .int(Int64(Limits.queryMaximumCharacters))]
     )
     properties["limit"] = limitProperty(default: Limits.searchDefault,
@@ -331,63 +335,99 @@ struct MCPMeetingTools: Sendable {
     }
   }
 
+  /// One transcript entry: a speaker turn, or one part of a long one.
+  struct TranscriptEntry {
+    let block: MeetingTranscriptBlock
+    let text: String
+    let part: Int
+    let parts: Int
+  }
+
+  /// Speaker turns in order, with turns longer than `Limits.transcriptPartCharacters` split
+  /// into parts at word boundaries. Entry numbering depends only on the transcript, never on
+  /// the page size, so `transcriptOffset` always resumes exactly where the last page ended.
+  static func transcriptEntries(_ session: MeetingSession) -> [TranscriptEntry] {
+    transcriptBlocks(session).flatMap { block -> [TranscriptEntry] in
+      let pieces = split(block.text, maximum: Limits.transcriptPartCharacters)
+      return pieces.enumerated().map { number, text in
+        TranscriptEntry(block: block, text: text, part: number + 1, parts: pieces.count)
+      }
+    }
+  }
+
+  static func split(_ text: String, maximum: Int) -> [String] {
+    var pieces: [String] = []
+    var rest = Substring(text)
+    while rest.count > maximum {
+      let window = rest.prefix(maximum)
+      // Cut after the last space in the second half of the window, else at the limit.
+      var cut = window.endIndex
+      if let space = window.lastIndex(where: \.isWhitespace),
+         window.distance(from: window.startIndex, to: space) >= maximum / 2 {
+        cut = window.index(after: space)
+      }
+      pieces.append(String(rest[..<cut]).trimmingCharacters(in: .whitespaces))
+      rest = rest[cut...]
+    }
+    let last = String(rest).trimmingCharacters(in: .whitespaces)
+    if !last.isEmpty || pieces.isEmpty { pieces.append(last) }
+    return pieces
+  }
+
   static func transcriptPage(
     session: MeetingSession, offset: Int, maxCharacters: Int
   ) -> TranscriptPage {
-    let blocks = transcriptBlocks(session)
+    let entries = transcriptEntries(session)
     var used = 0
-    var entries: [MCPJSON] = []
+    var json: [MCPJSON] = []
     var lines: [String] = []
-    var index = min(offset, blocks.count)
-    var blockCut = false
-    while index < blocks.count {
-      let block = blocks[index]
-      var text = block.text
-      let cost = text.count + block.displayName.count + 16
-      if used + cost > maxCharacters {
-        guard entries.isEmpty else { break }
-        // A single block bigger than a page is cut so the page still moves forward.
-        text = String(text.prefix(max(0, maxCharacters - block.displayName.count - 16)))
-          + " [block cut]"
-        blockCut = true
-      }
+    var index = min(offset, entries.count)
+    while index < entries.count {
+      let entry = entries[index]
+      let block = entry.block
+      let cost = entry.text.count + block.displayName.count + 16
+      // A page always holds at least one entry, so paging always moves forward.
+      if used + cost > maxCharacters, !json.isEmpty { break }
       used += cost
       let side = side(block.source)
-      entries.append([
+      json.append([
         "index": .int(Int64(index)),
         "speaker": .string(block.displayName),
         "side": .string(side),
         "start": .string(MeetingTranscriptFormatter.timestamp(block.startTime)),
         "startSeconds": .double((block.startTime * 10).rounded() / 10),
         "endSeconds": .double((block.endTime * 10).rounded() / 10),
-        "text": .string(text)
+        "part": .int(Int64(entry.part)),
+        "parts": .int(Int64(entry.parts)),
+        "text": .string(entry.text)
       ])
+      let partLabel = entry.parts > 1 ? ", part \(entry.part) of \(entry.parts)" : ""
       lines.append("[\(MeetingTranscriptFormatter.timestamp(block.startTime))] "
-        + "\(block.displayName) (\(side)): \(text)")
+        + "\(block.displayName) (\(side)\(partLabel)): \(entry.text)")
       index += 1
     }
-    let nextOffset = index < blocks.count ? index : nil
-    let first = min(offset, blocks.count)
-    let heading = blocks.isEmpty
+    let nextOffset = index < entries.count ? index : nil
+    let first = min(offset, entries.count)
+    let heading = entries.isEmpty
       ? "## Transcript\n(No transcript.)"
-      : "## Transcript (blocks \(first + 1)-\(index) of \(blocks.count))"
+      : "## Transcript (entries \(first + 1)-\(index) of \(entries.count))"
     var marker: String?
     if let nextOffset {
-      marker = "[Transcript truncated: showing blocks \(first + 1)-\(index) of "
-        + "\(blocks.count). Call get_meeting again with transcriptOffset=\(nextOffset) for "
+      marker = "[Transcript truncated: showing entries \(first + 1)-\(index) of "
+        + "\(entries.count). Call get_meeting again with transcriptOffset=\(nextOffset) for "
         + "the next page.]"
-    } else if offset > 0, offset >= blocks.count, !blocks.isEmpty {
+    } else if offset > 0, offset >= entries.count, !entries.isEmpty {
       marker = "[transcriptOffset \(offset) is past the end: the transcript has "
-        + "\(blocks.count) blocks.]"
+        + "\(entries.count) entries.]"
     }
-    let json: MCPJSON = [
-      "blocks": .array(entries),
-      "totalBlocks": .int(Int64(blocks.count)),
+    let result: MCPJSON = [
+      "blocks": .array(json),
+      "totalBlocks": .int(Int64(entries.count)),
       "offset": .int(Int64(first)),
       "nextOffset": nextOffset.map { .int(Int64($0)) } ?? .null,
-      "truncated": .bool(nextOffset != nil || blockCut)
+      "truncated": .bool(nextOffset != nil)
     ]
-    return TranscriptPage(json: json, heading: heading, lines: lines, marker: marker)
+    return TranscriptPage(json: result, heading: heading, lines: lines, marker: marker)
   }
 
   // MARK: - search_meetings
@@ -403,8 +443,11 @@ struct MCPMeetingTools: Sendable {
     guard query.count >= 2, query.count <= Limits.queryMaximumCharacters else {
       return .failure("`query` must be 2 to \(Limits.queryMaximumCharacters) characters.")
     }
-    let terms = Array(query.split(whereSeparator: \.isWhitespace).map(String.init)
-      .prefix(Limits.queryMaximumTerms))
+    let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+    guard terms.count <= Limits.queryMaximumTerms else {
+      return .failure("`query` can have at most \(Limits.queryMaximumTerms) words, because "
+        + "every word must match. Use fewer words or run separate searches.")
+    }
     let range: DateInterval?
     let limit: Int
     do {

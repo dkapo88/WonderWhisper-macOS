@@ -50,12 +50,15 @@ All three are read-only (`readOnlyHint: true`) and return readable text plus the
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_meetings` | `from`, `to` (ISO 8601 date or date-time), `limit` (default 20, max 100) | Newest first: `id`, `title`, `startedAt`, `endedAt`, `durationSeconds`, `attendees`, `status`, `hasNotes`, `hasTranscript`; `totalMatching`, `truncated` |
-| `get_meeting` | `id` (required), `includeTranscript` (default false), `transcriptOffset` (default 0), `transcriptMaxChars` (default 20,000, 1,000 to 100,000) | Details, AI `notes`, the user's `manualNotes` (each capped at 60,000 characters), and with `includeTranscript` a page of transcript blocks: `index`, `speaker`, `side` (`me` = the user's microphone, `them` = the call), `start`, `startSeconds`, `endSeconds`, `text` |
-| `search_meetings` | `query` (required, 2 to 200 characters), `from`, `to`, `limit` (default 10, max 25) | Meetings where every word appears in the title, attendees, notes or transcript, newest first, with up to 3 short excerpts each (transcript excerpts carry time and speaker) |
+| `get_meeting` | `id` (required), `includeTranscript` (default false), `transcriptOffset` (default 0), `transcriptMaxChars` (default 20,000, 1,000 to 100,000) | Details, AI `notes`, the user's `manualNotes` (each capped at 60,000 characters), and with `includeTranscript` a page of transcript entries: `index`, `speaker`, `side` (`me` = the user's microphone, `them` = the call), `start`, `startSeconds`, `endSeconds`, `part`, `parts`, `text` |
+| `search_meetings` | `query` (required, 2 to 200 characters, at most 8 words; more is an error), `from`, `to`, `limit` (default 10, max 25) | Meetings where every word appears in the title, attendees, notes or transcript, newest first, with up to 3 short excerpts each (transcript excerpts carry time and speaker) |
 
-Long transcripts come in pages. When `transcript.truncated` is true the text ends with
-`[Transcript truncated: showing blocks 1-120 of 340. Call get_meeting again with
+Long transcripts come in pages. Each entry is one speaker turn; a turn longer than 800
+characters is split at word boundaries into parts (`part` 2 of `parts` 3, and so on), so a page
+always ends between entries and nothing is skipped. When `transcript.truncated` is true the text
+ends with `[Transcript truncated: showing entries 1-120 of 340. Call get_meeting again with
 transcriptOffset=120 for the next page.]` and `transcript.nextOffset` holds the next offset.
+Following `nextOffset` until it is `null` returns the whole transcript.
 
 Meetings that are still recording are listed with `status: "recording"` and whatever has been
 saved so far. Meetings being discarded are never served.

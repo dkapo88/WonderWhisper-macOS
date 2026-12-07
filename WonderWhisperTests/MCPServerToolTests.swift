@@ -282,6 +282,46 @@ struct MCPServerToolTests {
     #expect(pages > 2 && pages < 100)
   }
 
+  @Test func oversizedSpeakerTurnsArePagedWithoutLosingText() async throws {
+    let store = try MCPTestMeetingStore()
+    // One long monologue (one block of about 5,000 characters), then a short reply.
+    var tokens = (0..<500).map { index in
+      MCPTestMeetingStore.token(.microphone, Double(index) * 0.5, " word\(index)")
+    }
+    tokens.append(MCPTestMeetingStore.token(.systemAudio, 300, " closing reply", speaker: "1"))
+    let session = MCPTestMeetingStore.meeting(title: "Monologue", startedAt: Self.base,
+                                              minutes: 10, tokens: tokens)
+    try store.add(session)
+    let server = try await MCPTestServer(store: store)
+
+    var collected: [String] = []
+    var offset: Int64 = 0
+    var pages = 0
+    while pages < 50 {
+      let page = try #require(await server.callTool(
+        "get_meeting",
+        #"{"id":"\#(session.id.uuidString)","includeTranscript":true,"transcriptMaxChars":1000,"transcriptOffset":\#(offset)}"#))
+      let transcript = try #require(page.structured?["transcript"])
+      let blocks = try #require(transcript["blocks"]?.arrayValue)
+      #expect(!blocks.isEmpty)
+      for block in blocks {
+        #expect((block["text"]?.stringValue?.count ?? 0) <= 1_000)
+        collected.append(block["text"]?.stringValue ?? "")
+      }
+      pages += 1
+      let next = transcript["nextOffset"]?.intValue
+      // A page that leaves text behind always says where to continue.
+      #expect((transcript["truncated"] == true) == (next != nil))
+      guard let next else { break }
+      #expect(page.toolText?.contains("transcriptOffset=\(next)") == true)
+      offset = next
+    }
+    #expect(pages > 2)
+    let words = collected.joined(separator: " ").split(separator: " ").map(String.init)
+    #expect(words.filter { $0.hasPrefix("word") } == (0..<500).map { "word\($0)" })
+    #expect(collected.last?.contains("closing reply") == true)
+  }
+
   @Test func getMeetingRejectsBadAndUnknownIdsAndPathTraversal() async throws {
     let (store, _) = try populatedStore()
     // A file outside the store that traversal would aim for.
@@ -368,6 +408,22 @@ struct MCPServerToolTests {
     #expect(short.isToolError)
     let missing = try #require(await server.callTool("search_meetings"))
     #expect(missing.isToolError)
+  }
+
+  @Test func searchRefusesMoreWordsThanItCanMatchInsteadOfDroppingThem() async throws {
+    let (store, _) = try populatedStore()
+    let server = try await MCPTestServer(store: store)
+    // Nine words, the last one in no meeting: dropping it would report false matches.
+    let tooMany = try #require(await server.callTool(
+      "search_meetings",
+      #"{"query":"second candidate back call the we should coach nonexistent"}"#))
+    #expect(tooMany.isToolError)
+    #expect(tooMany.toolText?.contains("8 words") == true)
+    #expect(tooMany.structured?["results"] == nil)
+
+    let eight = try #require(await server.callTool(
+      "search_meetings", #"{"query":"we should call the second candidate back coach"}"#))
+    #expect(!eight.isToolError)
   }
 
   // MARK: - Read-only and content as data
