@@ -143,7 +143,8 @@ struct UIRenderSnapshotTests {
   }
 
   /// The meeting page in the main window at its minimum width (780 pt), where the meeting header
-  /// is tightest. Made-up meetings only, so it can run on its own:
+  /// is tightest, and at the 900 pt it first opens at. Made-up meetings only, so it can run on
+  /// its own:
   /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderMeetingAtMinimumWidth`.
   @Test(.enabled(if: outputDirectory != nil))
   func renderMeetingAtMinimumWidth() async throws {
@@ -160,14 +161,16 @@ struct UIRenderSnapshotTests {
       MeetingView(coordinator: meetings)
         .navigationTitle(SimpleSidebarItem.meetings.title)
     }
-    try await render(
-      AnyView(page),
-      size: CGSize(width: 780, height: 552),
-      to: directory,
-      name: "meetings-780",
-      includeTitlebar: true,
-      composited: true
-    )
+    for width in [780, 900] {
+      try await render(
+        AnyView(page),
+        size: CGSize(width: CGFloat(width), height: 552),
+        to: directory,
+        name: "meetings-\(width)",
+        includeTitlebar: true,
+        composited: true
+      )
+    }
   }
 
   /// A coordinator over a scratch store holding three made-up meetings, newest selected.

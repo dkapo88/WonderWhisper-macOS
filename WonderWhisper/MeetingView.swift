@@ -578,18 +578,18 @@ private struct MeetingDetailView: View {
         }
       }
 
-      // One row when it fits; otherwise the date gets its own line so it is never cut short.
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: DesignTokens.Spacing.xSmall) {
-          dateChip
-          otherFactChips
+      // Wraps like text, so a chip moves to the next line instead of being cut short.
+      ChipFlowLayout(spacing: DesignTokens.Spacing.xSmall) {
+        PillChip(
+          session.startedAt.formatted(date: .abbreviated, time: .shortened),
+          systemImage: "calendar"
+        )
+        PillChip(MeetingDurationText.text(for: session.duration), systemImage: "clock")
+        if let app = session.detectedApp {
+          PillChip(app, systemImage: "video")
         }
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
-          dateChip
-          ViewThatFits(in: .horizontal) {
-            HStack(spacing: DesignTokens.Spacing.xSmall) { otherFactChips }
-            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) { otherFactChips }
-          }
+        if session.automaticallyStarted {
+          PillChip("Automatic", systemImage: "bolt")
         }
       }
 
@@ -679,46 +679,49 @@ private struct MeetingDetailView: View {
     onAttendeesChange(attendeesDraft)
   }
 
-  private var dateChip: some View {
-    PillChip(
-      session.startedAt.formatted(date: .abbreviated, time: .shortened),
-      systemImage: "calendar"
-    )
-  }
-
-  @ViewBuilder private var otherFactChips: some View {
-    PillChip(MeetingDurationText.text(for: session.duration), systemImage: "clock")
-    if let app = session.detectedApp {
-      PillChip(app, systemImage: "video")
-    }
-    if session.automaticallyStarted {
-      PillChip("Automatic", systemImage: "bolt")
-    }
-  }
-
   private var showsTerminalActions: Bool {
     !isActive && session.status.isTerminal
   }
 
-  @ViewBuilder private var terminalActions: some View {
+  /// Full labels when they fit; otherwise icon-only buttons (labels stay for VoiceOver and the
+  /// tooltip), never a cut-off label.
+  private var terminalActions: some View {
+    ViewThatFits(in: .horizontal) {
+      terminalActionsRow(iconOnly: false)
+      terminalActionsRow(iconOnly: true)
+    }
+  }
+
+  private var exportTitle: String {
+    session.exportedMarkdownPath == nil ? "Export to Obsidian" : "Re-export"
+  }
+
+  private func terminalActionsRow(iconOnly: Bool) -> some View {
     HStack(spacing: DesignTokens.Spacing.xSmall) {
       if session.pendingDiscard != nil {
         Button("Retry Discard", systemImage: "trash", action: onRetryDiscard)
+          .iconOnlyLabel(iconOnly)
           .disabled(!canRetryDiscard)
           .help("Finish the discard already confirmed")
       } else {
         Button(action: onResume) {
           Label("Resume Recording", systemImage: "record.circle")
         }
+        .iconOnlyLabel(iconOnly)
         .disabled(!canResume)
         .help("Continue recording into this meeting and regenerate its summary when done")
       }
 
-      Button(
-        session.exportedMarkdownPath == nil ? "Export to Obsidian" : "Re-export",
-        action: onExport
-      )
+      Button(action: onExport) {
+        if iconOnly {
+          Label(exportTitle, systemImage: "square.and.arrow.up")
+            .labelStyle(.iconOnly)
+        } else {
+          Text(exportTitle)
+        }
+      }
       .disabled(contentActionsDisabled || isGeneratingNotes)
+      .help(exportTitle)
 
       Menu {
         Button(
@@ -869,4 +872,74 @@ struct MeetingSpeakerActions {
   let accept: (MeetingSpeakerSuggestion) -> Void
   let dismiss: (MeetingSpeakerSuggestion) -> Void
   let suggest: () -> Void
+}
+
+/// Lays chips out left to right and wraps to the next line when one doesn't fit, like words in
+/// a paragraph. A chip wider than the whole line gets the line to itself.
+private struct ChipFlowLayout: Layout {
+  var spacing: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let rows = rows(for: subviews, width: proposal.width ?? .infinity)
+    let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
+    return CGSize(width: rows.map(\.width).max() ?? 0, height: height)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect,
+    proposal: ProposedViewSize,
+    subviews: Subviews,
+    cache: inout ()
+  ) {
+    var y = bounds.minY
+    for row in rows(for: subviews, width: bounds.width) {
+      var x = bounds.minX
+      for index in row.indices {
+        let size = subviews[index].sizeThatFits(.unspecified)
+        let width = min(size.width, bounds.width)
+        subviews[index].place(
+          at: CGPoint(x: x, y: y + (row.height - size.height) / 2),
+          proposal: ProposedViewSize(width: width, height: size.height)
+        )
+        x += width + spacing
+      }
+      y += row.height + spacing
+    }
+  }
+
+  private struct Row {
+    var indices: [Int] = []
+    var width: CGFloat = 0
+    var height: CGFloat = 0
+  }
+
+  private func rows(for subviews: Subviews, width maxWidth: CGFloat) -> [Row] {
+    var rows: [Row] = []
+    var row = Row()
+    for index in subviews.indices {
+      let size = subviews[index].sizeThatFits(.unspecified)
+      let width = min(size.width, maxWidth)
+      if !row.indices.isEmpty && row.width + spacing + width > maxWidth {
+        rows.append(row)
+        row = Row()
+      }
+      row.width += (row.indices.isEmpty ? 0 : spacing) + width
+      row.height = max(row.height, size.height)
+      row.indices.append(index)
+    }
+    if !row.indices.isEmpty { rows.append(row) }
+    return rows
+  }
+}
+
+private extension View {
+  /// Shows only the label's icon when `iconOnly` is true; the title stays as the accessibility
+  /// label.
+  @ViewBuilder func iconOnlyLabel(_ iconOnly: Bool) -> some View {
+    if iconOnly {
+      labelStyle(.iconOnly)
+    } else {
+      self
+    }
+  }
 }
