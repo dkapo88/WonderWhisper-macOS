@@ -137,12 +137,7 @@ final class MenuBarController: NSObject {
     }
 
     private var openRouterVoiceModelOptions: [String] {
-        let models = [
-            AppConfig.defaultOpenRouterTranscriptionModel,
-            "openai/gpt-4o-transcribe",
-            "openai/whisper-1",
-            currentOpenRouterVoiceModel
-        ]
+        let models = OpenRouterVoiceModel.menuOptions + [currentOpenRouterVoiceModel]
         var seen: Set<String> = []
         return models.compactMap { model in
             let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,16 +150,7 @@ final class MenuBarController: NSObject {
     }
 
     private func displayName(forOpenRouterVoiceModel model: String) -> String {
-        switch model.lowercased() {
-        case AppConfig.defaultOpenRouterTranscriptionModel.lowercased():
-            return "GPT-4o Mini Transcribe"
-        case "openai/gpt-4o-transcribe":
-            return "GPT-4o Transcribe"
-        case "openai/whisper-1":
-            return "Whisper 1"
-        default:
-            return model
-        }
+        OpenRouterVoiceModel.displayName(for: model)
     }
 
     private func makeCheckedMenuItem(title: String,
