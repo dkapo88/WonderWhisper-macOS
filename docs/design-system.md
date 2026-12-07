@@ -81,8 +81,8 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 - **Meetings:** the list is grouped by day, each row a title plus one metadata line. The meeting
   page has a title, chips, attendees and speakers, then Notes / Transcript for finished
   meetings with notes.
-- **Floating overlays:** the dictation pill and streaming preview draw from `OverlayPalette`
-  (dark surfaces that sit over any app). The Hermes response panel and the live meeting panel
+- **Floating overlays:** the streaming preview draws from `OverlayPalette` (a dark surface that
+  sits over any app). The dictation recording bar is being replaced separately (#68). The Hermes response panel and the live meeting panel
   are system material on `Radius.panel` with token type and spacing. The live meeting header
   keeps the title on the controls row when it fits and gives it its own row otherwise, so the
   meeting name is whole at the 300 pt minimum.

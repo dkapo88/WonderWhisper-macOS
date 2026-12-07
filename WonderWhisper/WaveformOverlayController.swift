@@ -183,7 +183,7 @@ enum PillMetrics {
 }
 
 /// Hosts the pill and draws its shadow; the pill itself is a masked blur view.
-final class PillContainerView: NSView {
+private final class PillContainerView: NSView {
     private var pill: NSView?
 
     override var isFlipped: Bool { true }
@@ -239,7 +239,7 @@ enum AudioVisualizerSensitivity {
     }
 }
 
-final class WaveformView: NSView {
+private final class WaveformView: NSView {
     // Buttons
     var onCancel: (() -> Void)?
     var onFinish: (() -> Void)?

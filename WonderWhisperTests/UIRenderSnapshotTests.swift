@@ -173,8 +173,7 @@ struct UIRenderSnapshotTests {
     }
   }
 
-  /// The floating overlays (dictation pill, streaming preview, Hermes response panel and its
-  /// minimised pill) on a plain window background, with made-up text only. Builds the views
+  /// The floating overlays (streaming preview, Hermes response panel and its minimised pill) on a plain window background, with made-up text only. Builds the views
   /// directly, never the overlay controllers, so nothing shows on screen and no view model runs:
   /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderOverlays()`.
   @Test(.enabled(if: outputDirectory != nil))
@@ -183,25 +182,6 @@ struct UIRenderSnapshotTests {
     try FileManager.default.createDirectory(
       atPath: directory,
       withIntermediateDirectories: true
-    )
-
-    let pillSize = CGSize(
-      width: PillMetrics.pillWidth + PillMetrics.shadowPadding * 2,
-      height: PillMetrics.pillHeight + PillMetrics.shadowPadding * 2
-    )
-    try await render(
-      overlayStage(size: pillSize) {
-        let container = PillContainerView(frame: NSRect(origin: .zero, size: pillSize))
-        let pill = WaveformView()
-        container.install(pill)
-        pill.startAnimating()
-        pill.setLevel(0.55)
-        return container
-      },
-      size: pillSize,
-      to: directory,
-      name: "overlay-pill",
-      composited: true
     )
 
     for (name, text) in [
