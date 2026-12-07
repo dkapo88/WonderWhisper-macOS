@@ -217,6 +217,13 @@ struct OpenRouterModelBrowserView: View {
   }
   
   private func loadModels() {
+    // Tests (render snapshots included) never reach the network.
+    guard !AppConfig.isTestRun else {
+      models = []
+      isLoading = false
+      errorMessage = nil
+      return
+    }
     isLoading = true
     errorMessage = nil
     let source = catalog

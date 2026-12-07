@@ -894,7 +894,9 @@ the Hermes-era `com.danekapoor.hermeswhisper` service and can also read the orig
 without showing macOS authentication UI. If macOS blocks legacy access, keys may need to be
 saved once under the compatibility service. A QA Debug build (non-shipping bundle identifier)
 reads and writes only the service named after its own bundle identifier, for both the current and
-the original service, so it never sees the user's keys.
+the original service, so it never sees the user's keys. Under the test runner `KeychainService`
+uses the test-only service name `com.danekapoor.hermeswhisper.tests` and keeps secrets in
+memory, so tests never read or write Keychain items.
 
 | Key Alias | Purpose |
 |-----------|---------|
