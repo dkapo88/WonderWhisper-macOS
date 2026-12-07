@@ -5,7 +5,8 @@ import Security
 protocol MCPTokenStoring: Sendable {
   func load() -> KeychainReadResult
   func save(_ token: String) throws
-  func delete()
+  /// Removes the token. Returns false when it is still stored afterwards.
+  @discardableResult func delete() -> Bool
 }
 
 /// The token in the app's existing Keychain service (a QA build's own service in QA builds).
@@ -20,8 +21,10 @@ struct MCPKeychainTokenStore: MCPTokenStoring {
     try KeychainService().setSecret(token, forKey: Self.alias)
   }
 
-  func delete() {
+  @discardableResult func delete() -> Bool {
     KeychainService().deleteSecret(forKey: Self.alias)
+    if case .found = load() { return false }
+    return true
   }
 }
 
@@ -29,6 +32,7 @@ final class MCPInMemoryTokenStore: MCPTokenStoring, @unchecked Sendable {
   private let lock = NSLock()
   private var token: String?
   var failSaves = false
+  var failDeletes = false
 
   init(token: String? = nil) {
     self.token = token
@@ -45,8 +49,12 @@ final class MCPInMemoryTokenStore: MCPTokenStoring, @unchecked Sendable {
     }
   }
 
-  func delete() {
-    lock.withLock { token = nil }
+  @discardableResult func delete() -> Bool {
+    lock.withLock {
+      if failDeletes { return token == nil }
+      token = nil
+      return true
+    }
   }
 }
 

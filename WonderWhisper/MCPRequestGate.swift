@@ -56,11 +56,13 @@ final class MCPBearerTokenAuthenticator: MCPAuthenticating, @unchecked Sendable 
 
 enum MCPConstantTime {
   /// Compares without returning early, so timing does not reveal where two values differ.
+  /// The loop always runs over the longer input; a length difference also makes it unequal.
   static func equal(_ lhs: [UInt8], _ rhs: [UInt8]) -> Bool {
-    guard lhs.count == rhs.count else { return false }
-    var difference: UInt8 = 0
-    for index in lhs.indices {
-      difference |= lhs[index] ^ rhs[index]
+    var difference: UInt8 = lhs.count == rhs.count ? 0 : 1
+    for index in 0..<max(lhs.count, rhs.count) {
+      let left = index < lhs.count ? lhs[index] : 0
+      let right = index < rhs.count ? rhs[index] : 0
+      difference |= left ^ right
     }
     return difference == 0
   }
@@ -104,7 +106,8 @@ struct MCPHostPolicy: Equatable, Sendable {
   func allowsHost(_ rawHost: String) -> Bool {
     guard let (host, hostPort) = Self.splitHostPort(rawHost.lowercased()) else { return false }
     if Self.localHostnames.contains(host) {
-      return hostPort == nil || hostPort == port
+      // Clients always send a non-default port, and the server never listens on port 80.
+      return hostPort == port
     }
     if let tailscaleHostname, host == tailscaleHostname {
       return hostPort == nil || hostPort == 443

@@ -165,9 +165,15 @@ final class MCPServerController: ObservableObject {
       authenticator.setToken(newToken)
     } catch {
       // Never leave the old token usable: remove it and accept no token until a save works.
-      tokenStore.delete()
-      tokenError = "Couldn't save the new token in the Keychain. The old token no longer "
-        + "works. Try Regenerate again."
+      if tokenStore.delete() {
+        tokenError = "Couldn't save the new token in the Keychain. The old token no longer "
+          + "works. Try Regenerate again."
+      } else {
+        tokenError = "Couldn't save the new token or remove the old one from the Keychain. "
+          + "The old token is refused until WonderWhisper quits, but would work again after "
+          + "a restart: try Regenerate again, or delete \(MCPKeychainTokenStore.alias) in "
+          + "Keychain Access."
+      }
     }
   }
 

@@ -122,6 +122,19 @@ struct MCPServerControllerTests {
     #expect(controller.token == nil)
     #expect(controller.tokenError != nil)
     #expect(tokens.load() == .notFound)
+
+    // If the Keychain also refuses to delete the old token, say so: it would come back at the
+    // next launch.
+    let stuck = MCPInMemoryTokenStore(token: "wwmcp_old-made-up-token")
+    let other = MCPServerController(defaults: defaults, tokenStore: stuck,
+                                    meetingsDirectory: { FileManager.default
+                                      .temporaryDirectory })
+    other.loadToken()
+    stuck.failSaves = true
+    stuck.failDeletes = true
+    other.regenerateToken()
+    #expect(other.token == nil)
+    #expect(other.tokenError?.contains("Keychain Access") == true)
   }
 
   @Test func aTakenPortShowsInUseAndKeepsThePort() async throws {

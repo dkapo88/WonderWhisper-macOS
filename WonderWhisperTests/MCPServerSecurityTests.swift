@@ -88,6 +88,8 @@ struct MCPServerSecurityTests {
     #expect(!MCPConstantTime.equal([9, 2, 3], [1, 2, 3]))
     #expect(!MCPConstantTime.equal([1, 2], [1, 2, 3]))
     #expect(MCPConstantTime.equal([], []))
+    #expect(!MCPConstantTime.equal([], [0]))
+    #expect(!MCPConstantTime.equal([1, 2, 3, 0], [1, 2, 3]))
   }
 
   @Test func generatedTokensCarry32SecureRandomBytes() throws {
@@ -134,13 +136,15 @@ struct MCPServerSecurityTests {
     let store = try storeWithMeeting()
     let server = try await MCPTestServer(store: store)
     for host in ["evil.example", "evil.example:\(server.port)", "127.0.0.1:1",
-                 "localhost.evil.example:\(server.port)", "", "my-mac.tail1234.ts.net"] {
+                 "localhost.evil.example:\(server.port)", "", "my-mac.tail1234.ts.net",
+                 // A loopback name must carry the server's port.
+                 "localhost", "127.0.0.1", "[::1]"] {
       let response = try #require(await server.post(MCPTestServer.initialize, host: host))
       #expect(response.status == 403 || response.status == 400, "host \(host)")
       #expect(!response.text.contains(Self.secretTitle))
     }
     for host in ["127.0.0.1:\(server.port)", "localhost:\(server.port)", "[::1]:\(server.port)",
-                 "LOCALHOST:\(server.port)", "localhost"] {
+                 "LOCALHOST:\(server.port)"] {
       #expect(await server.post(MCPTestServer.initialize, host: host)?.status == 200,
               "host \(host)")
     }
