@@ -446,15 +446,15 @@ erDiagram
 
 | Case | Description | Underlying Model |
 |------|-------------|------------------|
-| `parakeet-local` | On-device Parakeet: Bark Clean (English, removes fillers), Unified (English) or Ultra (multilingual), per `parakeet.version` | `parakeet-local` |
+| `parakeet-local` | On-device Parakeet: Bark Clean (English, removes fillers), Unified (English), Ultra (multilingual) or Nemotron Unified (multilingual, punctuated), per `parakeet.version` | `parakeet-local` |
 | `qwen-local` | On-device Qwen3-ASR 0.6B (MLX 4-bit), offline file decode | `qwen-local` |
 | `groq-streaming` | Groq Whisper Large V3 Turbo over HTTPS chunks | `whisper-large-v3-turbo` (via Groq) |
-| `openrouter-transcription` | OpenRouter speech-to-text endpoint for cloud voice models | `openai/gpt-4o-mini-transcribe` by default |
+| `openrouter-transcription` | OpenRouter speech-to-text endpoint for cloud voice models | `openai/gpt-transcribe` by default; retired OpenAI ids (`gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, `whisper-1` and their snapshots, with or without the `openai/` prefix) are moved to it on load and at request time |
 | `xai-stt` | xAI Grok Speech-to-Text over HTTPS multipart upload | `xai-stt` service endpoint |
 | `soniox-streaming` | Soniox V5 real-time streaming with live preview | `stt-rt-v5` |
 
 **TranscriptionChoice** (presentation only, never stored): one entry in the single Settings →
-Transcription picker. `.parakeet(kind)` lists Bark Clean, Parakeet Unified and Parakeet Ultra
+Transcription picker. `.parakeet(kind)` lists Bark Clean, Parakeet Unified, Parakeet Ultra and Nemotron Unified
 by name and maps to `simple.voiceEngine` = `parakeetLocal` plus `parakeet.version` = `kind`;
 `.engine(engine)` maps to every other `SimpleVoiceEngine` (Qwen and the cloud engines). The current
 choice is read from those two stored values without writing either; an unset `parakeet.version`
@@ -742,7 +742,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `clipboardContext.enabled` | Bool | Clipboard context enabled |
 | `vocab.custom` | String | Custom vocabulary list |
 | `vocab.spelling` | String | Text replacement rules |
-| `parakeet.version` | String | Dictation Parakeet model: `bark-clean`, `unified` or `ultra`; legacy `v3` reads as `ultra`, unknown values as `unified`. Unset means `parakeet.unsetDefault` when present (existing installs: `unified`), else `bark-clean` (new installs). Synced as a string for cross-version compatibility; never written by the launch migration. Meetings always use Unified. |
+| `parakeet.version` | String | Dictation Parakeet model: `bark-clean`, `unified`, `ultra` or `nemotron-unified`; legacy `v3` reads as `ultra`, unknown values as `unified`. Unset means `parakeet.unsetDefault` when present (existing installs: `unified`), else `bark-clean` (new installs). Synced as a string for cross-version compatibility; never written by the launch migration. Meetings always use Unified. |
 | `parakeet.unsetDefault` | String | Per-Mac, not synced. What an unset `parakeet.version` means on an install that ran a version before Bark Clean became the default: `unified`. Written once by the launch migration (`ParakeetModelDefaults`); absent on new installs. |
 | `parakeet.barkCleanDefault.migrated` | Bool | Per-Mac, not synced. Set once the Bark Clean default migration has run on this Mac (new or existing install). |
 | `parakeet.barkCleanRecommendation.pending` | Bool | Per-Mac, not synced. Shows the one-time "New recommended model" note in Settings → Transcription; set for existing installs not on Bark Clean, cleared by Dismiss or by choosing Bark Clean. |
