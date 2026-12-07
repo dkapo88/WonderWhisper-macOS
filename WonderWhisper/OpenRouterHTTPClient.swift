@@ -224,19 +224,7 @@ struct OpenRouterHTTPClient {
                             body: OpenRouterStreamParser.errorMessage(in: data)
                         )
                     }
-                    for try await line in bytes.lines {
-                        switch OpenRouterStreamParser.event(for: line) {
-                        case .delta(let text):
-                            continuation.yield(text)
-                        case .done:
-                            continuation.finish()
-                            return
-                        case .failure(let status, let message):
-                            throw ProviderError.http(status: status, body: message)
-                        case .ignore:
-                            continue
-                        }
-                    }
+                    try await OpenRouterStreamParser.relay(bytes.lines) { continuation.yield($0) }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -285,6 +273,8 @@ struct OpenRouterHTTPClient {
 enum OpenRouterStreamParser {
     enum Event: Equatable {
         case delta(String)
+        /// The chunk carrying `finish_reason`: the answer is complete (with any last text).
+        case finished(String)
         case done
         case failure(status: Int, message: String)
         case ignore
@@ -294,6 +284,7 @@ enum OpenRouterStreamParser {
         struct Choice: Decodable {
             struct Delta: Decodable { let content: String? }
             let delta: Delta?
+            let finish_reason: String?
         }
         struct APIError: Decodable {
             let code: FlexibleCode?
@@ -318,6 +309,15 @@ enum OpenRouterStreamParser {
         }
     }
 
+    /// A stream that closed before `[DONE]` or a `finish_reason`: the answer is truncated.
+    enum StreamError: Error, LocalizedError, Equatable {
+        case endedEarly
+
+        var errorDescription: String? {
+            "The AI provider closed the connection before the answer finished. Try again."
+        }
+    }
+
     static func event(for line: String) -> Event {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         // Comments (": OPENROUTER PROCESSING") keep the connection alive.
@@ -331,8 +331,42 @@ enum OpenRouterStreamParser {
         if let error = chunk.error {
             return .failure(status: error.code?.value ?? 500, message: error.message ?? "Provider error")
         }
-        guard let text = chunk.choices?.first?.delta?.content, !text.isEmpty else { return .ignore }
+        let choice = chunk.choices?.first
+        let text = choice?.delta?.content ?? ""
+        if let reason = choice?.finish_reason, !reason.isEmpty {
+            if reason == "error" {
+                return .failure(status: 502, message: "The provider stopped the answer with an error.")
+            }
+            return .finished(text)
+        }
+        guard !text.isEmpty else { return .ignore }
         return .delta(text)
+    }
+
+    /// Reads stream lines, handing each delta to `onDelta`. Complete only on `[DONE]` or a
+    /// `finish_reason` (some providers close without `[DONE]`); a close before either throws
+    /// `StreamError.endedEarly` so a truncated answer is never taken as finished.
+    static func relay<Lines: AsyncSequence>(
+        _ lines: Lines,
+        onDelta: (String) -> Void
+    ) async throws where Lines.Element == String {
+        var finished = false
+        for try await line in lines {
+            switch event(for: line) {
+            case .delta(let text):
+                onDelta(text)
+            case .finished(let text):
+                if !text.isEmpty { onDelta(text) }
+                finished = true
+            case .done:
+                return
+            case .failure(let status, let message):
+                throw ProviderError.http(status: status, body: message)
+            case .ignore:
+                continue
+            }
+        }
+        if !finished { throw StreamError.endedEarly }
     }
 
     /// A short, readable message from an error body; never the whole body.

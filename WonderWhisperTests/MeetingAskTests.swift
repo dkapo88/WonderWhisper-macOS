@@ -95,6 +95,8 @@ private final class StubClient: MeetingAskStreamingClient, @unchecked Sendable {
   private let lock = NSLock()
   private var _requests: [MeetingAskRequest] = []
   private var responses: [Result<[String], Error>]
+  /// Yielded before a failure, like a gateway that drops mid-answer.
+  var partialBeforeFailure: [String] = []
 
   init(responses: [Result<[String], Error>]) {
     self.responses = responses
@@ -116,6 +118,7 @@ private final class StubClient: MeetingAskStreamingClient, @unchecked Sendable {
         chunks.forEach { continuation.yield($0) }
         continuation.finish()
       case .failure(let error):
+        partialBeforeFailure.forEach { continuation.yield($0) }
         continuation.finish(throwing: error)
       }
     }
@@ -651,6 +654,28 @@ struct MeetingAskControllerTests {
     #expect(harness.client.requests.count == 2)
   }
 
+  @Test func truncatedStreamIsNotSavedAndRetryRecovers() async {
+    let harness = Harness(responses: [
+      .failure(OpenRouterStreamParser.StreamError.endedEarly),
+      .success(["Priya owns the numbers."])
+    ], searchNotes: false)
+    harness.client.partialBeforeFailure = ["Priya owns", " the"]
+    await harness.ask("Who owns the numbers?")
+    guard case .failed(let message)? = harness.controller.pending?.phase else {
+      Issue.record("Expected a failed turn")
+      return
+    }
+    #expect(message.contains("before the answer finished"))
+    #expect(harness.controller.pending?.answer == "")
+    #expect(harness.controller.turns.isEmpty)
+    #expect(harness.recorded.isEmpty)
+
+    harness.controller.retry()
+    await harness.settle()
+    #expect(harness.controller.turns.map(\.answer) == ["Priya owns the numbers."])
+    #expect(harness.recorded.count == 1)
+  }
+
   @Test func missingKeyShowsNoProviderAndSendsNothing() async {
     let harness = Harness(responses: [], hasKey: false)
     #expect(harness.controller.providerStatus
@@ -733,5 +758,75 @@ struct MeetingAskPersistenceTests {
     let turn = try decoder().decode(MeetingAskTurn.self, from: Data(json.utf8))
     #expect(turn.sources.isEmpty)
     #expect(!turn.searchedNotes)
+  }
+}
+
+/// How an answer stream ends: only `[DONE]` or a `finish_reason` counts as complete. A clean
+/// close before either is a truncated answer and must surface as an error, not be saved.
+@MainActor
+struct MeetingAskStreamEndTests {
+  private func lines(_ items: [String]) -> AsyncStream<String> {
+    AsyncStream { continuation in
+      items.forEach { continuation.yield($0) }
+      continuation.finish()
+    }
+  }
+
+  private func delta(_ text: String) -> String {
+    #"data: {"choices":[{"delta":{"content":"\#(text)"}}]}"#
+  }
+
+  @Test func streamClosedBeforeCompletionThrowsAfterDeliveringDeltas() async {
+    var received = ""
+    var caught: Error?
+    do {
+      try await OpenRouterStreamParser.relay(lines([delta("Bea owns"), delta(" the")])) {
+        received += $0
+      }
+    } catch {
+      caught = error
+    }
+    #expect(received == "Bea owns the")
+    let error = try? #require(caught)
+    #expect(error != nil)
+    if let error {
+      #expect(MeetingAskController.message(for: error).contains("before the answer finished"))
+    }
+  }
+
+  @Test func streamEndingWithDoneCompletes() async throws {
+    var received = ""
+    try await OpenRouterStreamParser.relay(lines([delta("Done."), "data: [DONE]"])) {
+      received += $0
+    }
+    #expect(received == "Done.")
+  }
+
+  @Test func streamEndingWithFinishReasonButNoDoneCompletes() async throws {
+    var received = ""
+    try await OpenRouterStreamParser.relay(lines([
+      delta("All "),
+      #"data: {"choices":[{"delta":{"content":"set."},"finish_reason":"stop"}]}"#
+    ])) { received += $0 }
+    #expect(received == "All set.")
+  }
+
+  @Test func emptyFinalChunkWithFinishReasonCompletes() async throws {
+    var received = ""
+    try await OpenRouterStreamParser.relay(lines([
+      delta("Yes."),
+      #"data: {"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+      ""
+    ])) { received += $0 }
+    #expect(received == "Yes.")
+  }
+
+  @Test func errorFinishReasonThrows() async {
+    await #expect(throws: (any Error).self) {
+      try await OpenRouterStreamParser.relay(self.lines([
+        self.delta("Partial"),
+        #"data: {"choices":[{"delta":{},"finish_reason":"error"}]}"#
+      ])) { _ in }
+    }
   }
 }

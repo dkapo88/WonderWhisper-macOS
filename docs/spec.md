@@ -64,7 +64,8 @@ notes.
 2. **Chat.** A text field ("Ask about this meeting…"), Return sends, earlier questions and answers scroll above. States: "Searching your notes…",
    "Thinking…", the answer streaming in (with a stop button), an error with Retry and Dismiss, and
    "No AI provider configured" with Open Settings when the meeting-notes model has no key. A
-   stopped answer is not kept.
+   stopped answer is not kept. An answer whose stream closes before the provider marks it
+   finished (`[DONE]` or a `finish_reason`) is an error with Retry; the partial text is not kept.
 3. **Context per question.** Rebuilt for every question from the meeting so far: title, start
    time, who is Me (the microphone) and who is Them (named or "Speaker n"), invited attendees,
    every turn as `[mm:ss] Name (Me|Them): text`, and words still being transcribed. Follow-ups
