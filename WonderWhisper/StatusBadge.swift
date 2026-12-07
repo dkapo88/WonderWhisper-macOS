@@ -12,6 +12,8 @@ struct StatusBadge: View {
     case neutral
     /// Grey information: something happened that is neither a success nor a problem.
     case info
+    /// Orange flask: a feature that works but is not actively maintained.
+    case experimental
 
     var symbol: String {
       switch self {
@@ -20,6 +22,7 @@ struct StatusBadge: View {
       case .error: return "xmark.octagon.fill"
       case .neutral: return "minus.circle.fill"
       case .info: return "info.circle.fill"
+      case .experimental: return "flask.fill"
       }
     }
 
@@ -30,6 +33,7 @@ struct StatusBadge: View {
       case .error: return .red
       case .neutral: return .secondary
       case .info: return Color(nsColor: .systemGray)
+      case .experimental: return .orange
       }
     }
   }
