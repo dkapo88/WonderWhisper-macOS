@@ -163,19 +163,24 @@ struct OpenRouterHTTPClient {
         let temperature: Double
         let provider: ProviderOptions?
         let reasoning: ReasoningOptions?
+        /// Only set for `streamChat`; left out of the JSON otherwise, so existing requests are
+        /// unchanged.
+        let stream: Bool?
 
         init(
             model: String,
             messages: [Message],
             temperature: Double,
             provider: ProviderOptions?,
-            reasoning: ReasoningOptions? = nil
+            reasoning: ReasoningOptions? = nil,
+            stream: Bool? = nil
         ) {
             self.model = model
             self.messages = messages
             self.temperature = temperature
             self.provider = provider
             self.reasoning = reasoning
+            self.stream = stream
         }
     }
 
@@ -195,6 +200,50 @@ struct OpenRouterHTTPClient {
             throw ProviderError.http(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "<no body>")
         }
         return data
+    }
+
+    /// Streaming chat (server-sent events). Yields each piece of the answer's text as it
+    /// arrives. Cancelling the consuming task cancels the request.
+    func streamChat(to url: URL, body: ChatRequest, timeout: TimeInterval) -> AsyncThrowingStream<String, Error> {
+        let streamingBody = ChatRequest(
+            model: body.model,
+            messages: body.messages,
+            temperature: body.temperature,
+            provider: body.provider,
+            reasoning: body.reasoning,
+            stream: true
+        )
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+                    req.httpMethod = "POST"
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
+                    req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
+                    req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
+                    req.httpBody = try JSONEncoder().encode(streamingBody)
+                    let (bytes, resp) = try await Self.session.bytes(for: req)
+                    if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        var data = Data()
+                        for try await byte in bytes {
+                            data.append(byte)
+                            if data.count >= 4_096 { break }
+                        }
+                        throw ProviderError.http(
+                            status: http.statusCode,
+                            body: OpenRouterStreamParser.errorMessage(in: data)
+                        )
+                    }
+                    try await OpenRouterStreamParser.relay(bytes.lines) { continuation.yield($0) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     struct TranscriptionRequest: Encodable {
@@ -228,4 +277,117 @@ struct OpenRouterHTTPClient {
         )
     }
 
+}
+
+/// Parses one line of an OpenAI-compatible server-sent event stream (OpenRouter, Vercel AI
+/// Gateway).
+enum OpenRouterStreamParser {
+    enum Event: Equatable {
+        case delta(String)
+        /// The chunk carrying `finish_reason`: the answer is complete (with any last text).
+        case finished(String)
+        case done
+        case failure(status: Int, message: String)
+        case ignore
+    }
+
+    private struct Chunk: Decodable {
+        struct Choice: Decodable {
+            struct Delta: Decodable { let content: String? }
+            let delta: Delta?
+            let finish_reason: String?
+        }
+        struct APIError: Decodable {
+            let code: FlexibleCode?
+            let message: String?
+        }
+        let choices: [Choice]?
+        let error: APIError?
+    }
+
+    /// Error codes arrive as numbers or strings depending on the gateway.
+    private struct FlexibleCode: Decodable {
+        let value: Int?
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let number = try? container.decode(Int.self) {
+                value = number
+            } else if let text = try? container.decode(String.self) {
+                value = Int(text)
+            } else {
+                value = nil
+            }
+        }
+    }
+
+    /// A stream that closed before `[DONE]` or a `finish_reason`: the answer is truncated.
+    enum StreamError: Error, LocalizedError, Equatable {
+        case endedEarly
+
+        var errorDescription: String? {
+            "The AI provider closed the connection before the answer finished. Try again."
+        }
+    }
+
+    static func event(for line: String) -> Event {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        // Comments (": OPENROUTER PROCESSING") keep the connection alive.
+        guard trimmed.hasPrefix("data:") else { return .ignore }
+        let payload = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        if payload == "[DONE]" { return .done }
+        guard let data = payload.data(using: .utf8),
+              let chunk = try? JSONDecoder().decode(Chunk.self, from: data) else {
+            return .ignore
+        }
+        if let error = chunk.error {
+            return .failure(status: error.code?.value ?? 500, message: error.message ?? "Provider error")
+        }
+        let choice = chunk.choices?.first
+        let text = choice?.delta?.content ?? ""
+        if let reason = choice?.finish_reason, !reason.isEmpty {
+            if reason == "error" {
+                return .failure(status: 502, message: "The provider stopped the answer with an error.")
+            }
+            return .finished(text)
+        }
+        guard !text.isEmpty else { return .ignore }
+        return .delta(text)
+    }
+
+    /// Reads stream lines, handing each delta to `onDelta`. Complete only on `[DONE]` or a
+    /// `finish_reason` (some providers close without `[DONE]`); a close before either throws
+    /// `StreamError.endedEarly` so a truncated answer is never taken as finished.
+    static func relay<Lines: AsyncSequence>(
+        _ lines: Lines,
+        onDelta: (String) -> Void
+    ) async throws where Lines.Element == String {
+        var finished = false
+        for try await line in lines {
+            switch event(for: line) {
+            case .delta(let text):
+                onDelta(text)
+            case .finished(let text):
+                if !text.isEmpty { onDelta(text) }
+                finished = true
+            case .done:
+                return
+            case .failure(let status, let message):
+                throw ProviderError.http(status: status, body: message)
+            case .ignore:
+                continue
+            }
+        }
+        if !finished { throw StreamError.endedEarly }
+    }
+
+    /// A short, readable message from an error body; never the whole body.
+    static func errorMessage(in data: Data) -> String {
+        if let chunk = try? JSONDecoder().decode(Chunk.self, from: data),
+           let message = chunk.error?.message, !message.isEmpty {
+            return String(message.prefix(300))
+        }
+        let text = String(decoding: data.prefix(300), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "<no body>" : text
+    }
 }

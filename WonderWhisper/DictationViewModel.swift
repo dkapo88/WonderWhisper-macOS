@@ -1663,6 +1663,7 @@ final class DictationViewModel: ObservableObject {
         do {
             try kc.setSecret(value, forKey: AppConfig.openrouterAPIKeyAlias)
             settingsNotice = "OpenRouter API key saved."
+            NotificationCenter.default.post(name: .llmCredentialsDidChange, object: nil)
         } catch {
             settingsNotice = "Could not save OpenRouter API key: \(error.localizedDescription)"
         }
@@ -1673,6 +1674,7 @@ final class DictationViewModel: ObservableObject {
         do {
             try kc.setSecret(value, forKey: AppConfig.vercelGatewayAPIKeyAlias)
             settingsNotice = "Vercel AI Gateway API key saved."
+            NotificationCenter.default.post(name: .llmCredentialsDidChange, object: nil)
         } catch {
             settingsNotice = "Could not save Vercel AI Gateway API key: \(error.localizedDescription)"
         }

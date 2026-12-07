@@ -53,6 +53,60 @@ engine menu). Issue #23.
 - A saved rules text that exactly matches an earlier default is upgraded to the new default once.
   Edited rules, prompt templates, header, footer and every other setting stay as saved.
 
+## Meetings › Live window › Ask
+
+No Paper frame: styled from the live window's existing components (issue #33).
+
+### Why
+
+During a call the user wants to ask about what has been said (summarise, pull something out,
+answer a question) and, when it concerns earlier meetings, have the answer draw on their Obsidian
+notes.
+
+### Behaviour
+
+1. **Tab.** The live meeting window's picker reads Transcript, Ask, Context, Notes. Transcript
+   stays the default. The transcript keeps updating while Ask is open or an answer is streaming,
+   and an answer keeps streaming when you switch tabs.
+2. **Chat.** A text field ("Ask about this meeting…"), Return sends, earlier questions and answers scroll above. States: "Searching your notes…",
+   "Thinking…", the answer streaming in (with a stop button), an error with Retry and Dismiss, and
+   "No AI provider configured" with Open Settings when the meeting-notes model has no key. A
+   stopped answer is not kept. An answer whose stream closes before the provider marks it
+   finished (`[DONE]` or a `finish_reason`) is an error with Retry; the partial text is not kept.
+3. **Context per question.** Rebuilt for every question from the meeting so far: title, start
+   time, who is Me (the microphone) and who is Them (named or "Speaker n"), invited attendees,
+   every turn as `[mm:ss] Name (Me|Them): text`, and words still being transcribed. Follow-ups
+   send the last 8 turns of the chat (answers cut at 3,000 characters).
+4. **Long meetings.** Up to about 90,000 characters of the most recent turns go in word for word.
+   Earlier turns go in condensed, each cut to its first sentence (at most 140 characters) with
+   time and speaker; if that is over about 24,000 characters, turns are sampled evenly and the gaps
+   are marked "[… n turns left out …]". No extra model call.
+5. **Obsidian notes.** With an Obsidian vault set in Settings › Meetings and "Search my Obsidian
+   notes" on, each question searches the vault read-only (Markdown only, hidden folders skipped,
+   every file resolved to its real path and kept inside the vault's real path, so `..`, absolute
+   paths and symlinks pointing outside are refused). Meeting notes (the export folder, a
+   `Meetings` folder, or `tags: meeting`/`type: meeting` front matter) rank first. Up to 4
+   excerpts of at most 1,800 characters go with the question. The model ends with a `Sources:`
+   line giving the vault path of each note it used; notes that were sent and cited (by path, or
+   by title when only one sent note has it) show as "From your notes" chips that open the note in
+   Obsidian. A cited name that matches no sent note, or two of them, leaves the line visible.
+   Nothing in the vault is ever written.
+6. **Switch.** "Search my Obsidian notes" sits above the field, on by default, remembered per Mac.
+   With no vault set it is off and disabled with "Choose an Obsidian folder in Settings →
+   Meetings to search your notes." Off: no vault object is created, nothing is read or sent.
+7. **Provider.** The meeting-notes model (`meeting.notes.model`), its gateway (OpenRouter, or
+   Vercel AI Gateway for `vercel:` models) and the existing Keychain key. Transcript and note
+   excerpts go only to that provider and only when a question is sent. Saving a key in Settings
+   makes an open Ask tab ready straight away, without reopening it.
+8. **Never blocks capture.** Context and search run off the main actor; streamed text updates
+   only the Ask tab, at most about 16 times a second.
+9. **Saved with the meeting.** Finished turns are saved in the meeting record (`askTurns`, see
+   `datamodel.md`); a resumed meeting shows its earlier chat. The chat is not exported to Obsidian
+   or webhooks.
+
+Out of scope: asking about past meetings from the meetings list, voice questions, web search,
+embeddings or background indexing of the vault.
+
 ## Integrations › MCP server
 
 No Paper page: styled from the existing Settings components. Issue #38. Full guide in
