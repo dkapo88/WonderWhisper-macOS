@@ -47,15 +47,16 @@ struct ModelComparisonView: View {
           .frame(minHeight: 140)
           .accessibilityLabel("Raw text to compare")
       } header: {
-        Text("Raw text")
-      } footer: {
-        Text("Paste a raw transcript. Each selected model cleans it up with the Dictation prompt.")
-          .settingsFootnote()
+        SettingsSectionTitle(
+          "Raw text",
+          info: "Paste a raw transcript. Each selected model cleans it up with the Dictation "
+            + "prompt."
+        )
       }
 
       Section {
         if vm.favoriteOpenRouterModels.isEmpty {
-          Text("Add favorite models in Settings → Models to compare them.")
+          Text("Add favourite models in Settings › Models to compare them.")
             .foregroundStyle(.secondary)
         } else {
           ForEach(vm.favoriteOpenRouterModels) { model in

@@ -125,7 +125,7 @@ struct HermesAgentView: View {
     } description: {
       Text(vm.hermesAgentEnabled
         ? "Use the Hermes shortcut or New Session to start talking."
-        : "Turn on Hermes in Settings → Integrations to start a session.")
+        : "Turn on Hermes in Settings to start a session.")
     } actions: {
       if !vm.hermesAgentEnabled {
         Button("Open Hermes Settings") {
@@ -198,11 +198,7 @@ struct HermesAgentView: View {
 
         textReplyComposer(for: session)
       } else {
-        ContentUnavailableView(
-          "No session selected",
-          systemImage: "bubble.left.and.bubble.right",
-          description: Text("Select a session to see the conversation.")
-        )
+        EmptyStateView("No session selected", systemImage: "bubble.left.and.bubble.right")
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
