@@ -30,9 +30,19 @@ enum KeychainReadResult: Equatable {
 }
 
 final class KeychainService {
-    // A QA build reads and writes only its own items, never the user's.
-    private static let service = AppConfig.qaBundleIdentifier ?? AppConfig.bundleIdentifier
-    private static let originalService = AppConfig.qaBundleIdentifier ?? AppConfig.originalBundleIdentifier
+    /// The service name used under the test runner. Never the shipping or legacy one.
+    static let testService = "com.danekapoor.hermeswhisper.tests"
+
+    // A QA build reads and writes only its own items, never the user's. Tests use their own
+    // name and, below, never touch the Keychain at all.
+    static let service = AppConfig.isTestRun
+        ? testService : AppConfig.qaBundleIdentifier ?? AppConfig.bundleIdentifier
+    static let originalService = AppConfig.isTestRun
+        ? testService : AppConfig.qaBundleIdentifier ?? AppConfig.originalBundleIdentifier
+
+    /// Under the test runner, secrets live in this process's memory only, so tests can neither
+    /// see the developer's saved keys nor leave items behind. Nil in the app and QA builds.
+    private static let testSecrets: TestSecretStore? = AppConfig.isTestRun ? TestSecretStore() : nil
 
     /// QA builds only (compiled out of Release): a key handed to this launch through the
     /// `WW_QA_KEY_<alias>` environment variable, so hands-on QA never reads, writes or
@@ -64,6 +74,10 @@ final class KeychainService {
     func setSecret(_ value: String, forKey key: String) throws {
         let normalized = Self.normalizedSecret(value)
         guard !normalized.isEmpty else { throw KeychainServiceError.emptySecret }
+        if let store = Self.testSecrets {
+            store.set(normalized, forKey: key)
+            return
+        }
         let data = Data(normalized.utf8)
 
         let query: [String: Any] = [
@@ -80,6 +94,10 @@ final class KeychainService {
 
     /// Removes the item from both the current and the original Keychain service.
     func deleteSecret(forKey key: String) {
+        if let store = Self.testSecrets {
+            store.set(nil, forKey: key)
+            return
+        }
         for service in [Self.service, Self.originalService] {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
@@ -92,6 +110,7 @@ final class KeychainService {
 
     func getSecret(forKey key: String) -> String? {
         if let value = Self.qaLaunchSecret(forKey: key) { return value }
+        if let store = Self.testSecrets { return store.value(forKey: key) }
         if let value = getSecret(forKey: key, service: Self.service) {
             return value
         }
@@ -108,6 +127,9 @@ final class KeychainService {
     /// separately from a missing item, so callers never mistake one for the other.
     func readSecret(forKey key: String) -> KeychainReadResult {
         if let value = Self.qaLaunchSecret(forKey: key) { return .found(value) }
+        if let store = Self.testSecrets {
+            return store.value(forKey: key).map(KeychainReadResult.found) ?? .notFound
+        }
         let current = readSecret(forKey: key, service: Self.service)
         guard current == .notFound else { return current }
         let original = readSecret(forKey: key, service: Self.originalService)
@@ -153,5 +175,19 @@ final class KeychainService {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data else { return nil }
         return String(data: data, encoding: .utf8).map(Self.normalizedSecret)
+    }
+}
+
+/// The test runner's stand-in for the Keychain: one process, memory only.
+private final class TestSecretStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var secrets: [String: String] = [:]
+
+    func value(forKey key: String) -> String? {
+        lock.withLock { secrets[key] }
+    }
+
+    func set(_ value: String?, forKey key: String) {
+        lock.withLock { secrets[key] = value }
     }
 }

@@ -225,19 +225,21 @@ struct MeetingCompanionHeader: View {
 
 enum MeetingOverlayTab: Hashable, CaseIterable {
   case transcript
+  case ask
   case context
   case notes
 
   var title: String {
     switch self {
     case .transcript: return "Transcript"
+    case .ask: return "Ask"
     case .context: return "Context"
     case .notes: return "Notes"
     }
   }
 }
 
-/// The Transcript / Context / Notes selector, deliberately holding no reference to
+/// The Transcript / Ask / Context / Notes selector, deliberately holding no reference to
 /// `MeetingCoordinator`.
 ///
 /// Inline in `MeetingOverlayView.body`, this control was bound straight to `@State` via

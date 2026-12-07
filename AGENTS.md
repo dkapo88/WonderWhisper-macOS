@@ -132,6 +132,10 @@ with `TEST_RUNNER_WW_RUN_MODEL_TESTS=1`; FluidAudio E2E tests use
 and synthesizes its own audio with `say`. Provider tests that depend on the selected Parakeet model
 inject `selectedModel:` rather than reading the shared scratch `parakeet.version`, which
 view-model tests write.
+`KeychainService` keeps secrets in a process-only in-memory store under the test runner and
+resolves to the test-only service `com.danekapoor.hermeswhisper.tests`, never the shipping or
+legacy service (`KeychainIsolationTests`). Render and snapshot tests make no network calls: the
+model browser and the OpenRouter voice model list skip their fetch under the test runner.
 
 Hands-on QA runs a Debug build re-signed with a different bundle identifier
 (`AppConfig.isQABuild`): its own defaults domain, Keychain service and storage under `$WW_QA_ROOT`,
@@ -253,6 +257,13 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   context uses its own fast OpenRouter model and sends a bounded recent transcript window to extract useful
   subjects at a rate-limited cadence, ranks Markdown locally inside the chosen Obsidian vault, and
   sends only bounded matching excerpts back to OpenRouter in one batched brief request.
+  The companion's Ask tab (`MeetingAskController`, `MeetingAskTabView`) answers questions about the
+  meeting with the meeting-notes model, key and route (`AppConfig.llmRoute`), streamed over SSE
+  (`OpenRouterHTTPClient.streamChat`). Each question rebuilds the context from a session snapshot
+  off the main actor (`MeetingAskContextBuilder`: recent turns verbatim, earlier turns condensed);
+  with "Search my Obsidian notes" on, `MeetingAskVault` searches the vault read-only, confined to
+  the vault's real path, meeting notes first. The controller is separate from the coordinator so
+  streamed text never redraws the transcript. Finished turns are saved as `MeetingSession.askTurns`.
 - Webhooks: when a meeting note finishes (after the completed session is persisted, detached
   from finalization), `MeetingWebhookCenter` POSTs JSON to every enabled endpoint configured in
   Settings > Meetings > Webhooks. Payload (`schemaVersion` 1), written by an ordered JSON
@@ -421,6 +432,10 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-07: Added the Ask tab to the live meeting window (issue #33): chat about the meeting so
+  far with the meeting-notes model, streamed answers, follow-ups, long-meeting reduction, an
+  optional read-only Obsidian notes search that names the notes used, and the chat saved with the
+  meeting (`askTurns`).
 - 2026-12-07: Settings window moved from 8 toolbar tabs to a sidebar of pages; added colour,
   type and layout tokens and shared components (`SettingsRow`, `InfoButton`, `CardSurface`,
   `PillChip`, `EmptyStateView`, `SidebarItem`); General rebuilt on them as the exemplar, with

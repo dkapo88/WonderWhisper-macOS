@@ -322,7 +322,8 @@ struct TranscriptionSettingsPane: View {
 
   @MainActor
   private func refreshOpenRouterVoiceModels() async {
-    guard !isLoadingOpenRouterVoiceModels else { return }
+    // Tests (render snapshots included) never reach the network.
+    guard !AppConfig.isTestRun, !isLoadingOpenRouterVoiceModels else { return }
     isLoadingOpenRouterVoiceModels = true
     openRouterVoiceModelError = nil
     defer { isLoadingOpenRouterVoiceModels = false }

@@ -38,6 +38,7 @@ enum MeetingBubbleInteractionPolicy {
 @MainActor
 final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
   private let coordinator: MeetingCoordinator
+  private let askController: MeetingAskController
   private let panel: MeetingOverlayPanel
   private let bubblePanel: MeetingOverlayPanel
   private var autoStartPanel: NSPanel?
@@ -49,6 +50,7 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
 
   init(coordinator: MeetingCoordinator) {
     self.coordinator = coordinator
+    self.askController = MeetingAskController(coordinator: coordinator)
     self.panel = MeetingOverlayPanel(
       contentRect: NSRect(origin: .zero, size: MeetingOverlayLayout.defaultSize),
       styleMask: [.borderless, .resizable],
@@ -79,7 +81,7 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
     panel.animationBehavior = .utilityWindow
     panel.delegate = self
     panel.contentView = NSHostingView(
-      rootView: MeetingOverlayView(coordinator: coordinator, onDiscard: { [weak self] in
+      rootView: MeetingOverlayView(coordinator: coordinator, askController: askController, onDiscard: { [weak self] in
         self?.confirmDiscard()
       })
     )
@@ -442,6 +444,7 @@ private final class MeetingOverlayDragHandleNSView: NSView {
 
 private struct MeetingOverlayView: View {
   @ObservedObject var coordinator: MeetingCoordinator
+  let askController: MeetingAskController
   let onDiscard: () -> Void
   @State private var selectedTab: MeetingOverlayTab = .transcript
 
@@ -474,6 +477,8 @@ private struct MeetingOverlayView: View {
           transcript(session)
         } else if selectedTab == .context {
           context
+        } else if selectedTab == .ask {
+          MeetingAskTabView(controller: askController)
         } else {
           notes(session)
         }
