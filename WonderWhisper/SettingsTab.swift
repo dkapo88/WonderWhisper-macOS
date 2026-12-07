@@ -1,6 +1,6 @@
 import Foundation
 
-/// Tabs of the Settings window (Cmd+,), in display order.
+/// Pages of the Settings window (Cmd+,), in sidebar order.
 enum SettingsTab: String, CaseIterable, Identifiable {
   case general
   case transcription
@@ -38,6 +38,15 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case .permissions: return "lock.shield"
     }
   }
+
+  /// The sidebar's groups, separated by a gap: the app, what you hear, where it goes, and
+  /// what it connects to.
+  static let sidebarGroups: [[SettingsTab]] = [
+    [.general],
+    [.transcription, .models, .audio],
+    [.meetings, .shortcuts],
+    [.integrations, .permissions]
+  ]
 
   /// Integrations shown as a sub-list inside the Integrations tab.
   enum Integration: String, CaseIterable, Identifiable {
