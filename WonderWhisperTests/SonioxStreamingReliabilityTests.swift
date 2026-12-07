@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Network
 import Testing
@@ -183,12 +184,131 @@ struct SonioxStreamingReliabilityTests {
     #expect(fallbackContext["terms"] as? [String] == ["FallbackTerm"])
   }
 
+  @Test func abruptEndUtteranceDeliversFinalWordWithoutTrailingSilence() async throws {
+    // Simulates speech that stops abruptly on the final syllable with zero trailing pause:
+    // the server holds the final word ("unclipped") until it receives BOTH the last audio
+    // chunk and the empty-string end-of-audio frame, proving endRealtime() flushes every
+    // queued audio byte before signalling end-of-stream and waits for final tokens.
+    let expectedChunks = 5
+    let chunkSize = 3_200
+    let receivedBytes = AtomicIntBox()
+
+    let server = try SonioxScriptedWebSocketServer { frame, reply in
+      switch frame {
+      case .binary(let count):
+        let total = receivedBytes.add(count)
+        if total == chunkSize {
+          reply.sendText(#"{"tokens":[{"text":"Abrupt","is_final":true},{"text":" ending","is_final":false}]}"#)
+        }
+      case .text(let text) where text.isEmpty:
+        let total = receivedBytes.value
+        if total == expectedChunks * chunkSize {
+          reply.sendText(#"{"tokens":[{"text":" ending","is_final":true},{"text":" stays","is_final":true},{"text":" unclipped","is_final":true}],"total_audio_proc_ms":500,"final_audio_proc_ms":500}"#)
+        }
+        reply.sendText(#"{"finished":true}"#)
+      default:
+        break
+      }
+    }
+    let port = try await server.start()
+    defer { server.stop() }
+    let url = try #require(URL(string: "ws://127.0.0.1:\(port)/transcribe-websocket"))
+
+    let provider = SonioxStreamingProvider(
+      apiKeyProvider: { Self.testKey },
+      languageProvider: { "en" },
+      realtimeOptions: .dictation,
+      endpoint: url
+    )
+
+    try await provider.beginRealtime()
+    for index in 0..<expectedChunks {
+      provider.enqueuePCM16(Data(repeating: UInt8(index + 1), count: chunkSize))
+    }
+    // Call endRealtime() immediately with zero trailing pause or silence frames.
+    let transcript = try await provider.endRealtime()
+
+    #expect(server.binaryFrames == Array(repeating: chunkSize, count: expectedChunks))
+    #expect(server.textFrames.last == "")
+    #expect(transcript == "Abrupt ending stays unclipped")
+  }
+
+  @Test(
+    .enabled(
+      if: ProcessInfo.processInfo.environment["WW_SONIOX_ABRUPT_END_LIVE"] == "1"
+        && !(ProcessInfo.processInfo.environment["SONIOX_API_KEY"] ?? "").isEmpty,
+      "Set TEST_RUNNER_WW_SONIOX_ABRUPT_END_LIVE=1 and TEST_RUNNER_SONIOX_API_KEY to verify live abrupt-end final word preservation."
+    )
+  )
+  func liveAbruptEndUtterancePreservesFinalWordWithoutTrailingSilence() async throws {
+    let apiKey = try #require(ProcessInfo.processInfo.environment["SONIOX_API_KEY"])
+    let tempURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("soniox-abrupt-\(UUID().uuidString).wav")
+    defer { try? FileManager.default.removeItem(at: tempURL) }
+
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+    process.arguments = [
+      "-v", "Samantha",
+      "-o", tempURL.path,
+      "--data-format=LEI16@16000",
+      "Confirm the final word stays completely unclipped"
+    ]
+    try process.run()
+    process.waitUntilExit()
+    #expect(process.terminationStatus == 0)
+
+    let audioFile = try AVAudioFile(forReading: tempURL)
+    let count = AVAudioFrameCount(audioFile.length)
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat, frameCapacity: count))
+    try audioFile.read(into: buffer)
+    let channel = try #require(buffer.floatChannelData?.pointee)
+    let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+
+    // Trim EVERY sample of trailing silence right up to the final spoken phoneme (> 0.015 amplitude).
+    let lastSpokenIndex = try #require(samples.lastIndex(where: { abs($0) > 0.015 }))
+    let abruptSamples = Array(samples[0...lastSpokenIndex])
+    let pcmData = MeetingTranscriptionService.pcm16Data(samples: abruptSamples)
+
+    let provider = SonioxStreamingProvider(
+      apiKeyProvider: { apiKey },
+      languageProvider: { "en" },
+      realtimeOptions: .dictation
+    )
+    await provider.setInputSampleRate(16_000)
+    try await provider.beginRealtime()
+
+    let chunkBytes = 3_200 // 100 ms at 16 kHz mono PCM16
+    for offset in stride(from: 0, to: pcmData.count, by: chunkBytes) {
+      let end = min(offset + chunkBytes, pcmData.count)
+      provider.enqueuePCM16(pcmData.subdata(in: offset..<end))
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+
+    // Stop immediately on the final spoken sample with zero trailing silence.
+    let transcript = try await provider.endRealtime()
+    let normalized = transcript.lowercased()
+    #expect(normalized.contains("unclipped"), "Expected final word 'unclipped', got: '\(transcript)'")
+  }
+
   @Test func vocabularyParserHandlesNewlinesDeduplicatesAndCapsTerms() {
     let lines = (1...120).map { "Term\($0)" }
     let raw = "Alpha, alpha\nBeta\r\nGamma, " + lines.joined(separator: "\n")
     let parsed = SonioxStreamingProvider.terms(fromCommaSeparated: raw)
     #expect(parsed.count == VoiceVocabularyKeyterms.maxTerms)
     #expect(parsed.prefix(3) == ["Alpha", "Beta", "Gamma"])
+  }
+}
+
+private final class AtomicIntBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored = 0
+  var value: Int { lock.withLock { stored } }
+  func add(_ delta: Int) -> Int {
+    lock.withLock {
+      stored += delta
+      return stored
+    }
   }
 }
 
