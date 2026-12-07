@@ -20,19 +20,29 @@ struct TranscriptFollowState: Equatable {
   static let bottomThreshold: CGFloat = 24
   /// Scroll target placed after the last transcript row.
   static let bottomAnchorID = "transcript-bottom"
-  /// Offset jitter smaller than this is ignored.
+  /// Upward drift from the reference smaller than this is layout noise, not the reader.
   static let movementTolerance: CGFloat = 0.5
 
   private(set) var isFollowing = true
+  /// Furthest-down offset seen while following, held across updates so slow
+  /// scrolling that arrives in sub-tolerance steps still adds up.
+  private var referenceOffsetY: CGFloat?
 
-  /// Updates following from a scroll geometry change. Returns true when the state changed.
+  /// Updates following from a scroll geometry change. Returns true when following changed.
   @discardableResult
   mutating func scrollChanged(from old: Metrics, to new: Metrics) -> Bool {
     let wasFollowing = isFollowing
     if new.distanceFromBottom <= Self.bottomThreshold {
       isFollowing = true
-    } else if new.offsetY < old.offsetY - Self.movementTolerance {
-      isFollowing = false
+      referenceOffsetY = new.offsetY
+    } else if isFollowing {
+      let reference = max(referenceOffsetY ?? old.offsetY, old.offsetY)
+      if new.offsetY < reference - Self.movementTolerance {
+        isFollowing = false
+        referenceOffsetY = nil
+      } else {
+        referenceOffsetY = max(reference, new.offsetY)
+      }
     }
     return isFollowing != wasFollowing
   }
@@ -40,6 +50,7 @@ struct TranscriptFollowState: Equatable {
   /// "Jump to latest" or a new meeting: follow again.
   mutating func resume() {
     isFollowing = true
+    referenceOffsetY = nil
   }
 }
 

@@ -13,7 +13,10 @@ struct FollowingTranscriptScrollView<Content: View, Trigger: Equatable>: View {
   var animated = false
   @ViewBuilder let content: () -> Content
 
-  @State private var follow = TranscriptFollowState()
+  /// The follow state lives in a box so per-frame bookkeeping does not re-render the view;
+  /// only `isFollowing` below is observed.
+  @State private var followBox = TranscriptFollowBox()
+  @State private var isFollowing = true
 
   var body: some View {
     ScrollViewReader { proxy in
@@ -30,30 +33,34 @@ struct FollowingTranscriptScrollView<Content: View, Trigger: Equatable>: View {
           visibleHeight: geometry.containerSize.height
         )
       } action: { old, new in
-        var next = follow
-        if next.scrollChanged(from: old, to: new) {
-          follow = next
+        if followBox.state.scrollChanged(from: old, to: new) {
+          isFollowing = followBox.state.isFollowing
         }
       }
       .onChange(of: trigger) { _, _ in
-        guard isLive, follow.isFollowing else { return }
+        guard isLive, isFollowing else { return }
         scrollToBottom(proxy, animated: animated)
       }
       .onChange(of: sessionID) { _, _ in
-        follow.resume()
+        resume()
       }
       .overlay(alignment: .bottom) {
-        if isLive, !follow.isFollowing {
+        if isLive, !isFollowing {
           TranscriptJumpToLatestButton {
-            follow.resume()
+            resume()
             scrollToBottom(proxy, animated: true)
           }
           .padding(.bottom, DesignTokens.Spacing.small)
           .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
       }
-      .animation(.easeOut(duration: 0.15), value: follow.isFollowing)
+      .animation(.easeOut(duration: 0.15), value: isFollowing)
     }
+  }
+
+  private func resume() {
+    followBox.state.resume()
+    isFollowing = true
   }
 
   private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
@@ -65,6 +72,11 @@ struct FollowingTranscriptScrollView<Content: View, Trigger: Equatable>: View {
       proxy.scrollTo(TranscriptFollowState.bottomAnchorID, anchor: .bottom)
     }
   }
+}
+
+/// Unobserved holder for `TranscriptFollowState`.
+private final class TranscriptFollowBox {
+  var state = TranscriptFollowState()
 }
 
 /// Small capsule shown over a paused live transcript.

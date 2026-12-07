@@ -107,6 +107,36 @@ struct TranscriptFollowStateTests {
     #expect(metrics(offset: 300, content: 1_000).distanceFromBottom == 300)
   }
 
+  @Test func slowScrollInTinyStepsStillPausesFollowing() {
+    var state = TranscriptFollowState()
+    var offset: CGFloat = 600
+    for _ in 0..<200 {
+      let next = offset - 0.4
+      state.scrollChanged(
+        from: metrics(offset: offset, content: 1_000),
+        to: metrics(offset: next, content: 1_000)
+      )
+      offset = next
+    }
+    #expect(!state.isFollowing)
+  }
+
+  @Test func layoutJitterAwayFromTheBottomKeepsFollowing() {
+    var state = TranscriptFollowState()
+    // Content has grown past the threshold but the follow scroll has not landed yet,
+    // and the offset wobbles by sub-point amounts in both directions.
+    var offset: CGFloat = 600
+    for step in 0..<200 {
+      let next: CGFloat = step.isMultiple(of: 2) ? 599.7 : 600
+      state.scrollChanged(
+        from: metrics(offset: offset, content: 1_100),
+        to: metrics(offset: next, content: 1_100)
+      )
+      offset = next
+    }
+    #expect(state.isFollowing)
+  }
+
   @Test func followTriggerChangesWhenAPreviewLineGrows() {
     let before = MeetingTranscriptFollowTrigger(tokenCount: 4, previews: [.microphone: "Hel"])
     let after = MeetingTranscriptFollowTrigger(tokenCount: 4, previews: [.microphone: "Hello"])
