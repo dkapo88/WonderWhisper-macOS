@@ -175,7 +175,7 @@ final class StreamingTranscriptOverlay {
 
 // MARK: - Content View
 
-private final class TranscriptContentView: NSView {
+final class TranscriptContentView: NSView {
   private let textView: NSTextView
   private let scrollView: NSScrollView
   private var currentText: String = ""

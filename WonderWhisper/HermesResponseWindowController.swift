@@ -389,7 +389,7 @@ enum HermesResponseWindowLayout {
 }
 
 @MainActor
-private final class HermesTextReplyDraft: ObservableObject {
+final class HermesTextReplyDraft: ObservableObject {
   @Published var text: String = ""
 }
 
@@ -1148,7 +1148,7 @@ private extension View {
   }
 }
 
-private struct HermesResponsePanelView: View {
+struct HermesResponsePanelView: View {
   var state: HermesResponseWindowState
   var isForeground: Bool
   @ObservedObject var textReplyDraft: HermesTextReplyDraft
@@ -1479,7 +1479,7 @@ private struct HermesResponsePanelView: View {
   }
 }
 
-private struct HermesResponsePillView: View {
+struct HermesResponsePillView: View {
   var state: HermesResponseWindowState
   var onRestore: () -> Void
   @State private var isHovering = false
