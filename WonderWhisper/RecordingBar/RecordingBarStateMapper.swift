@@ -12,7 +12,7 @@ struct RecordingBarStateMapper {
   /// (a start that failed, a tap too short to poll) is dismissed without a tick.
   private var sawLiveStatus = false
   /// The status when the session began, so an error left over from the previous session
-  /// is not shown again.
+  /// is not shown again. Cleared once the session reaches a live stage.
   private var statusAtStart = ""
 
   private static let liveStatuses: Set<String> = [
@@ -27,12 +27,12 @@ struct RecordingBarStateMapper {
         sawLiveStatus = false
         statusAtStart = status
       }
-      if Self.liveStatuses.contains(status) { sawLiveStatus = true }
+      if Self.liveStatuses.contains(status) { reachedLiveStage() }
       state = .recording
       return state
     }
     if Self.liveStatuses.contains(status) {
-      sawLiveStatus = true
+      reachedLiveStage()
       if isLive { state = .processing }
     } else if status.hasPrefix("Error"), status != statusAtStart {
       state = .error(message: Self.shortReason(for: status))
@@ -41,6 +41,11 @@ struct RecordingBarStateMapper {
       state = sawLiveStatus ? .done : .hidden
     }
     return state
+  }
+
+  private mutating func reachedLiveStage() {
+    sawLiveStatus = true
+    statusAtStart = ""
   }
 
   /// Cancel from the bar's button or Escape. Only a live session can be cancelled.

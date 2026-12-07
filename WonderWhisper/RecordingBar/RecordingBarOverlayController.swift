@@ -70,9 +70,10 @@ final class RecordingBarOverlayController {
   private func apply(_ state: RecordingBarState) {
     guard state != shownState else { return }
     shownState = state
-    if state == .recording, barView.model.isFullyHidden || !panel.isVisible {
+    if state == .recording {
+      // Every new recording follows the frontmost window's screen, as the old overlay did.
       positionAtTopCenter()
-      panel.orderFrontRegardless()
+      if !panel.isVisible { panel.orderFrontRegardless() }
     }
     // Only Cancel and Finish take clicks, and only while recording; the panel is
     // click-through for the rest of its life (transcribing, outcome, fade).

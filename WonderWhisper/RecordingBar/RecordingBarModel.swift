@@ -31,7 +31,13 @@ final class RecordingBarModel {
     case animating
   }
 
-  var options = Options() { didSet { configureSprings() } }
+  var options = Options() {
+    didSet {
+      // Reduce Motion stops the handwriting; a pen left down would keep the bar animating.
+      if options.reduceMotion != oldValue.reduceMotion { scribe.release() }
+      configureSprings()
+    }
+  }
   private(set) var state: RecordingBarState = .hidden
   /// Seconds the model has been advanced; idle loops are phased off this clock.
   private(set) var time: Double = 0

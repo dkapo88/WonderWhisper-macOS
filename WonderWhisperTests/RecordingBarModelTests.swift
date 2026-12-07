@@ -169,6 +169,21 @@ struct RecordingBarModelTests {
     }
   }
 
+  @Test func turningOnReduceMotionMidStrokeStillLetsTheBarSleep() {
+    let model = RecordingBarModel()
+    model.setState(.recording)
+    run(model, seconds: 1, level: 0.6)
+    model.options.reduceMotion = true
+    run(model, seconds: 5, level: 0)
+    #expect(model.activity == .idle)
+  }
+
+  @MainActor @Test func viewDrawsTheBarInsideItsCanvas() {
+    let view = RecordingBarView()
+    let barLayer = view.subviews.compactMap { $0.layer?.sublayers?.first as? RecordingBarLayer }.first
+    #expect(barLayer?.frame == view.bounds)
+  }
+
   @MainActor @Test func viewAcceptsTheAppsInputsWithoutAWindow() {
     let view = RecordingBarView()
     #expect(view.intrinsicContentSize == RecordingBarMetrics.canvasSize)

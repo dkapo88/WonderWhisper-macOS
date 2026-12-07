@@ -45,6 +45,9 @@ final class RecordingBarView: NSView {
     canvas.wantsLayer = true
     canvas.frame = bounds
     canvas.autoresizingMask = [.width, .height]
+    // The layer tree draws in the canvas's coordinates, where hit testing and the blur
+    // read `pillFrame`.
+    barLayer.frame = canvas.bounds
     canvas.layer?.addSublayer(barLayer)
     addSubview(canvas)
 

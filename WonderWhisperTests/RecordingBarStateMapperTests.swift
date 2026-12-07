@@ -65,6 +65,15 @@ struct RecordingBarStateMapperTests {
     #expect(states == [.recording, .error(message: nil), .recording, .recording, .done])
   }
 
+  @Test func theSameErrorTwiceInARowIsShownBothTimes() {
+    let offline = "Error: The Internet connection appears to be offline."
+    let states = run([
+      (true, "Recording"), (false, offline),
+      (true, offline), (true, "Recording"), (false, "Transcribing"), (false, offline)
+    ])
+    #expect(states.last == .error(message: "No connection"))
+  }
+
   @Test func aStopThatNeverReachedALiveStageDismissesWithoutATick() {
     let states = run([(true, "Idle"), (false, "Idle")])
     #expect(states == [.recording, .hidden])
