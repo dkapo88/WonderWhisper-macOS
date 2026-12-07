@@ -648,7 +648,7 @@ final class DictationViewModel: ObservableObject {
     private var recordingStartTimestamp: Date? = nil  // Track optimistic recording start to prevent timer race
     private var recordingStartInProgress: Bool = false
     private var recordingStopInProgress: Bool = false
-    private var stateActivitySubscription: AnyCancellable?
+    private var idleSkipCounter: Int = 0
     private var timer: Timer?
     let history = HistoryStore()
     private let hermesSessionStore = HermesSessionStore()
@@ -956,93 +956,76 @@ final class DictationViewModel: ObservableObject {
         updatePasteShortcut()
         startParakeetResidencyMonitoring()
 
-        // Reflect the controller's state while dictation or an integration is in flight. Every
-        // start path publishes one of these first, which (re)starts the poll; it stops once idle.
-        stateActivitySubscription = Publishers.Merge6(
-            $isRecording.map { _ in () },
-            $status.map { _ in () },
-            $hermesIsSending.map { _ in () },
-            $beeperIsSending.map { _ in () },
-            $beeperIsAwaitingResponse.map { _ in () },
-            $codexIsSending.map { _ in () }
-        )
-        .receive(on: DispatchQueue.main)
-        .sink { [weak self] in self?.startStatePollingIfActive() }
-    }
-
-    /// Dictation or an integration is in flight, so the controller's state can change.
-    private var isStateActive: Bool {
-        isRecording || recordingStartInProgress || recordingStopInProgress
-            || hermesIsSending || beeperIsSending || beeperIsAwaitingResponse || codexIsSending
-            || ["Recording", "Transcribing", "Processing", "Inserting"].contains(status)
-    }
-
-    /// - Parameter force: start even though nothing published yet, for controller-only work
-    ///   (History Reprocess, Paste Last); the poll stops itself once the controller is idle.
-    private func startStatePollingIfActive(force: Bool = false) {
-        guard timer == nil, force || isStateActive else { return }
+        // Poll state periodically for a simple UI reflection
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                await self.pollControllerState()
-                if !self.isStateActive {
-                    self.timer?.invalidate()
-                    self.timer = nil
+                // Throttle controller polling when idle to reduce wakeups.
+                let isActive = self.isRecording
+                    || self.hermesIsSending
+                    || self.beeperIsSending
+                    || self.beeperIsAwaitingResponse
+                    || self.codexIsSending
+                    || self.status == "Transcribing"
+                    || self.status == "Processing"
+                    || self.status == "Inserting"
+                if !isActive {
+                    self.idleSkipCounter = (self.idleSkipCounter + 1) % 5 // ~1 Hz when idle
+                    if self.idleSkipCounter != 0 { return }
+                } else {
+                    self.idleSkipCounter = 0
                 }
-            }
-        }
-    }
+                let s = await self.controllerState()
+                if self.hermesIsSending, s != "Recording", s != "Transcribing" {
+                    if self.status != "Waiting for Hermes" { self.status = "Waiting for Hermes" }
+                    return
+                }
+                if self.beeperIsSending, s != "Recording", s != "Transcribing" {
+                    if self.status != "Sending to Beeper" { self.status = "Sending to Beeper" }
+                    return
+                }
+                if self.beeperIsAwaitingResponse, s != "Recording", s != "Transcribing" {
+                    if self.status != "Waiting for Beeper response" {
+                        self.status = "Waiting for Beeper response"
+                    }
+                    return
+                }
+                if self.codexIsSending, s != "Recording", s != "Transcribing" {
+                    if self.status != "Waiting for Codex" { self.status = "Waiting for Codex" }
+                    return
+                }
+                if self.status != s { self.status = s }
+                let rec = (s == "Recording")
 
-    private func pollControllerState() async {
-        let s = await controllerState()
-        if hermesIsSending, s != "Recording", s != "Transcribing" {
-            if status != "Waiting for Hermes" { status = "Waiting for Hermes" }
-            return
-        }
-        if beeperIsSending, s != "Recording", s != "Transcribing" {
-            if status != "Sending to Beeper" { status = "Sending to Beeper" }
-            return
-        }
-        if beeperIsAwaitingResponse, s != "Recording", s != "Transcribing" {
-            if status != "Waiting for Beeper response" {
-                status = "Waiting for Beeper response"
-            }
-            return
-        }
-        if codexIsSending, s != "Recording", s != "Transcribing" {
-            if status != "Waiting for Codex" { status = "Waiting for Codex" }
-            return
-        }
-        if status != s { status = s }
-        let rec = (s == "Recording")
+                // Prevent race condition: Don't reset isRecording to false while startup is still in progress
+                if !rec && self.isRecording {
+                    if self.recordingStartInProgress {
+                        return
+                    }
+                    if let startTime = self.recordingStartTimestamp,
+                       Date().timeIntervalSince(startTime) < 1.5 {
+                        // Within grace period after optimistic start - don't reset yet
+                        return
+                    }
+                }
+                if rec && !self.isRecording && self.recordingStopInProgress {
+                    return
+                }
+                if !rec {
+                    self.recordingStopInProgress = false
+                }
 
-        // Prevent race condition: Don't reset isRecording to false while startup is still in progress
-        if !rec && isRecording {
-            if recordingStartInProgress {
-                return
-            }
-            if let startTime = recordingStartTimestamp,
-               Date().timeIntervalSince(startTime) < 1.5 {
-                // Within grace period after optimistic start - don't reset yet
-                return
-            }
-        }
-        if rec && !isRecording && recordingStopInProgress {
-            return
-        }
-        if !rec {
-            recordingStopInProgress = false
-        }
-
-        if isRecording != rec {
-            isRecording = rec
-            if rec {
-                recordingStartInProgress = false
-                recordingStopInProgress = false
-            } else {
-                recordingStartTimestamp = nil
-                recordingStartInProgress = false
-                recordingStopInProgress = false
+                if self.isRecording != rec {
+                    self.isRecording = rec
+                    if rec {
+                        self.recordingStartInProgress = false
+                        self.recordingStopInProgress = false
+                    } else {
+                        self.recordingStartTimestamp = nil
+                        self.recordingStartInProgress = false
+                        self.recordingStopInProgress = false
+                    }
+                }
             }
         }
     }
@@ -5745,7 +5728,6 @@ final class DictationViewModel: ObservableObject {
     // Reprocess a saved history entry with current settings
     func reprocessHistoryEntry(_ entry: HistoryEntry) async {
         await waitForLatestProviderUpdate()
-        startStatePollingIfActive(force: true)
         await controller.reprocess(entry: entry, userPrompt: userPrompt)
     }
 
@@ -5754,7 +5736,6 @@ final class DictationViewModel: ObservableObject {
         guard let first = history.entries.first else { return }
         let text = first.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? first.transcript : first.output
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
-        startStatePollingIfActive(force: true)
         Task { await controller.insert(text) }
     }
 
