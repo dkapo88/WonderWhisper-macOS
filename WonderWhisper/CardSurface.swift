@@ -53,7 +53,6 @@ struct SectionHeader: View {
         accessory
       }
     }
-    .padding(.horizontal, DesignTokens.Spacing.xxSmall)
   }
 }
 

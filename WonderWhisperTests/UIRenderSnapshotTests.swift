@@ -99,6 +99,23 @@ struct UIRenderSnapshotTests {
     }
     vm.simpleSidebarSelection = original
 
+    // Meetings with made-up data from a scratch store, list and detail (notes, then transcript).
+    let meetings = try await sampleMeetingCoordinator()
+    for tab in ["notes", "transcript"] {
+      try await render(
+        AnyView(NavigationStack { MeetingView(coordinator: meetings) }),
+        size: CGSize(width: 1000, height: 720),
+        to: directory,
+        name: "meetings-\(tab)",
+        includeTitlebar: true,
+        composited: true
+      )
+      if tab == "notes" {
+        // A meeting without notes opens straight on its transcript.
+        meetings.selectedSessionID = meetings.sessions.dropFirst().first?.id
+      }
+    }
+
     // The real sidebar is vibrant and can't be cached offscreen; render its content on a
     // plain background instead.
     try await render(
@@ -123,6 +140,67 @@ struct UIRenderSnapshotTests {
       to: directory,
       name: "content-history"
     )
+  }
+
+  /// A coordinator over a scratch store holding three made-up meetings, newest selected.
+  private func sampleMeetingCoordinator() async throws -> MeetingCoordinator {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("WWRenderMeetings-\(UUID().uuidString)", isDirectory: true)
+    let store = MeetingSessionStore(rootDirectory: root)
+    let now = Date()
+    let today = Calendar.current.startOfDay(for: now).addingTimeInterval(10 * 3600)
+    func token(_ source: MeetingAudioSource, _ start: TimeInterval, _ text: String,
+               speaker: String? = nil) -> MeetingTranscriptToken {
+      MeetingTranscriptToken(source: source, startTime: start, endTime: start + 4, text: text,
+                             speaker: speaker)
+    }
+    let review = MeetingSession(
+      title: "Weekly design review",
+      startedAt: today,
+      endedAt: today.addingTimeInterval(42 * 60),
+      recordedDuration: 42 * 60,
+      detectedApp: "Zoom",
+      automaticallyStarted: true,
+      status: .completed,
+      transcriptTokens: [
+        token(.microphone, 2, "Morning both. Shall we start with the settings window?"),
+        token(.systemAudio, 9, "Sure. The sidebar version reads much more calmly.", speaker: "1"),
+        token(.systemAudio, 18, "I'd still trim the footers on the meetings page.", speaker: "2"),
+        token(.microphone, 27, "Agreed. Let's move the long help behind info buttons.")
+      ],
+      manualNotesMarkdown: "- Ship the sidebar first\n- Footers move into info buttons",
+      notesMarkdown: "## Decisions\n- The Settings window moves to a sidebar.\n"
+        + "- Long help moves behind info buttons.\n\n## Follow-ups\n"
+        + "- Sam drafts the meetings list grouping.\n- Alex checks contrast in light mode.",
+      attendees: ["Alex", "Sam"],
+      speakerNames: ["systemAudio:1": "Alex", "systemAudio:2": "Sam"]
+    )
+    let planning = MeetingSession(
+      title: "Roadmap planning",
+      startedAt: today.addingTimeInterval(-20 * 3600),
+      recordedDuration: 65 * 60,
+      status: .completed,
+      transcriptTokens: [
+        token(.microphone, 1, "Three themes for next quarter: speed, quiet design, meetings."),
+        token(.systemAudio, 8, "Meetings first, I think. That's where the feedback is.",
+              speaker: "1")
+      ]
+    )
+    let standup = MeetingSession(
+      title: "Team stand-up",
+      startedAt: today.addingTimeInterval(-6 * 24 * 3600),
+      recordedDuration: 14 * 60,
+      status: .completed
+    )
+    for session in [review, planning, standup] {
+      _ = try await store.save(session)
+    }
+    let coordinator = MeetingCoordinator(store: store)
+    for _ in 0..<50 where coordinator.sessions.count < 3 {
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    coordinator.selectedSessionID = review.id
+    return coordinator
   }
 
   private func liveViewModel() async throws -> DictationViewModel {

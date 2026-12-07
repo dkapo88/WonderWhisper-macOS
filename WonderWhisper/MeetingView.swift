@@ -93,26 +93,41 @@ struct MeetingView: View {
 
   // MARK: - List
 
+  /// Status lines that only say nothing is happening; the list hides them.
+  static let idleStatusMessages: Set<String> = ["Ready", "Watching for meetings"]
+
+  private var showsStatusRow: Bool {
+    coordinator.isLoadingSessions
+      || coordinator.activeSessionID != nil
+      || coordinator.lastError != nil
+      || !Self.idleStatusMessages.contains(coordinator.statusMessage)
+  }
+
   private var sidebar: some View {
     VStack(alignment: .leading, spacing: 0) {
-      statusRow
-        .padding(.horizontal, DesignTokens.Spacing.small)
-        .padding(.vertical, DesignTokens.Spacing.xSmall)
+      if showsStatusRow {
+        statusRow
+          .padding(.horizontal, DesignTokens.Spacing.small)
+          .padding(.vertical, DesignTokens.Spacing.xSmall)
 
-      Divider()
+        Divider()
+      }
 
       if coordinator.sessions.isEmpty && !coordinator.isLoadingSessions {
-        ContentUnavailableView(
+        EmptyStateView(
           "No meetings yet",
           systemImage: "person.2",
-          description: Text("Start a meeting from the toolbar or turn on auto-detect.")
+          message: "Start one from the toolbar."
         )
-        .frame(maxHeight: .infinity)
       } else {
         List(selection: $coordinator.selectedSessionID) {
-          ForEach(coordinator.sessions) { session in
-            MeetingRow(session: session)
-              .tag(session.id)
+          ForEach(MeetingDayGroup.groups(for: coordinator.sessions)) { group in
+            Section(group.title) {
+              ForEach(group.sessions) { session in
+                MeetingRow(session: session)
+                  .tag(session.id)
+              }
+            }
           }
         }
         .listStyle(.inset)
@@ -192,11 +207,7 @@ struct MeetingView: View {
         onResendParts: { coordinator.resendWebhookParts(session, endpointID: $0, partsText: $1) }
       )
     } else {
-      ContentUnavailableView(
-        "No meeting selected",
-        systemImage: "person.2",
-        description: Text("Select a meeting to see its transcript and notes.")
-      )
+      EmptyStateView("No meeting selected", systemImage: "person.2")
     }
   }
 }
@@ -205,22 +216,29 @@ private struct MeetingRow: View {
   let session: MeetingSession
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall / 2) {
       HStack(spacing: 6) {
         if session.status == .recording || session.status == .processing {
           Circle()
-            .fill(.red)
+            .fill(DesignTokens.Palette.recording)
             .frame(width: 7, height: 7)
+            .accessibilityLabel("Recording")
         }
         Text(session.title)
           .lineLimit(1)
       }
-      Text(session.startedAt.formatted(date: .abbreviated, time: .shortened))
-        .font(.footnote)
+      Text(metadata)
+        .font(DesignTokens.Typography.caption)
         .foregroundStyle(.secondary)
+        .lineLimit(1)
     }
-    .padding(.vertical, DesignTokens.Spacing.xxSmall)
+    .padding(.vertical, DesignTokens.Spacing.xxSmall / 2)
     .accessibilityElement(children: .combine)
+  }
+
+  private var metadata: String {
+    let time = session.startedAt.formatted(date: .omitted, time: .shortened)
+    return "\(time) · \(MeetingDurationText.text(for: session.duration))"
   }
 }
 
@@ -264,6 +282,22 @@ private struct MeetingDetailView: View {
   @State private var partsDraft = ""
   @State private var speakerPendingRename: MeetingSpeakerKey?
   @State private var speakerNameDraft = ""
+  @State private var contentTab: MeetingContentTab = .notes
+
+  /// A finished meeting with notes shows Notes and Transcript as two tabs; a live meeting, or
+  /// one without notes, shows everything in one scroll as before.
+  private var showsContentTabs: Bool {
+    !isActive && hasNotes
+  }
+
+  private var hasNotes: Bool {
+    let manual = session.manualNotesMarkdown?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return !manual.isEmpty || !(session.notesMarkdown ?? "").isEmpty
+  }
+
+  private var showsNotes: Bool { !showsContentTabs || contentTab == .notes }
+  private var showsTranscript: Bool { !showsContentTabs || contentTab == .transcript }
 
   var body: some View {
     let speakers = session.speakerDirectory
@@ -292,48 +326,41 @@ private struct MeetingDetailView: View {
               .frame(height: 0)
               .id(Self.topAnchorID)
 
-            if let manualNotes = session.manualNotesMarkdown,
-               !manualNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-              VStack(alignment: .leading, spacing: 8) {
-                Label("Manual notes", systemImage: "square.and.pencil")
-                  .font(.headline)
-                HermesMarkdownView(text: manualNotes)
-              }
-              .padding(DesignTokens.Spacing.medium)
-              .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
+            if showsNotes {
+              notesContent
             }
 
-            if let notes = session.notesMarkdown, !notes.isEmpty {
-              VStack(alignment: .leading, spacing: 8) {
-                Label("Generated summary", systemImage: "doc.text.fill")
-                  .font(.headline)
-                HermesMarkdownView(text: notes)
+            if showsTranscript {
+              if !showsContentTabs, hasNotes {
+                SectionHeader("Transcript")
+                  .padding(.top, DesignTokens.Spacing.xSmall)
               }
-              .padding(DesignTokens.Spacing.medium)
-              .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
-            }
 
-            Label("Transcript", systemImage: "captions.bubble.fill")
-              .font(.headline)
-
-            let previewSources = MeetingAudioSource.allCases.filter {
-              !(livePreviews[$0] ?? "").isEmpty
-            }
-            if blocks.isEmpty, previewSources.isEmpty {
-              Text(isActive ? "Listening…" : "No transcript was captured.")
-                .foregroundStyle(.secondary)
-            } else {
-              ForEach(blocks) { block in
-                transcriptBlock(block, speakers: speakers)
-                  .id(block.id)
+              let previewSources = MeetingAudioSource.allCases.filter {
+                !(livePreviews[$0] ?? "").isEmpty
               }
-            }
-            ForEach(previewSources, id: \.self) { source in
-              transcriptPreview(source: source, text: livePreviews[source] ?? "", speakers: speakers)
+              if blocks.isEmpty, previewSources.isEmpty {
+                Text(isActive ? "Listening…" : "No transcript was captured.")
+                  .foregroundStyle(.secondary)
+              } else {
+                ForEach(blocks) { block in
+                  transcriptBlock(block, speakers: speakers)
+                    .id(block.id)
+                }
+              }
+              ForEach(previewSources, id: \.self) { source in
+                transcriptPreview(
+                  source: source,
+                  text: livePreviews[source] ?? "",
+                  speakers: speakers
+                )
                 .id("live-\(source.rawValue)")
+              }
             }
           }
+          .frame(maxWidth: DesignTokens.Width.settingsContent, alignment: .leading)
           .padding(DesignTokens.Spacing.large)
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onChange(of: session.id, initial: true) { _, _ in
           Task { @MainActor in
@@ -354,6 +381,7 @@ private struct MeetingDetailView: View {
     }
     .onChange(of: session.id, initial: true) { _, _ in
       titleDraft = session.title
+      contentTab = .notes
     }
     .onChange(of: session.title) { _, title in
       if !titleIsFocused {
@@ -489,6 +517,36 @@ private struct MeetingDetailView: View {
     }
   }
 
+  /// Your notes, then the generated summary, as plain body text.
+  @ViewBuilder private var notesContent: some View {
+    if let manualNotes = session.manualNotesMarkdown,
+       !manualNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
+        SectionHeader("Your notes")
+        HermesMarkdownView(text: manualNotes)
+      }
+    }
+
+    if let notes = session.notesMarkdown, !notes.isEmpty {
+      VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
+        SectionHeader("Summary")
+        HermesMarkdownView(text: notes)
+      }
+    }
+  }
+
+  private var contentTabPicker: some View {
+    Picker("Show", selection: $contentTab) {
+      ForEach(MeetingContentTab.allCases) { tab in
+        Text(tab.title).tag(tab)
+      }
+    }
+    .pickerStyle(.segmented)
+    .labelsHidden()
+    .fixedSize()
+    .accessibilityLabel("Notes or transcript")
+  }
+
   private var partsPromptMessage: String {
     let total = partsPromptEndpoint.flatMap { webhookPartTotal($0.id) }
     let range = total.map { " The last split send had \($0) parts." } ?? ""
@@ -496,7 +554,7 @@ private struct MeetingDetailView: View {
   }
 
   private func header(speakers: MeetingSpeakerDirectory) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.small) {
       ViewThatFits(in: .horizontal) {
         HStack(alignment: .top, spacing: 12) {
           titleField
@@ -520,21 +578,19 @@ private struct MeetingDetailView: View {
         }
       }
 
-      HStack(spacing: 12) {
-        Label(
+      HStack(spacing: DesignTokens.Spacing.xSmall) {
+        PillChip(
           session.startedAt.formatted(date: .abbreviated, time: .shortened),
           systemImage: "calendar"
         )
-        Label(durationText, systemImage: "clock")
+        PillChip(MeetingDurationText.text(for: session.duration), systemImage: "clock")
         if let app = session.detectedApp {
-          Label(app, systemImage: "video.fill")
+          PillChip(app, systemImage: "video")
         }
         if session.automaticallyStarted {
-          Label("Automatic", systemImage: "bolt.fill")
+          PillChip("Automatic", systemImage: "bolt")
         }
       }
-      .font(.callout)
-      .foregroundStyle(.secondary)
 
       attendeesField
         .disabled(contentActionsDisabled)
@@ -552,6 +608,10 @@ private struct MeetingDetailView: View {
 
       MeetingWebhookStatusList(records: webhookRecords, onRetry: onRetryWebhook)
         .disabled(contentActionsDisabled)
+
+      if showsContentTabs {
+        contentTabPicker
+      }
     }
     .alert(
       "Rename \(speakerPendingRename.map { speakers.name(for: $0) } ?? "speaker")",
@@ -628,12 +688,6 @@ private struct MeetingDetailView: View {
         Button("Retry Discard", systemImage: "trash", action: onRetryDiscard)
           .disabled(!canRetryDiscard)
           .help("Finish the discard already confirmed")
-      } else {
-        Button(action: onResume) {
-          Label("Resume Recording", systemImage: "record.circle")
-        }
-        .disabled(!canResume)
-        .help("Continue recording into this meeting and regenerate its summary when done")
       }
 
       Button(
@@ -643,6 +697,13 @@ private struct MeetingDetailView: View {
       .disabled(contentActionsDisabled || isGeneratingNotes)
 
       Menu {
+        if session.pendingDiscard == nil {
+          Button("Resume Recording", systemImage: "record.circle", action: onResume)
+            .disabled(!canResume)
+            .help("Continue recording into this meeting and regenerate its summary when done")
+          Divider()
+        }
+
         Button(
           session.notesMarkdown == nil ? "Retry Summary" : "Regenerate Summary",
           systemImage: "arrow.clockwise",
@@ -781,13 +842,6 @@ private struct MeetingDetailView: View {
     }
   }
 
-  private var durationText: String {
-    let minutes = max(0, Int(session.duration / 60))
-    if minutes >= 60 {
-      return "\(minutes / 60)h \(minutes % 60)m"
-    }
-    return "\(minutes)m"
-  }
 }
 
 /// What the meeting detail can do to its speakers.
