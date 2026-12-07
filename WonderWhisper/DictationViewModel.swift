@@ -1397,9 +1397,13 @@ final class DictationViewModel: ObservableObject {
     private func wireParakeetObservers(_ provider: ParakeetTranscriptionProvider) {
         let status = modelStatus
         Task {
-            await provider.setBusyCheck { [weak self] in
-                await MainActor.run { self?.isDictationOrMeetingBusy ?? false }
-            }
+            await provider.setBusyCheck(Self.idleUnloadBusyCheck(
+                controllerState: { [weak self] in
+                    guard let controller = await self?.controller else { return .idle }
+                    return await controller.currentState()
+                },
+                meetingActive: { [weak self] in await self?.isMeetingRunning ?? false }
+            ))
         }
         Task {
             await provider.setRuntimeObserver { snapshot in
@@ -1415,11 +1419,24 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    /// A recording, transcription or meeting is running, so the idle unload waits.
-    private var isDictationOrMeetingBusy: Bool {
-        isRecording || recordingStartInProgress
-            || ["Recording", "Transcribing", "Processing", "Inserting"].contains(status)
-            || meetingCoordinator.activeSessionID != nil || meetingCoordinator.isStarting
+    /// The idle unload waits while the controller itself is recording, transcribing,
+    /// processing or inserting (including controller-only work such as History Reprocess),
+    /// or a meeting runs. Reads the controller, never the view model's mirrored status.
+    nonisolated static func idleUnloadBusyCheck(
+        controllerState: @escaping @Sendable () async -> DictationController.State,
+        meetingActive: @escaping @Sendable () async -> Bool
+    ) -> @Sendable () async -> Bool {
+        {
+            if await meetingActive() { return true }
+            switch await controllerState() {
+            case .idle, .error: return false
+            case .recording, .transcribing, .processing, .inserting: return true
+            }
+        }
+    }
+
+    private var isMeetingRunning: Bool {
+        meetingCoordinator.activeSessionID != nil || meetingCoordinator.isStarting
     }
 
     /// "Keep model in memory" changed: restart the idle clock under the new duration.
