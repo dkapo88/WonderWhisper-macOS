@@ -53,7 +53,7 @@ struct UIRenderSnapshotTests {
       ("settings-8-permissions", AnyView(PermissionsView()))
     ]
     // The whole Settings window, chrome and sidebar included, at its real size.
-    let tabs: [SettingsTab] = [.general, .audio]
+    let tabs = SettingsTab.allCases
     let originalTab = router.selectedTab
     for tab in tabs {
       router.selectedTab = tab

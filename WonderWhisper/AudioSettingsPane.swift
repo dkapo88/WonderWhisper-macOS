@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings → Audio: microphone priority, recording behavior, and feedback sounds.
+/// Settings → Audio: microphone priority, recording behaviour and feedback sounds.
 struct AudioSettingsPane: View {
   @ObservedObject var vm: DictationViewModel
   @State private var availableDevices: [AudioDeviceInfo] = []
@@ -20,11 +20,12 @@ struct AudioSettingsPane: View {
       }
 
       Section {
-        Toggle(isOn: $vm.autoMuteEnabled) {
-          Text("Mute system audio while recording")
-          Text("Stops music and calls from bleeding into the transcription.")
-        }
-        LabeledContent {
+        SettingsToggleRow(
+          "Mute system audio while recording",
+          subtitle: "Keeps music and calls out of dictation.",
+          isOn: $vm.autoMuteEnabled
+        )
+        SettingsRow("Chime volume") {
           Slider(value: $vm.chimeVolume, in: 0...1) {
             Text("Chime volume")
           } minimumValueLabel: {
@@ -35,9 +36,6 @@ struct AudioSettingsPane: View {
           .labelsHidden()
           .frame(width: 220)
           .accessibilityLabel("Chime volume")
-        } label: {
-          Text("Chime volume")
-          Text("Start and stop chime, relative to system volume.")
         }
       } header: {
         Text("Recording")
@@ -57,21 +55,14 @@ struct AudioSettingsPane: View {
         Text("System default").tag(InputMode.systemDefault)
         Text("Preferred order").tag(InputMode.preferredOrder)
       } label: {
-        Text("Microphone")
-        Text(isSystemDefaultSelected
-          ? "Follows the input chosen in macOS Sound settings."
-          : "Uses the first available microphone in your list, then the system default.")
+        SettingsRowLabel(
+          title: "Microphone",
+          subtitle: activeDeviceName.map { "Using \($0)" } ?? "No microphone found",
+          info: "System default follows the input chosen in macOS Sound settings. Preferred "
+            + "order uses the first available microphone in your list, then the system default."
+        )
       }
       .pickerStyle(.segmented)
-
-      LabeledContent("Currently using") {
-        if let activeDeviceName {
-          Text(activeDeviceName)
-        } else {
-          Text("No microphone found")
-            .foregroundStyle(.secondary)
-        }
-      }
     } header: {
       Text("Input")
     }
@@ -88,9 +79,11 @@ struct AudioSettingsPane: View {
         }
       }
     } header: {
-      HStack {
-        Text("Preferred order")
-        Spacer()
+      SettingsSectionTitle(
+        "Preferred order",
+        info: "Click a microphone to move it to the top. Unavailable microphones stay in the "
+          + "list until you forget them."
+      ) {
         Button {
           Task { await refreshDevices() }
         } label: {
@@ -100,10 +93,6 @@ struct AudioSettingsPane: View {
         .controlSize(.small)
         .accessibilityLabel("Refresh microphones")
       }
-    } footer: {
-      Text("Click a microphone to move it to the top. Unavailable microphones stay in the list "
-        + "until you forget them.")
-        .settingsFootnote()
     }
   }
 
@@ -165,9 +154,7 @@ struct AudioSettingsPane: View {
   private func deviceBadge(isAvailable: Bool, isActive: Bool) -> some View {
     if isActive {
       StatusBadge(.ok, "In use")
-    } else if isAvailable {
-      StatusBadge(.neutral, "Available")
-    } else {
+    } else if !isAvailable {
       StatusBadge(.warning, "Unavailable")
     }
   }

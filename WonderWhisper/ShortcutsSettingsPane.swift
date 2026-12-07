@@ -12,28 +12,25 @@ struct ShortcutsSettingsPane: View {
           shortcutRow(flow)
         }
       } header: {
-        Text("Activation keys")
-      } footer: {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall) {
-          Text("Each key can drive one flow. Keys used elsewhere are labeled and unavailable.")
-          Text(ExperimentalBadge.explanation)
-        }
-        .settingsFootnote()
+        SettingsSectionTitle(
+          "Activation keys",
+          info: "Each key drives one flow. Keys already used by another flow are marked and "
+            + "unavailable."
+        )
       }
 
       Section {
-        LabeledContent {
+        SettingsRow(
+          "Paste last transcription",
+          subtitle: "Inserts your most recent dictation again."
+        ) {
           ShortcutRecorderView(shortcut: $vm.pasteShortcut)
-        } label: {
-          Text("Paste last transcription")
-          Text("Inserts your most recent dictation again.")
         }
       } header: {
-        Text("Other shortcuts")
-      } footer: {
-        Text("Toggle Dictation (⌥⌘Space) and Start Meeting (⇧⌘M) are available from the menu "
-          + "bar menu.")
-          .settingsFootnote()
+        SettingsSectionTitle(
+          "Other shortcuts",
+          info: "Toggle Dictation (⌥⌘Space) and Start Meeting (⇧⌘M) are in the menu bar menu."
+        )
       }
     }
   }
