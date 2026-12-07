@@ -168,6 +168,9 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
   var microphoneGateMode: MeetingMicrophoneGateMode?
   /// When the user muted the microphone, on the meeting timeline. Never transcribed.
   var microphoneMutedRanges: [MeetingTimeRange]
+  /// Finished questions and answers from the live window's Ask tab. Empty for meetings saved
+  /// before the tab existed.
+  var askTurns: [MeetingAskTurn]
 
   init(id: UUID = UUID(),
        title: String,
@@ -190,7 +193,8 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
        speakerMerges: [String: String] = [:],
        speakerSuggestions: [MeetingSpeakerSuggestion] = [],
        microphoneGateMode: MeetingMicrophoneGateMode? = nil,
-       microphoneMutedRanges: [MeetingTimeRange] = []) {
+       microphoneMutedRanges: [MeetingTimeRange] = [],
+       askTurns: [MeetingAskTurn] = []) {
     self.id = id
     self.title = title
     self.startedAt = startedAt
@@ -214,6 +218,7 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
     self.speakerSuggestions = speakerSuggestions
     self.microphoneGateMode = microphoneGateMode
     self.microphoneMutedRanges = microphoneMutedRanges
+    self.askTurns = askTurns
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -223,6 +228,7 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
     case pendingDiscard
     case attendees, speakerNames, speakerMerges, speakerSuggestions
     case microphoneGateMode, microphoneMutedRanges
+    case askTurns
   }
 
   init(from decoder: Decoder) throws {
@@ -278,6 +284,9 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
       [MeetingTimeRange].self,
       forKey: .microphoneMutedRanges
     ) ?? []
+    // A chat that cannot be read (for example from a newer version) must not make the whole
+    // meeting unreadable.
+    askTurns = (try? container.decodeIfPresent([MeetingAskTurn].self, forKey: .askTurns)) ?? []
   }
 
   /// Recorded time: the sum of the recording runs, without pauses or the gap before a

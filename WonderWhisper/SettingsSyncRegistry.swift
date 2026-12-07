@@ -166,6 +166,7 @@ enum SettingsSyncRegistry {
     // File and folder paths
     "meeting.obsidian.vaultRoot": "local folder path",
     "meeting.obsidian.exportFolder": "local folder path",
+    "meeting.ask.searchNotes": "privacy switch paired with this Mac's Obsidian folder",
     "codex.rootFolder": "local folder path",
     // Per-Mac integration setup (paired with per-Mac API keys and installed apps)
     "hermes.agent.enabled": "integration switch depends on this Mac's Hermes key",

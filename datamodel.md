@@ -263,6 +263,7 @@ erDiagram
         MeetingSpeakerSuggestion[] speakerSuggestions "pending name suggestions"
         String microphoneGateMode "off, normal or strict; absent before the gate existed"
         MeetingTimeRange[] microphoneMutedRanges "start/end seconds on the meeting timeline"
+        MeetingAskTurn[] askTurns "finished Ask tab questions and answers, empty when absent"
     }
 
     MeetingTranscriptToken {
@@ -295,7 +296,11 @@ diarizer label, stored as `systemAudio:2`. Renames and merges never rewrite toke
 `microphoneGateMode` records the microphone noise gate the meeting was recorded with and
 `microphoneMutedRanges` the times the user muted the microphone in the companion (saved at
 each press; a mute still on is saved with an end of 1e9 s and cut at the run's end on resume);
-recovery from the saved segments applies both, so it leaves out what the live gate left out. A
+recovery from the saved segments applies both, so it leaves out what the live gate left out.
+`askTurns` holds the live window's Ask tab chat: one `MeetingAskTurn` per finished answer (`id`,
+`question`, `answer`, `askedAt`, `sources` as `{title, relativePath}` of the Obsidian notes the
+answer named, `searchedNotes`). Vault excerpts are never stored. It decodes as empty from older
+manifests, and an unreadable value decodes as empty rather than failing the meeting. A
 resume keeps the mode the meeting was first recorded with. Saved microphone segments are padded
 with silence across capture pauses so their sample positions match the live timeline. Older manifests
 decode with no mode (recovered ungated) and no muted ranges; an unknown mode decodes as none.
@@ -986,6 +991,11 @@ struct AppConfig {
 - After updates: adjust migrations (if applicable), update tests, and verify any storage paths referenced in code and in AGENTS.md.
 
 ### Changelog
+
+- **v1.30 (December 7, 2026)**: Added optional `MeetingSession.askTurns` (the live window's Ask
+  tab chat, finished turns only) and the per-Mac `meeting.ask.searchNotes` preference ("Search my
+  Obsidian notes", default on, excluded from iCloud sync). No migration; older manifests decode
+  with an empty chat.
 
 - **v1.29 (November 9, 2026)**: Added the per-meeting `.resume-checkpoint.json` file for
   discard of only the resumed portion: original manifest/notes bytes and a file inventory,

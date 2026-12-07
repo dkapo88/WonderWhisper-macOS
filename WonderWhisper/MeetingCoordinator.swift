@@ -1725,6 +1725,19 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
+  /// Keeps a finished Ask answer with the active meeting. Ignored once the meeting is stopping,
+  /// so a late answer cannot race the final save.
+  func recordAskTurn(_ turn: MeetingAskTurn, for sessionID: UUID) {
+    guard !isStopping,
+          sessionID == activeSessionID,
+          discardingSessionID != sessionID,
+          var session = session(withID: sessionID),
+          !session.askTurns.contains(where: { $0.id == turn.id }) else { return }
+    session.askTurns.append(turn)
+    replace(session)
+    schedulePersist(session)
+  }
+
   func commitManualNotes(for sessionID: UUID) {
     Task { [weak self] in
       await self?.flushManualNotes(for: sessionID)

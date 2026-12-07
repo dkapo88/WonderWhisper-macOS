@@ -151,19 +151,24 @@ struct OpenRouterHTTPClient {
         let temperature: Double
         let provider: ProviderOptions?
         let reasoning: ReasoningOptions?
+        /// Only set for `streamChat`; left out of the JSON otherwise, so existing requests are
+        /// unchanged.
+        let stream: Bool?
 
         init(
             model: String,
             messages: [Message],
             temperature: Double,
             provider: ProviderOptions?,
-            reasoning: ReasoningOptions? = nil
+            reasoning: ReasoningOptions? = nil,
+            stream: Bool? = nil
         ) {
             self.model = model
             self.messages = messages
             self.temperature = temperature
             self.provider = provider
             self.reasoning = reasoning
+            self.stream = stream
         }
     }
 
@@ -183,6 +188,62 @@ struct OpenRouterHTTPClient {
             throw ProviderError.http(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "<no body>")
         }
         return data
+    }
+
+    /// Streaming chat (server-sent events). Yields each piece of the answer's text as it
+    /// arrives. Cancelling the consuming task cancels the request.
+    func streamChat(to url: URL, body: ChatRequest, timeout: TimeInterval) -> AsyncThrowingStream<String, Error> {
+        let streamingBody = ChatRequest(
+            model: body.model,
+            messages: body.messages,
+            temperature: body.temperature,
+            provider: body.provider,
+            reasoning: body.reasoning,
+            stream: true
+        )
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+                    req.httpMethod = "POST"
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
+                    req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
+                    req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
+                    req.httpBody = try JSONEncoder().encode(streamingBody)
+                    let (bytes, resp) = try await Self.session.bytes(for: req)
+                    if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        var data = Data()
+                        for try await byte in bytes {
+                            data.append(byte)
+                            if data.count >= 4_096 { break }
+                        }
+                        throw ProviderError.http(
+                            status: http.statusCode,
+                            body: OpenRouterStreamParser.errorMessage(in: data)
+                        )
+                    }
+                    for try await line in bytes.lines {
+                        switch OpenRouterStreamParser.event(for: line) {
+                        case .delta(let text):
+                            continuation.yield(text)
+                        case .done:
+                            continuation.finish()
+                            return
+                        case .failure(let status, let message):
+                            throw ProviderError.http(status: status, body: message)
+                        case .ignore:
+                            continue
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     struct TranscriptionRequest: Encodable {
@@ -217,4 +278,71 @@ struct OpenRouterHTTPClient {
         return data
     }
 
+}
+
+/// Parses one line of an OpenAI-compatible server-sent event stream (OpenRouter, Vercel AI
+/// Gateway).
+enum OpenRouterStreamParser {
+    enum Event: Equatable {
+        case delta(String)
+        case done
+        case failure(status: Int, message: String)
+        case ignore
+    }
+
+    private struct Chunk: Decodable {
+        struct Choice: Decodable {
+            struct Delta: Decodable { let content: String? }
+            let delta: Delta?
+        }
+        struct APIError: Decodable {
+            let code: FlexibleCode?
+            let message: String?
+        }
+        let choices: [Choice]?
+        let error: APIError?
+    }
+
+    /// Error codes arrive as numbers or strings depending on the gateway.
+    private struct FlexibleCode: Decodable {
+        let value: Int?
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let number = try? container.decode(Int.self) {
+                value = number
+            } else if let text = try? container.decode(String.self) {
+                value = Int(text)
+            } else {
+                value = nil
+            }
+        }
+    }
+
+    static func event(for line: String) -> Event {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        // Comments (": OPENROUTER PROCESSING") keep the connection alive.
+        guard trimmed.hasPrefix("data:") else { return .ignore }
+        let payload = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        if payload == "[DONE]" { return .done }
+        guard let data = payload.data(using: .utf8),
+              let chunk = try? JSONDecoder().decode(Chunk.self, from: data) else {
+            return .ignore
+        }
+        if let error = chunk.error {
+            return .failure(status: error.code?.value ?? 500, message: error.message ?? "Provider error")
+        }
+        guard let text = chunk.choices?.first?.delta?.content, !text.isEmpty else { return .ignore }
+        return .delta(text)
+    }
+
+    /// A short, readable message from an error body; never the whole body.
+    static func errorMessage(in data: Data) -> String {
+        if let chunk = try? JSONDecoder().decode(Chunk.self, from: data),
+           let message = chunk.error?.message, !message.isEmpty {
+            return String(message.prefix(300))
+        }
+        let text = String(decoding: data.prefix(300), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "<no body>" : text
+    }
 }

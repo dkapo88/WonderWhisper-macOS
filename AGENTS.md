@@ -233,6 +233,13 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   context uses its own fast OpenRouter model and sends a bounded recent transcript window to extract useful
   subjects at a rate-limited cadence, ranks Markdown locally inside the chosen Obsidian vault, and
   sends only bounded matching excerpts back to OpenRouter in one batched brief request.
+  The companion's Ask tab (`MeetingAskController`, `MeetingAskTabView`) answers questions about the
+  meeting with the meeting-notes model, key and route (`AppConfig.llmRoute`), streamed over SSE
+  (`OpenRouterHTTPClient.streamChat`). Each question rebuilds the context from a session snapshot
+  off the main actor (`MeetingAskContextBuilder`: recent turns verbatim, earlier turns condensed);
+  with "Search my Obsidian notes" on, `MeetingAskVault` searches the vault read-only, confined to
+  the vault's real path, meeting notes first. The controller is separate from the coordinator so
+  streamed text never redraws the transcript. Finished turns are saved as `MeetingSession.askTurns`.
 - Webhooks: when a meeting note finishes (after the completed session is persisted, detached
   from finalization), `MeetingWebhookCenter` POSTs JSON to every enabled endpoint configured in
   Settings > Meetings > Webhooks. Payload (`schemaVersion` 1), written by an ordered JSON
@@ -398,6 +405,10 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-07: Added the Ask tab to the live meeting window (issue #33): chat about the meeting so
+  far with the meeting-notes model, streamed answers, follow-ups, long-meeting reduction, an
+  optional read-only Obsidian notes search that names the notes used, and the chat saved with the
+  meeting (`askTurns`).
 - 2026-11-09: Added persistent meeting Discard with safe confirmation; resumed discard restores
   pre-resume metadata and removes only appended files, fenced against abandoned-run callbacks;
   failed discards persist a retry request and block resume until resolved (#29).
