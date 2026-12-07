@@ -503,48 +503,43 @@ private struct MeetingOverlayView: View {
       tokens: session.transcriptTokens,
       speakers: speakers
     )
-    return ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 14) {
-          let previewSources = MeetingAudioSource.allCases.filter {
-            !(coordinator.liveTranscriptPreviews[$0] ?? "").isEmpty
-          }
-          if blocks.isEmpty, previewSources.isEmpty {
-            MeetingCompanionStatusRow(text: "Listening…")
-          }
-          ForEach(blocks) { block in
-            MeetingSpeakerTurnView(
-              speaker: block.displayName,
-              timestamp: MeetingTranscriptFormatter.timestamp(block.startTime),
-              text: block.text,
-              tint: MeetingCompanionStyle.tint(for: block.speaker, in: speakers)
-            )
-            .id(block.id)
-          }
-          ForEach(previewSources, id: \.self) { source in
-            MeetingSpeakerTurnView(
-              speaker: source == .microphone ? speakers.name(for: .microphone) : "Call",
-              timestamp: "Live",
-              text: coordinator.liveTranscriptPreviews[source] ?? "",
-              tint: MeetingCompanionStyle.tint(for: source),
-              isLive: true
-            )
-            .id("live-\(source.rawValue)")
-          }
+    return FollowingTranscriptScrollView(
+      isLive: true,
+      trigger: MeetingTranscriptFollowTrigger(
+        tokenCount: session.transcriptTokens.count,
+        previews: coordinator.liveTranscriptPreviews
+      ),
+      sessionID: session.id
+    ) {
+      LazyVStack(alignment: .leading, spacing: 14) {
+        let previewSources = MeetingAudioSource.allCases.filter {
+          !(coordinator.liveTranscriptPreviews[$0] ?? "").isEmpty
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        if blocks.isEmpty, previewSources.isEmpty {
+          MeetingCompanionStatusRow(text: "Listening…")
+        }
+        ForEach(blocks) { block in
+          MeetingSpeakerTurnView(
+            speaker: block.displayName,
+            timestamp: MeetingTranscriptFormatter.timestamp(block.startTime),
+            text: block.text,
+            tint: MeetingCompanionStyle.tint(for: block.speaker, in: speakers)
+          )
+          .id(block.id)
+        }
+        ForEach(previewSources, id: \.self) { source in
+          MeetingSpeakerTurnView(
+            speaker: source == .microphone ? speakers.name(for: .microphone) : "Call",
+            timestamp: "Live",
+            text: coordinator.liveTranscriptPreviews[source] ?? "",
+            tint: MeetingCompanionStyle.tint(for: source),
+            isLive: true
+          )
+          .id("live-\(source.rawValue)")
+        }
       }
-      .onChange(of: session.transcriptTokens.count) { _, _ in
-        guard let last = blocks.last else { return }
-        proxy.scrollTo(last.id, anchor: .bottom)
-      }
-      .onChange(of: coordinator.liveTranscriptPreviews) { _, previews in
-        guard let source = MeetingAudioSource.allCases.last(where: {
-          !(previews[$0] ?? "").isEmpty
-        }) else { return }
-        proxy.scrollTo("live-\(source.rawValue)", anchor: .bottom)
-      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 12)
     }
   }
 

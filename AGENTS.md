@@ -137,6 +137,11 @@ Hands-on QA runs a Debug build re-signed with a different bundle identifier
 (`AppConfig.isQABuild`): its own defaults domain, Keychain service and storage under `$WW_QA_ROOT`,
 including every FluidAudio model (Parakeet, Bark Clean, CTC, diarizer) and the Qwen cache. A QA
 build never changes the default microphone or raises its input gain. Release builds never isolate.
+A QA build never shows the macOS Accessibility prompt (`AccessibilityTrust`): it only checks
+trust silently, and event taps and synthetic paste/copy stay off unless the process is already
+trusted. Any Debug launch can opt in with `--qa-no-accessibility-prompt`; pass it on every QA launch
+(`open -n -g --env WW_QA_ROOT=... <app> --args --qa-no-accessibility-prompt`). Release builds
+always prompt as before.
 
 `Date.<=` and `Date.>=` are back-deployed from the macOS 27.2 SDK and crash on pre-release 27.2
 builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`).

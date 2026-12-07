@@ -160,10 +160,7 @@ final class PromptHotkeyManager {
     // MARK: - Selection monitoring
     private func ensureSelectionTap() {
         guard selectionTap == nil else { return }
-        let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        let options = [promptKey: true] as CFDictionary
-        let trusted = AXIsProcessTrustedWithOptions(options)
-        guard trusted else {
+        guard AccessibilityTrust.requestIfNeeded() else {
             AppLog.hotkeys.error("Prompt selection event tap blocked: Accessibility trust is not granted")
             return
         }
@@ -196,7 +193,7 @@ final class PromptHotkeyManager {
             return Unmanaged.passUnretained(event)
         }, userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())) else {
             AppLog.hotkeys.error(
-                "Failed to install prompt selection event tap axTrusted=\(trusted, privacy: .public)"
+                "Failed to install prompt selection event tap axTrusted=\(AXIsProcessTrusted(), privacy: .public)"
             )
             return
         }
