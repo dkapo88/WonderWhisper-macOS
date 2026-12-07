@@ -20,37 +20,15 @@ struct WonderWhisperApp: App {
         MCPServerController.shared.startIfEnabled()
     }
 
-    @StateObject private var vm = DictationViewModel()
-    @State private var menuBar: MenuBarController? = nil
-    @State private var waveformOverlay: WaveformOverlayController? = nil
-    @State private var streamingTranscriptOverlay: StreamingTranscriptOverlay? = nil
-    @State private var hermesResponseWindow: HermesResponseWindowController? = nil
-    @State private var meetingOverlay: MeetingOverlayWindowController? = nil
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
     var body: some Scene {
+        // Built on demand: the app delegate opens it at a normal launch, never at a login-item
+        // or background launch, so the menu bar app starts without constructing it.
         WindowGroup(id: SettingsRouter.mainWindowID) {
-            ContentView(vm: vm)
-                .onAppear {
-                    SettingsRouter.shared.viewModel = vm
-                    if menuBar == nil { menuBar = MenuBarController(viewModel: vm) }
-                    // Prefer a waveform overlay for clear visibility
-                    if waveformOverlay == nil { waveformOverlay = WaveformOverlayController(viewModel: vm) }
-                    // Live transcript overlay for Soniox/xAI streaming. It self-subscribes to the
-                    // view model (show/hide/updateText), so it keeps working even when this window
-                    // is closed — unlike the old .onReceive wiring which died with the view.
-                    if streamingTranscriptOverlay == nil { streamingTranscriptOverlay = StreamingTranscriptOverlay(viewModel: vm) }
-                    if hermesResponseWindow == nil { hermesResponseWindow = HermesResponseWindowController(viewModel: vm) }
-                    if meetingOverlay == nil { meetingOverlay = MeetingOverlayWindowController(coordinator: vm.meetingCoordinator) }
-                    // Touch the shared updater so Sparkle starts its scheduled check timer.
-                    // Without this the updater is only created when the menu is first built.
-                    _ = UpdaterController.shared
-                    // iCloud settings sync (opt-in; inert unless turned on in Settings → General).
-                    let settingsSync = SettingsSyncService.shared
-                    settingsSync.onRemoteChangesApplied = { [weak vm] keys in
-                        vm?.applySyncedSettings(changedKeys: keys)
-                    }
-                    settingsSync.start()
-                }
+            ContentView(vm: appDelegate.vm)
         }
+        .defaultLaunchBehavior(.suppressed)
         .commands {
             // Mac convention puts "Check for Updates…" in the app menu, directly under
             // "About". CommandGroup(after: .appInfo) is the only placement AppKit exposes
@@ -62,7 +40,7 @@ struct WonderWhisperApp: App {
 
         // Native Settings window: Cmd+, and the app menu's "Settings…" item come for free.
         Settings {
-            SettingsRootView(vm: vm)
+            SettingsRootView(vm: appDelegate.vm)
         }
     }
 }

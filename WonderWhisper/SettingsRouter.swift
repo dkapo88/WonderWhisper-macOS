@@ -36,33 +36,39 @@ final class SettingsRouter: ObservableObject {
   /// `openSettings` action as a fallback.
   func openSettingsWindow() {
     NSApp.activate()
-    if let (menu, index) = Self.settingsMenuItemLocation() {
+    if let (menu, index) = Self.menuItemLocation(menuIndex: 0, key: ",") {
       menu.performActionForItem(at: index)
     } else {
       openSettingsAction?()
     }
   }
 
-  /// Brings the main window forward, recreating it if it was closed.
-  func openMainWindow() {
-    NSApp.activate()
+  /// Brings the main window forward, creating it if it is closed or was never opened. Before
+  /// any window has captured `openWindow` (a windowless launch), File → New Window creates it.
+  /// - Parameter activate: false when the system is already activating the app (a Dock click).
+  func openMainWindow(activate: Bool = true) {
+    if activate { NSApp.activate() }
     if let window = NSApp.windows.first(where: Self.isMainWindow) {
       if window.isMiniaturized { window.deminiaturize(nil) }
       window.makeKeyAndOrderFront(nil)
-    } else {
-      openWindowAction?(id: Self.mainWindowID)
+    } else if let openWindowAction {
+      openWindowAction(id: Self.mainWindowID)
+    } else if let (menu, index) = Self.menuItemLocation(menuIndex: 1, key: "n") {
+      menu.performActionForItem(at: index)
     }
   }
 
-  private static func isMainWindow(_ window: NSWindow) -> Bool {
+  static func isMainWindow(_ window: NSWindow) -> Bool {
     window.identifier?.rawValue.hasPrefix(mainWindowID) == true
   }
 
-  private static func settingsMenuItemLocation() -> (NSMenu, Int)? {
-    guard let appMenu = NSApp.mainMenu?.items.first?.submenu else { return nil }
-    guard let index = appMenu.items.firstIndex(where: {
-      $0.keyEquivalent == "," && $0.keyEquivalentModifierMask.contains(.command)
+  /// The ⌘-`key` item of the main menu's top-level menu at `menuIndex` (0 = app, 1 = File).
+  private static func menuItemLocation(menuIndex: Int, key: String) -> (NSMenu, Int)? {
+    guard let items = NSApp.mainMenu?.items, items.indices.contains(menuIndex),
+          let menu = items[menuIndex].submenu else { return nil }
+    guard let index = menu.items.firstIndex(where: {
+      $0.keyEquivalent == key && $0.keyEquivalentModifierMask.contains(.command)
     }) else { return nil }
-    return (appMenu, index)
+    return (menu, index)
   }
 }
