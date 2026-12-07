@@ -179,6 +179,10 @@ enum SettingsSyncRegistry {
     "beeper.api.baseURL": "points at this Mac's Beeper Desktop",
     "codex.enabled": "integration switch depends on this Mac's Codex install",
     "meeting.webhooks.endpoints": "paired with per-Mac Keychain secrets",
+    "mcp.server.enabled": "serves this Mac's meetings; paired with its Keychain token",
+    "mcp.server.port": "a port on this Mac",
+    "mcp.server.tailscaleHostname": "this Mac's tailnet name",
+    "mcp.server.retiredTokenPending": "about this Mac's Keychain token",
     // State, history and window state
     "codex.ownedThreadIDs": "conversation state",
     "simple.sidebar.selection": "window state",

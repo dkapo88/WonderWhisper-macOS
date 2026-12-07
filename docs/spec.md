@@ -107,6 +107,28 @@ notes.
 Out of scope: asking about past meetings from the meetings list, voice questions, web search,
 embeddings or background indexing of the vault.
 
+## Integrations › MCP server
+
+No Paper page: styled from the existing Settings components. Issue #38. Full guide in
+[mcp.md](mcp.md).
+
+- A read-only MCP server (Streamable HTTP, stateless, JSON replies) inside the app, off by
+  default, on `http://127.0.0.1:<port>/mcp` (default port 7373). It binds 127.0.0.1 only;
+  remote access is Tailscale Serve, set up by the user outside the app.
+- Tools: `list_meetings`, `get_meeting` (notes, optional paged transcript with me/them speaker
+  sides), `search_meetings` (excerpts). Nothing creates, changes, deletes, sends or triggers.
+- Every request needs `Authorization: Bearer <token>`. The token (32 secure random bytes) lives
+  in the Keychain under the app's existing service; Regenerate invalidates the old one at once.
+  `Host` must be a localhost form on the port or the user's Tailscale hostname; a foreign
+  `Origin` is refused.
+- Limits: 16 KB headers, 64 KB body, 16 connections, 10 s / 30 s / 60 s timeouts, 429 after 10
+  failed token checks a minute (the right token still works).
+- Meetings are read straight from the meeting store without writing; ids must be UUIDs that
+  resolve inside the store. Meetings pending discard are never served.
+- Settings: on/off, status (running, stopped, port in use with Try Again), port, local URL with
+  Copy, masked token with Reveal, Copy and Regenerate, optional Tailscale hostname with the
+  remote URL, and a "How to connect" example with a placeholder token.
+
 ## Meetings › Webhooks
 
 Paper page "Meetings › Webhooks": the webhook editor with a MausBot address pasted (new

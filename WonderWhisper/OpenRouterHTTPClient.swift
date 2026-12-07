@@ -3,7 +3,19 @@ import OSLog
 
 struct OpenRouterHTTPClient {
     let apiKeyProvider: () -> String?
+    private let customSession: URLSession?
+    private let retryBaseDelay: TimeInterval
     static let log = OSLog(subsystem: AppConfig.bundleIdentifier, category: "OpenRouter")
+
+    init(
+        apiKeyProvider: @escaping () -> String?,
+        session: URLSession? = nil,
+        retryBaseDelay: TimeInterval = 0.5
+    ) {
+        self.apiKeyProvider = apiKeyProvider
+        self.customSession = session
+        self.retryBaseDelay = retryBaseDelay
+    }
 
     static let session: URLSession = {
         let cfg = NetworkConfiguration.createConfiguration(timeout: 15, maxConnections: 8)
@@ -256,14 +268,13 @@ struct OpenRouterHTTPClient {
         req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
         req.httpBody = try JSONEncoder().encode(body)
 
-        let (data, resp) = try await Self.session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw ProviderError.http(
-                status: http.statusCode,
-                body: String(data: data, encoding: .utf8) ?? "<no body>"
-            )
-        }
-        return data
+        return try await CloudHTTPRetry.perform(
+            request: req,
+            session: customSession ?? Self.session,
+            spLog: Self.log,
+            context: "openrouter-transcription",
+            baseDelay: retryBaseDelay
+        )
     }
 
 }

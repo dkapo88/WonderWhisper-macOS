@@ -11,6 +11,18 @@ struct XAIHTTPClient {
     }
 
     let apiKeyProvider: () -> String?
+    private let customSession: URLSession?
+    private let retryBaseDelay: TimeInterval
+
+    init(
+        apiKeyProvider: @escaping () -> String?,
+        session: URLSession? = nil,
+        retryBaseDelay: TimeInterval = 0.5
+    ) {
+        self.apiKeyProvider = apiKeyProvider
+        self.customSession = session
+        self.retryBaseDelay = retryBaseDelay
+    }
 
     private static let spLog = OSLog(
         subsystem: "com.danekapoor.hermeswhisper",
@@ -84,13 +96,12 @@ struct XAIHTTPClient {
             os_signpost(.end, log: Self.spLog, name: "XAIUpload", signpostID: signpostID)
         }
 
-        let (data, response) = try await Self.session.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw ProviderError.http(
-                status: http.statusCode,
-                body: String(data: data, encoding: .utf8) ?? "<no body>"
-            )
-        }
-        return data
+        return try await CloudHTTPRetry.perform(
+            request: request,
+            session: customSession ?? Self.session,
+            spLog: Self.spLog,
+            context: context,
+            baseDelay: retryBaseDelay
+        )
     }
 }
