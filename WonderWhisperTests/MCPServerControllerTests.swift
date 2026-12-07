@@ -134,7 +134,46 @@ struct MCPServerControllerTests {
     stuck.failDeletes = true
     other.regenerateToken()
     #expect(other.token == nil)
-    #expect(other.tokenError?.contains("Keychain Access") == true)
+    #expect(other.tokenError?.contains("after a restart") == true)
+  }
+
+  @Test func anUnconfirmedTokenRemovalFailsClosedAcrossRestarts() throws {
+    // Only a read that finds nothing proves the old token is gone; an unreadable Keychain
+    // does not.
+    #expect(MCPKeychainTokenStore.removalConfirmed(by: .notFound))
+    #expect(!MCPKeychainTokenStore.removalConfirmed(by: .failed(errSecInteractionNotAllowed)))
+    #expect(!MCPKeychainTokenStore.removalConfirmed(by: .found("wwmcp_old-made-up-token")))
+
+    let (defaults, suite) = try makeDefaults()
+    defer { UserDefaults().removePersistentDomain(forName: suite) }
+    let old = "wwmcp_old-made-up-token"
+    let stuck = MCPInMemoryTokenStore(token: old)
+    let directory = { FileManager.default.temporaryDirectory }
+    let first = MCPServerController(defaults: defaults, tokenStore: stuck,
+                                    meetingsDirectory: directory)
+    first.loadToken()
+    stuck.failSaves = true
+    stuck.failDeletes = true
+    first.regenerateToken()
+    #expect(first.token == nil)
+    #expect(stuck.load() == .found(old))
+
+    // The next launch must not bring the old token back while the Keychain still holds it.
+    let relaunched = MCPServerController(defaults: defaults, tokenStore: stuck,
+                                         meetingsDirectory: directory)
+    relaunched.loadToken()
+    #expect(relaunched.token == nil)
+    #expect(relaunched.tokenError != nil)
+
+    // Once a new token is saved, the old one is replaced and the flag clears.
+    stuck.failSaves = false
+    let recovered = MCPServerController(defaults: defaults, tokenStore: stuck,
+                                        meetingsDirectory: directory)
+    recovered.loadToken()
+    let fresh = try #require(recovered.token)
+    #expect(fresh != old)
+    #expect(stuck.load() == .found(fresh))
+    #expect(defaults.object(forKey: MCPServerController.DefaultsKey.retiredTokenPending) == nil)
   }
 
   @Test func aTakenPortShowsInUseAndKeepsThePort() async throws {
@@ -178,7 +217,8 @@ struct MCPServerControllerTests {
 
   @Test func newKeysStayOnThisMac() {
     for key in [MCPServerController.DefaultsKey.enabled, MCPServerController.DefaultsKey.port,
-                MCPServerController.DefaultsKey.tailscaleHostname] {
+                MCPServerController.DefaultsKey.tailscaleHostname,
+                MCPServerController.DefaultsKey.retiredTokenPending] {
       #expect(SettingsSyncRegistry.excluded[key] != nil)
       #expect(!SettingsSyncRegistry.isSynced(key))
     }

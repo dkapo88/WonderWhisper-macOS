@@ -84,7 +84,9 @@ Unknown versions get 400 with `-32022` and the supported list. GET and DELETE ge
   token is 32 bytes from the system's secure random source (`wwmcp_` plus 43 base64url
   characters), kept in the Keychain under the app's existing Keychain service, and compared as
   SHA-256 digests in constant time. It is never written to preferences, logs or files.
-  **Regenerate** invalidates the old token at once.
+  **Regenerate** invalidates the old token at once. If the Keychain refuses to save the new
+  token and the old one cannot be confirmed removed, no token works, even after a restart,
+  until Regenerate succeeds.
 - **Host and Origin.** `Host` must be `127.0.0.1`, `localhost` or `[::1]` on the server's port,
   or the Tailscale hostname you entered. A request with an `Origin` header is refused (403)
   unless it is the server's own origin, so web pages cannot reach it through the browser or DNS
@@ -124,8 +126,9 @@ turn Serve off (`tailscale serve reset` or the equivalent) or clear the hostname
 | `mcp.server.enabled` | `false` | |
 | `mcp.server.port` | `7373` | 1024 to 65535; anything else falls back to the default |
 | `mcp.server.tailscaleHostname` | `""` | |
+| `mcp.server.retiredTokenPending` | absent | Set only when Regenerate could not save a new token or confirm the old one was removed; while set, no stored token is used. Not a secret |
 
-All three stay on this Mac (not synced). The token is the Keychain item `MCP_SERVER_TOKEN`.
+These stay on this Mac (not synced). The token is the Keychain item `MCP_SERVER_TOKEN`.
 
 ## Checking it by hand
 

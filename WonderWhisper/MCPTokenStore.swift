@@ -23,8 +23,14 @@ struct MCPKeychainTokenStore: MCPTokenStoring {
 
   @discardableResult func delete() -> Bool {
     KeychainService().deleteSecret(forKey: Self.alias)
-    if case .found = load() { return false }
-    return true
+    return Self.removalConfirmed(by: load())
+  }
+
+  /// Fails closed: only a read that finds no item proves the token is gone. An unreadable
+  /// Keychain might still hold it.
+  static func removalConfirmed(by result: KeychainReadResult) -> Bool {
+    if case .notFound = result { return true }
+    return false
   }
 }
 

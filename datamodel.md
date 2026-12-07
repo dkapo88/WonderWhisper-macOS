@@ -817,6 +817,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `beeper.response.polling.timeoutSeconds` | Double | Legacy bounded-response timeout retained for compatibility; default 120 seconds, clamped from 10 to 600 seconds |
 | `mcp.server.enabled` | Bool | Run the read-only MCP server for meetings; default false (nothing listens). A missing or non-Bool value reads as false. Never synced |
 | `mcp.server.port` | Int | MCP server port on 127.0.0.1; default 7373, allowed 1024 to 65535; a missing, non-Int or out-of-range value reads as 7373. Never synced |
+| `mcp.server.retiredTokenPending` | Bool | Set when a regenerated MCP token could not be saved and the old one could not be confirmed removed from the Keychain. While true, a stored token is never used and a new one is made instead; removed once a new token is saved. Not a secret. Never synced |
 | `mcp.server.tailscaleHostname` | String | Optional Tailscale Serve hostname the MCP server accepts as `Host` and shows as the remote URL; default empty. Stored as typed (trimmed) and normalised when used (lowercase, no scheme, path or trailing dot; an invalid name is ignored); a non-String value reads as empty. Never synced |
 | `settingsSync.enabled` | Bool | iCloud settings sync is on for this Mac (opt-in, default off). Never synced |
 | `settingsSync.deviceID` | String | Random per-Mac ID written into the iCloud settings file. Never synced |
@@ -993,7 +994,8 @@ struct AppConfig {
 
 - **v1.30 (December 7, 2026)**: Added the read-only MCP server (issue #38). New UserDefaults
   keys `mcp.server.enabled` (default false), `mcp.server.port` (default 7373) and
-  `mcp.server.tailscaleHostname` (default empty), all excluded from settings sync, and the
+  `mcp.server.tailscaleHostname` (default empty), plus the fail-closed flag
+  `mcp.server.retiredTokenPending`, all excluded from settings sync, and the
   Keychain alias `MCP_SERVER_TOKEN` under the existing Keychain service. Older preferences
   without these keys read as the defaults; no migration. Meeting files are only read, never
   written. See `docs/mcp.md`.

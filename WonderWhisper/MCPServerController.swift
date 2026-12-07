@@ -15,6 +15,9 @@ final class MCPServerController: ObservableObject {
     static let enabled = "mcp.server.enabled"
     static let port = "mcp.server.port"
     static let tailscaleHostname = "mcp.server.tailscaleHostname"
+    /// Set when a regenerated token could not be saved and the old one could not be confirmed
+    /// removed from the Keychain. While set, a stored token is never used. Not a secret.
+    static let retiredTokenPending = "mcp.server.retiredTokenPending"
   }
 
   /// Not a common development port, and none of the ports other local tools here use.
@@ -135,6 +138,11 @@ final class MCPServerController: ObservableObject {
   /// Loads the token for display, creating one if none exists yet.
   func loadToken() {
     guard token == nil else { return }
+    if defaults.bool(forKey: DefaultsKey.retiredTokenPending) {
+      // The stored token may be one the user retired: replace it rather than trust it.
+      regenerateToken()
+      return
+    }
     switch tokenStore.load() {
     case let .found(stored) where stored.hasPrefix(MCPToken.prefix):
       token = stored
@@ -160,19 +168,22 @@ final class MCPServerController: ObservableObject {
     }
     do {
       try tokenStore.save(newToken)
+      defaults.removeObject(forKey: DefaultsKey.retiredTokenPending)
       token = newToken
       tokenError = nil
       authenticator.setToken(newToken)
     } catch {
       // Never leave the old token usable: remove it and accept no token until a save works.
       if tokenStore.delete() {
+        defaults.removeObject(forKey: DefaultsKey.retiredTokenPending)
         tokenError = "Couldn't save the new token in the Keychain. The old token no longer "
           + "works. Try Regenerate again."
       } else {
-        tokenError = "Couldn't save the new token or remove the old one from the Keychain. "
-          + "The old token is refused until WonderWhisper quits, but would work again after "
-          + "a restart: try Regenerate again, or delete \(MCPKeychainTokenStore.alias) in "
-          + "Keychain Access."
+        // Fail closed: until a new token is saved, no stored token is used, also after a
+        // restart.
+        defaults.set(true, forKey: DefaultsKey.retiredTokenPending)
+        tokenError = "Couldn't save the new token or confirm the old one was removed from "
+          + "the Keychain. No token works, also after a restart, until Regenerate succeeds."
       }
     }
   }

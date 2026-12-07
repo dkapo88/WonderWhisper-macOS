@@ -181,6 +181,7 @@ enum SettingsSyncRegistry {
     "mcp.server.enabled": "serves this Mac's meetings; paired with its Keychain token",
     "mcp.server.port": "a port on this Mac",
     "mcp.server.tailscaleHostname": "this Mac's tailnet name",
+    "mcp.server.retiredTokenPending": "about this Mac's Keychain token",
     // State, history and window state
     "codex.ownedThreadIDs": "conversation state",
     "simple.sidebar.selection": "window state",
