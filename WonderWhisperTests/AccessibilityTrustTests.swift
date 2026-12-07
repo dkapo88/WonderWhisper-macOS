@@ -21,4 +21,9 @@ struct AccessibilityTrustTests {
       isDebugBuild: true, isQABuild: false, arguments: ["app", "--qa-no-accessibility-prompt"]
     ))
   }
+
+  @Test func unitTestHostNeverPrompts() {
+    #expect(AppConfig.isTestRun)
+    #expect(!AccessibilityTrust.mayPrompt)
+  }
 }

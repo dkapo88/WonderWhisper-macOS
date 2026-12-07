@@ -18,6 +18,8 @@ enum AccessibilityTrust {
   }
 
   static let mayPrompt: Bool = {
+    // A unit-test host must never raise the system dialog; it only checks trust silently.
+    guard !AppConfig.isTestRun else { return false }
     #if DEBUG
     let isDebugBuild = true
     #else
