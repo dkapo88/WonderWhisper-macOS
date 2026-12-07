@@ -22,6 +22,8 @@ struct TranscriptionSettingsPane: View {
   private var barkRecommendationPending = false
   @AppStorage(ParakeetVocabularyBoosting.enabledKey, store: AppConfig.defaults)
   private var parakeetVocabularyBoosting = true
+  @AppStorage(ParakeetKeepInMemory.defaultsKey, store: AppConfig.defaults)
+  private var keepModelInMemory = ParakeetKeepInMemory.defaultValue.rawValue
   @AppStorage("qwen.injectVocabulary", store: AppConfig.defaults)
   private var injectQwenVocabulary = true
 
@@ -97,6 +99,21 @@ struct TranscriptionSettingsPane: View {
 
       if let model = choice.localModel {
         LocalModelStatusRow(model: model, status: vm.modelStatus, language: vm.transcriptionLanguage)
+      }
+
+      if choice.parakeetModel != nil {
+        Picker(selection: $keepModelInMemory) {
+          ForEach(ParakeetKeepInMemory.allCases) { option in
+            Text(option.title).tag(option.rawValue)
+          }
+        } label: {
+          SettingsRowLabel(
+            title: "Keep model in memory",
+            info: "After this long without dictation the model is released to free about 600 MB. "
+              + "The next dictation loads it again while you speak."
+          )
+        }
+        .onChange(of: keepModelInMemory) { _, _ in vm.keepModelInMemoryDidChange() }
       }
 
       Picker(selection: $vm.transcriptionLanguage) {

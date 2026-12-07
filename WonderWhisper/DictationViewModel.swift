@@ -1379,7 +1379,8 @@ final class DictationViewModel: ObservableObject {
         ParakeetTranscriptionProvider(
             modelsDirectory: AppConfig.testScratchParakeetModels,
             residency: .whileSelected,
-            padsInput: true
+            padsInput: true,
+            keepResidentSeconds: { ParakeetKeepInMemory.current().idleSeconds }
         )
     }
 
@@ -1396,6 +1397,11 @@ final class DictationViewModel: ObservableObject {
     private func wireParakeetObservers(_ provider: ParakeetTranscriptionProvider) {
         let status = modelStatus
         Task {
+            await provider.setBusyCheck { [weak self] in
+                await MainActor.run { self?.isDictationOrMeetingBusy ?? false }
+            }
+        }
+        Task {
             await provider.setRuntimeObserver { snapshot in
                 Task { @MainActor in status.apply(snapshot) }
             }
@@ -1407,6 +1413,19 @@ final class DictationViewModel: ObservableObject {
                 await MainActor.run { self?.dictationError = message }
             }
         }
+    }
+
+    /// A recording, transcription or meeting is running, so the idle unload waits.
+    private var isDictationOrMeetingBusy: Bool {
+        isRecording || recordingStartInProgress
+            || ["Recording", "Transcribing", "Processing", "Inserting"].contains(status)
+            || meetingCoordinator.activeSessionID != nil || meetingCoordinator.isStarting
+    }
+
+    /// "Keep model in memory" changed: restart the idle clock under the new duration.
+    func keepModelInMemoryDidChange() {
+        guard let provider = dictationParakeet else { return }
+        Task { await provider.scheduleIdleUnload() }
     }
 
     /// Parakeet is selected when it is the dictation engine or a prompt's voice override.
