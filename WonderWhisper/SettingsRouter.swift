@@ -45,9 +45,8 @@ final class SettingsRouter: ObservableObject {
 
   /// Brings the main window forward, creating it if it is closed or was never opened. Before
   /// any window has captured `openWindow` (a windowless launch), File → New Window creates it.
-  /// - Parameter activate: false when the system is already activating the app (a Dock click).
-  func openMainWindow(activate: Bool = true) {
-    if activate { NSApp.activate() }
+  func openMainWindow() {
+    NSApp.activate()
     if let window = NSApp.windows.first(where: Self.isMainWindow) {
       if window.isMiniaturized { window.deminiaturize(nil) }
       window.makeKeyAndOrderFront(nil)
@@ -58,7 +57,7 @@ final class SettingsRouter: ObservableObject {
     }
   }
 
-  static func isMainWindow(_ window: NSWindow) -> Bool {
+  private static func isMainWindow(_ window: NSWindow) -> Bool {
     window.identifier?.rawValue.hasPrefix(mainWindowID) == true
   }
 

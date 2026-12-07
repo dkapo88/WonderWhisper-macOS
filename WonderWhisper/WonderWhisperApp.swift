@@ -23,12 +23,9 @@ struct WonderWhisperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        // Built on demand: the app delegate opens it at a normal launch, never at a login-item
-        // or background launch, so the menu bar app starts without constructing it.
         WindowGroup(id: SettingsRouter.mainWindowID) {
             ContentView(vm: appDelegate.vm)
         }
-        .defaultLaunchBehavior(.suppressed)
         .commands {
             // Mac convention puts "Check for Updates…" in the app menu, directly under
             // "About". CommandGroup(after: .appInfo) is the only placement AppKit exposes
