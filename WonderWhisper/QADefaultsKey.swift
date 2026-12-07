@@ -11,5 +11,10 @@ enum QADefaultsKey {
   static let failSonioxAsyncRecovery = "qa.meetings.failSonioxAsyncRecovery"
   /// The only app a QA build may paste into; any other frontmost app gets nothing.
   static let insertionTargetBundle = "qa.insertion.targetBundle"
+  /// Run a scripted live meeting with test data at launch, without capturing audio, so the
+  /// live transcript surfaces can be checked by hand.
+  static let simulatedLiveTranscript = "qa.meetings.simulatedLiveTranscript"
+  /// How many finished turns the simulated meeting starts with.
+  static let simulatedSeedTurns = "qa.meetings.simulatedSeedTurns"
 }
 #endif

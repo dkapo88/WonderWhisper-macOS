@@ -278,7 +278,15 @@ private struct MeetingDetailView: View {
       Divider()
 
       ScrollViewReader { proxy in
-        ScrollView {
+        FollowingTranscriptScrollView(
+          isLive: isActive,
+          trigger: MeetingTranscriptFollowTrigger(
+            tokenCount: session.transcriptTokens.count,
+            previews: livePreviews
+          ),
+          sessionID: session.id,
+          animated: true
+        ) {
           LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.medium) {
             Color.clear
               .frame(height: 0)
@@ -327,25 +335,19 @@ private struct MeetingDetailView: View {
           }
           .padding(DesignTokens.Spacing.large)
         }
-        .onChange(of: session.transcriptTokens.count) { _, _ in
-          guard isActive else { return }
-          guard let last = blocks.last else { return }
-          withAnimation(.easeOut(duration: 0.2)) {
-            proxy.scrollTo(last.id, anchor: .bottom)
-          }
-        }
-        .onChange(of: livePreviews) { _, previews in
-          guard let source = MeetingAudioSource.allCases.last(where: {
-            !(previews[$0] ?? "").isEmpty
-          }) else { return }
-          withAnimation(.easeOut(duration: 0.15)) {
-            proxy.scrollTo("live-\(source.rawValue)", anchor: .bottom)
-          }
-        }
         .onChange(of: session.id, initial: true) { _, _ in
           Task { @MainActor in
             await Task.yield()
-            proxy.scrollTo(Self.topAnchorID, anchor: .top)
+            // A live meeting opens at the newest text so following starts on;
+            // a past meeting opens at the top.
+            if isActive {
+              proxy.scrollTo(
+                TranscriptFollowState.bottomAnchorID,
+                anchor: .bottom
+              )
+            } else {
+              proxy.scrollTo(Self.topAnchorID, anchor: .top)
+            }
           }
         }
       }
