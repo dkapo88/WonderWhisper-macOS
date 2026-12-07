@@ -209,11 +209,7 @@ final class TranscriptionModelStatusCenter: ObservableObject {
           progressHandler: handler
         )
       } else {
-        // Unified's loader checks every file and purges and re-fetches a cache that fails to load.
-        try await UnifiedAsrManager().loadModels(
-          to: ParakeetManager.modelsDirectory,
-          progressHandler: handler
-        )
+        try await downloadUnified(kind, progress: progress)
       }
       #else
       throw ProviderError.notImplemented
@@ -230,4 +226,43 @@ final class TranscriptionModelStatusCenter: ObservableObject {
       #endif
     }
   }
+
+  #if canImport(FluidAudio)
+  /// Fetches one Unified-backend family's weights into `directory`.
+  typealias UnifiedFetcher = @Sendable (
+    _ family: UnifiedModelFamily,
+    _ directory: URL,
+    _ progress: @escaping ProgressHandler
+  ) async throws -> Void
+
+  /// Unified's loader checks every file and purges and re-fetches a cache that fails to load.
+  nonisolated static let liveUnifiedFetch: UnifiedFetcher = { family, directory, progress in
+    try await UnifiedAsrManager(config: UnifiedConfig(family: family))
+      .loadModels(to: directory, progressHandler: progress)
+  }
+
+  /// Downloads a Unified-backend model's own weights (Parakeet Unified or Nemotron Unified), then
+  /// checks they are on disk: a fetch that leaves the selected model missing is a failure.
+  nonisolated static func downloadUnified(
+    _ kind: ParakeetModelKind,
+    directory: URL = ParakeetManager.modelsDirectory,
+    progress: @escaping @Sendable (Double) -> Void,
+    fetch: UnifiedFetcher = liveUnifiedFetch
+  ) async throws {
+    guard let family = kind.unifiedFamily else { throw ProviderError.notImplemented }
+    let handler: ProgressHandler = { progress($0.fractionCompleted) }
+    try await fetch(family, directory, handler)
+    let folder = directory.appendingPathComponent(kind.folderName, isDirectory: true)
+    let missing = ParakeetManager.missingFiles(kind.requiredFiles, in: folder)
+    guard missing.isEmpty else { throw UnifiedDownloadIncomplete(kind: kind, missing: missing) }
+  }
+
+  struct UnifiedDownloadIncomplete: LocalizedError {
+    let kind: ParakeetModelKind
+    let missing: [String]
+    var errorDescription: String? {
+      "\(kind.shortName) download finished without \(missing.joined(separator: ", "))"
+    }
+  }
+  #endif
 }
