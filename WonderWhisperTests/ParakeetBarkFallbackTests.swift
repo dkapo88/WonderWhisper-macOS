@@ -12,7 +12,7 @@ struct ParakeetBarkFallbackTests {
 
     func load(_ kind: ParakeetModelKind) -> ParakeetTranscriptionProvider.LoadedBackend {
       loads.append(kind)
-      return kind == .unified ? .unified(UnifiedAsrManager()) : .tdt(AsrManager())
+      return kind.usesUnifiedBackend ? .unified(UnifiedAsrManager()) : .tdt(AsrManager())
     }
 
     func notice(_ selected: ParakeetModelKind, _ used: ParakeetModelKind) {
@@ -77,6 +77,22 @@ struct ParakeetBarkFallbackTests {
     #expect(await parakeet.loadedKindForTesting == .barkClean)
     #expect(await parakeet.isResident(for: settings("parakeet-bark-clean")))
     #expect(!(await parakeet.isResident(for: settings("parakeet-ultra"))))
+  }
+
+  @Test func switchingBetweenUnifiedAndNemotronUnifiedReplacesTheUnifiedModel() async throws {
+    let recorder = Recorder()
+    let parakeet = provider(recorder, installed: [.unified, .nemotronUnified])
+    try await parakeet.ensureModelsLoadedForTesting(.unified)
+    let english = await parakeet.residentUnifiedManagerForTesting
+    try await parakeet.ensureModelsLoadedForTesting(.nemotronUnified)
+    try await parakeet.ensureModelsLoadedForTesting(.nemotronUnified)
+    #expect(await recorder.loads == [.unified, .nemotronUnified])
+    #expect(await parakeet.loadedKindForTesting == .nemotronUnified)
+    #expect(await parakeet.residentUnifiedManagerForTesting !== english)
+    #expect(await parakeet.isResident(for: settings("parakeet-nemotron-unified")))
+    #expect(!(await parakeet.isResident(for: settings("parakeet-unified"))))
+    try await parakeet.ensureModelsLoadedForTesting(.ultra)
+    #expect(await parakeet.residentUnifiedManagerForTesting == nil)
   }
 
   /// Review round 1: a released Bark Clean slot's boosting record must go with it.

@@ -24,10 +24,12 @@ final class OpenRouterTranscriptionProvider: TranscriptionProvider {
         }
 
         let language = Self.language(for: settings)
+        // A prompt override or synced setting can still name a retired model.
+        let model = OpenRouterVoiceModel.upgraded(settings.model)
         let cacheKey = TranscriptionCache.shared.key(
             for: fileURL,
             provider: "openrouter",
-            model: settings.model,
+            model: model,
             language: language,
             preprocessing: false
         )
@@ -38,7 +40,7 @@ final class OpenRouterTranscriptionProvider: TranscriptionProvider {
         let data = try Data(contentsOf: fileURL)
         let body = OpenRouterHTTPClient.TranscriptionRequest(
             input_audio: .init(data: data.base64EncodedString(), format: format),
-            model: settings.model,
+            model: model,
             language: language,
             temperature: 0
         )
@@ -50,12 +52,12 @@ final class OpenRouterTranscriptionProvider: TranscriptionProvider {
             name: "OpenRouterTranscription",
             signpostID: signpostID,
             "model=%{public}s bytes=%{public}lu format=%{public}s",
-            settings.model,
+            model,
             UInt(data.count),
             format
         )
         AppLog.dictation.log(
-            "OpenRouter transcription start model=\(settings.model, privacy: .public) bytes=\(data.count, privacy: .public) format=\(format, privacy: .public)"
+            "OpenRouter transcription start model=\(model, privacy: .public) bytes=\(data.count, privacy: .public) format=\(format, privacy: .public)"
         )
 
         let t0 = Date()
