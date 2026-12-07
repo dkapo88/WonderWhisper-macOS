@@ -79,8 +79,11 @@ struct ActivationSuppressionWindowTests {
     #expect(!window.isActive)
   }
 
+  /// Many tasks arm and read the window at once. The manual clock holds still while they run,
+  /// so the final checks do not depend on how long a loaded machine takes to schedule them.
   @Test func concurrentArmingAndReadingIsSafe() async {
-    let window = ActivationSuppressionWindow()
+    let clock = ManualClock(100)
+    let window = window(clock)
     await withTaskGroup(of: Void.self) { group in
       for index in 0..<64 {
         group.addTask {
@@ -94,8 +97,12 @@ struct ActivationSuppressionWindowTests {
         }
       }
     }
-    // The last arm was moments ago on the real uptime clock.
+    // Every arm set the same deadline, 100.35: no lost or torn write may move it.
     #expect(window.isActive)
+    clock.set(100.349)
+    #expect(window.isActive)
+    clock.set(100.35)
+    #expect(!window.isActive)
   }
 
   /// The released crash: the first read after arming the shared window (a synthetic paste,
