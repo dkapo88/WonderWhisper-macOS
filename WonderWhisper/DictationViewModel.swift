@@ -273,6 +273,7 @@ final class DictationViewModel: ObservableObject {
         didSet {
             AppConfig.defaults.set(hermesAgentEnabled, forKey: "hermes.agent.enabled")
             refreshPromptHotkeys()
+            updateClipboardMonitorEnabled()
         }
     }
     @Published var hermesBaseURLString: String = AppConfig.defaults.string(forKey: "hermes.api.baseURL") ?? AppConfig.defaultHermesBaseURLString {
@@ -382,6 +383,7 @@ final class DictationViewModel: ObservableObject {
         didSet {
             AppConfig.defaults.set(codexEnabled, forKey: SimpleDefaultsKey.codexEnabled)
             refreshPromptHotkeys()
+            updateClipboardMonitorEnabled()
             refreshCodexMonitor()
         }
     }
@@ -464,6 +466,7 @@ final class DictationViewModel: ObservableObject {
         didSet {
             AppConfig.defaults.set(beeperEnabled, forKey: "beeper.enabled")
             refreshPromptHotkeys()
+            updateClipboardMonitorEnabled()
             refreshBeeperResponseMonitor()
         }
     }
@@ -697,13 +700,8 @@ final class DictationViewModel: ObservableObject {
     private var beeperResponseWindowIDForActiveRecording: UUID?
     private let hermesClipboardMonitor = ClipboardContextMonitor(
         maximumRetentionWindow: HermesClipboardContextPolicy.maximumRetentionWindow,
-        startsEnabled: (
-            AppConfig.defaults.object(forKey: SimpleDefaultsKey.hermesClipboardContextEnabled) as? Bool ?? true
-        ) || (
-            AppConfig.defaults.object(forKey: SimpleDefaultsKey.beeperClipboardContextEnabled) as? Bool ?? true
-        ) || (
-            AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexClipboardContextEnabled) as? Bool ?? true
-        )
+        // Turned on in `init` only when an enabled integration takes clipboard context.
+        startsEnabled: false
     )
 
     // Debouncing for provider updates
@@ -919,12 +917,7 @@ final class DictationViewModel: ObservableObject {
             Task { @MainActor in self.audioLevel = level }
         }
         Task {
-            await hermesClipboardMonitor.start()
-            await hermesClipboardMonitor.setMonitoringEnabled(
-                hermesClipboardContextEnabled
-                    || beeperClipboardContextEnabled
-                    || codexClipboardContextEnabled
-            )
+            await hermesClipboardMonitor.setMonitoringEnabled(integrationClipboardContextNeeded)
             await controller.updateLLMEnabled(activeLLMEnabled)
             await controller.updateScreenContextEnabled(activeScreenContextEnabled)
             await controller.updateScreenContextCaptureMode(screenContextCaptureMode)
@@ -5247,10 +5240,16 @@ final class DictationViewModel: ObservableObject {
         return labels
     }
 
+    /// An enabled integration (Hermes, Beeper, Codex) takes clipboard context, so the pasteboard
+    /// is watched; otherwise nothing polls it.
+    private var integrationClipboardContextNeeded: Bool {
+        (hermesAgentEnabled && hermesClipboardContextEnabled)
+            || (beeperEnabled && beeperClipboardContextEnabled)
+            || (codexEnabled && codexClipboardContextEnabled)
+    }
+
     private func updateClipboardMonitorEnabled() {
-        let enabled = hermesClipboardContextEnabled
-            || beeperClipboardContextEnabled
-            || codexClipboardContextEnabled
+        let enabled = integrationClipboardContextNeeded
         Task { await hermesClipboardMonitor.setMonitoringEnabled(enabled) }
     }
 
