@@ -70,9 +70,17 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   static let realtimeURL = URL(string: "wss://stt-rt.soniox.com/transcribe-websocket")
   private static let verboseLoggingDefaultsKey = "soniox.debugMessages"
   private static let previewUpdateInterval: TimeInterval = 0.05
-  private static let finalizeSilenceMs = 200
-  private static let endOfAudioToleranceMs = 300
-  private static let previewQuietMs = 250
+  /// Keepalive is only required during silence (Soniox idle timeout is 20 s).
+  private static let keepaliveIdleSeconds: TimeInterval = 12.0
+  /// Shared ephemeral session preserves DNS cache and TLS 1.3 session tickets across sessions
+  /// without disk cache or cookie overhead.
+  private static let sharedSession: URLSession = {
+    let config = NetworkConfiguration.createConfiguration(timeout: 60, maxConnections: 8)
+    // Soniox supports five-hour streams. Keep URLSession from imposing its old
+    // five-minute resource timeout during long meetings.
+    config.timeoutIntervalForResource = 18_600
+    return URLSession(configuration: config, delegate: SonioxSessionDelegate.shared, delegateQueue: nil)
+  }()
 
   private let apiKeyProvider: () -> String?
   private let vocabularyProvider: () -> String?
@@ -86,8 +94,6 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   private nonisolated let audioChunkSource = SonioxStreamingAudioChunkSource()
 
   private var webSocketTask: URLSessionWebSocketTask?
-  private var urlSession: URLSession?
-  private var sessionDelegate: SonioxSessionDelegate?
 
   // Streaming state
   private var activeSessionID: UUID?
@@ -96,10 +102,14 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   private var isConfigSent: Bool = false  // Track if config has been sent (audio must wait)
   private var isServerFinished: Bool = false // Track if server signaled end of stream
   private var didReceiveFinished: Bool = false
+  private var streamFailureMessage: String?
   private var pendingAudioBuffer: [Data] = []  // Buffer audio until config is sent
-  private let accumulator = SonioxTokenAccumulator()
+  private var accumulator = SonioxTokenAccumulator()
+  private var finishWaiters: [CheckedContinuation<Void, Never>] = []
+  private var verboseLoggingCached: Bool = false
+  private var lastWireActivityUptime: TimeInterval = 0
 
-  // Audio progress tracking for smart end-of-stream waiting
+  // Audio progress tracking for diagnostics
   private var lastTotalAudioProcMs: Int = 0  // Last reported total_audio_proc_ms from server
 
   // Audio format - dynamically set based on actual input
@@ -107,6 +117,8 @@ actor SonioxStreamingProvider: TranscriptionProvider {
 
   // Configuration - use the active V6 realtime model per Soniox documentation.
   private var currentModel: String = SonioxStreamingProvider.defaultRealtimeModel
+  private var settingsLanguage: String?
+  private var settingsVocabularyTerms: [String]?
 
   // Callback for live transcript updates
   private var onPreviewUpdate: ((String) -> Void)?
@@ -114,7 +126,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   private var onNonFinalTokens: (@Sendable ([SonioxRealtimeToken]) async -> Void)?
   private var onStreamError: (@Sendable (String) async -> Void)?
   private var lastStreamError: (message: String, date: Date)?
-  private var lastPreviewUpdateTime: Date = .distantPast
+  private var lastPreviewUpdateTime: TimeInterval = 0
   private var lastTokenMessageTime: Date?
 
   // Keepalive timer to prevent WebSocket timeout during silence
@@ -168,9 +180,16 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     onStreamError = callback
   }
 
-  /// Update the model to use for streaming
+  /// Update model, language override and vocabulary terms for the next streaming session.
   func updateSettings(_ settings: TranscriptionSettings) {
     currentModel = Self.apiModel(for: settings.model)
+    settingsLanguage = settings.language
+    let normalizedTerms = settings.vocabularyTerms
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty && $0.count <= VoiceVocabularyKeyterms.maxCharactersPerTerm }
+    settingsVocabularyTerms = normalizedTerms.isEmpty
+      ? nil
+      : Array(normalizedTerms.prefix(VoiceVocabularyKeyterms.maxTerms))
     AppLog.dictation.log("SonioxStreaming: Settings updated - model: \(self.currentModel, privacy: .public)")
   }
 
@@ -203,20 +222,24 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     startupTask = nil
     sendTask?.cancel()
     sendTask = nil
-    await accumulator.reset()
+    accumulator.reset()
     await onNonFinalTokens?([])
     onPreviewUpdate?("")
-    pendingAudioBuffer.removeAll()
+    pendingAudioBuffer.removeAll(keepingCapacity: true)
     totalBytesSent = 0
     lastLogTime = Date()
     firstAudioSent = false
     isConfigSent = false
     isServerFinished = false
     didReceiveFinished = false
+    streamFailureMessage = nil
     lastTotalAudioProcMs = 0
-    lastPreviewUpdateTime = .distantPast
+    lastPreviewUpdateTime = 0
     lastTokenMessageTime = nil
     lastStreamError = nil
+    verboseLoggingCached = AppConfig.defaults.bool(forKey: Self.verboseLoggingDefaultsKey)
+    lastWireActivityUptime = DictationClock.now()
+    resumeFinishWaiters()
     let sessionID = UUID()
     activeSessionID = sessionID
     isStreaming = true
@@ -229,22 +252,10 @@ actor SonioxStreamingProvider: TranscriptionProvider {
       }
     }
 
-    // Create URLSession with delegate for WebSocket
-    let config = URLSessionConfiguration.default
-    config.timeoutIntervalForRequest = 60
-    // Soniox supports five-hour streams. Keep URLSession from imposing its old
-    // five-minute resource timeout during long meetings.
-    config.timeoutIntervalForResource = 18_600
-    
-    let delegate = SonioxSessionDelegate()
-    self.sessionDelegate = delegate
-    urlSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-
-    // Connect to Soniox WebSocket. The key travels in the Authorization header only.
-    webSocketTask = urlSession?.webSocketTask(with: start.request)
-    guard let task = webSocketTask else {
-      throw ProviderError.invalidURL
-    }
+    // Connect to Soniox WebSocket on the shared ephemeral URLSession.
+    // The key travels in the Authorization header only.
+    let task = Self.sharedSession.webSocketTask(with: start.request)
+    webSocketTask = task
 
     // Start connection - messages sent before open are queued by URLSession
     task.resume()
@@ -323,6 +334,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     do {
       try await task.send(message)
       totalBytesSent += data.count
+      lastWireActivityUptime = DictationClock.now()
 
       // Log first audio chunk for debugging
       if !firstAudioSent {
@@ -340,12 +352,15 @@ actor SonioxStreamingProvider: TranscriptionProvider {
       }
     } catch {
       AppLog.dictation.error("SonioxStreaming: Failed to send audio: \(error.localizedDescription)")
+      markStreamFailed(error.localizedDescription)
       await reportStreamError(error.localizedDescription)
     }
   }
 
-  /// End the streaming session and return the transcript
-  /// Finalizes the stream promptly, then briefly waits for preview tokens to catch up.
+  /// End the streaming session and return the transcript.
+  /// Sends end-of-audio immediately and waits via an event-driven continuation for Soniox's
+  /// `finished` signal (bounded by `finalizationWaitMs`), avoiding synthetic silence padding
+  /// and polling sleeps.
   func endRealtime() async throws -> String {
     guard isStreaming else {
       AppLog.dictation.log("SonioxStreaming: Not streaming, returning empty")
@@ -364,55 +379,48 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     startupTask = nil
     await endingKeepaliveTask?.value
 
+    // If a mid-stream transport or server error already ended the session before completion,
+    // fail fast so DictationController triggers its backup-WAV recovery instead of returning
+    // silently truncated text.
+    if let failure = streamFailureMessage, !didReceiveFinished {
+      closeTransport()
+      accumulator.reset()
+      await onNonFinalTokens?([])
+      throw ProviderError.networkError(failure)
+    }
+
     // Calculate how much audio we sent (in milliseconds)
     let bytesPerMs = inputSampleRate * 2.0 / 1000.0  // 16-bit = 2 bytes/sample
-    let initialAudioSentMs = Int(Double(totalBytesSent) / bytesPerMs)
-    AppLog.dictation.log("SonioxStreaming: Audio sent: \(initialAudioSentMs)ms, server processed: \(self.lastTotalAudioProcMs)ms")
+    let audioSentMs = Int(Double(totalBytesSent) / bytesPerMs)
+    AppLog.dictation.log("SonioxStreaming: Audio sent: \(audioSentMs)ms, server processed: \(self.lastTotalAudioProcMs)ms")
 
-    // Signal end of audio with an empty text frame. Soniox accepts empty text or binary,
-    // but URLSession may not put a zero-byte Data frame on the wire.
-    if let task = webSocketTask {
+    // Signal end of audio with an empty text frame. Soniox immediately finalises all buffered
+    // tokens and replies with `{"finished": true}`. Empty text is used because URLSession may
+    // drop a zero-byte binary Data frame on the wire.
+    if let task = webSocketTask, !isServerFinished {
       do {
-        try await sendTrailingSilence(to: task, durationMs: Self.finalizeSilenceMs)
         try await task.send(.string(""))
+        lastWireActivityUptime = DictationClock.now()
       } catch {
         let message = "Soniox could not send the final audio frame: \(error.localizedDescription)"
+        markStreamFailed(message)
         await reportStreamError(message)
         closeTransport()
+        accumulator.reset()
+        await onNonFinalTokens?([])
         throw ProviderError.networkError(message)
       }
     }
 
-    let audioSentMs = Int(Double(totalBytesSent) / bytesPerMs)
-    // Wait for provisional preview text to stop changing after finalize. We do not require
-    // every token to become final; the goal is to avoid handing off before the last preview
-    // tokens have arrived.
-    let startTime = Date()
-    while !isServerFinished {
-      // Check timeout
-      let elapsed = Int(Date().timeIntervalSince(startTime) * 1000)
-      if elapsed > realtimeOptions.finalizationWaitMs {
-        AppLog.dictation.log("SonioxStreaming: Timeout waiting for preview catch-up (waited \(elapsed)ms)")
-        break
-      }
+    if !isServerFinished, webSocketTask != nil, isStreaming {
+      await waitForServerFinish(timeoutMs: realtimeOptions.finalizationWaitMs)
+    }
 
-      // Check if connection is still valid
-      guard webSocketTask != nil, isStreaming else { break }
-
-      let processedCaughtUp = lastTotalAudioProcMs >= (audioSentMs - Self.endOfAudioToleranceMs)
-      let previewIsQuiet: Bool = {
-        guard let lastTokenMessageTime else {
-          return elapsed >= Self.previewQuietMs
-        }
-        return Int(Date().timeIntervalSince(lastTokenMessageTime) * 1000) >= Self.previewQuietMs
-      }()
-      if !realtimeOptions.waitForFinished && processedCaughtUp && previewIsQuiet {
-        break
-      }
-
-      // Wait briefly to allow receiveMessages Task to process incoming frames
-      // We must yield here to allow the actor to process handleTextMessage calls
-      try? await Task.sleep(nanoseconds: 15_000_000) // 15ms poll
+    if let failure = streamFailureMessage, !didReceiveFinished {
+      closeTransport()
+      accumulator.reset()
+      await onNonFinalTokens?([])
+      throw ProviderError.networkError(failure)
     }
 
     if realtimeOptions.waitForFinished, !didReceiveFinished {
@@ -420,6 +428,8 @@ actor SonioxStreamingProvider: TranscriptionProvider {
         + "\(realtimeOptions.finalizationWaitMs / 1_000) seconds."
       await reportStreamError(message)
       closeTransport()
+      accumulator.reset()
+      await onNonFinalTokens?([])
       throw ProviderError.networkError(message)
     }
 
@@ -428,9 +438,9 @@ actor SonioxStreamingProvider: TranscriptionProvider {
 
     closeTransport()
 
-    // Get the accumulated preview text
-    let transcript = await accumulator.getPreviewTranscript()
-    await accumulator.reset()
+    // Get the accumulated transcript (final + any provisional tail if timeout hit)
+    let transcript = accumulator.getPreviewTranscript()
+    accumulator.reset()
     await onNonFinalTokens?([])
 
     AppLog.dictation.log("SonioxStreaming: Session ended, transcript length: \(transcript.count)")
@@ -441,6 +451,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   func abort() async {
     isStreaming = false
     isEnding = false
+    isServerFinished = true
 
     stopKeepaliveTimer()
     audioChunkSource.finish()
@@ -450,15 +461,14 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     sendTask = nil
     webSocketTask?.cancel(with: .normalClosure, reason: nil)
     webSocketTask = nil
-    urlSession?.invalidateAndCancel()
-    urlSession = nil
-    sessionDelegate = nil
+    resumeFinishWaiters()
 
-    await accumulator.reset()
+    accumulator.reset()
     await onNonFinalTokens?([])
-    pendingAudioBuffer.removeAll()
+    pendingAudioBuffer.removeAll(keepingCapacity: false)
     lastTokenMessageTime = nil
     lastStreamError = nil
+    streamFailureMessage = nil
     didReceiveFinished = false
     activeSessionID = nil
   }
@@ -469,29 +479,31 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     stopKeepaliveTimer()
     keepaliveTask = Task {
       while !Task.isCancelled && isStreaming {
+        let idleFor = DictationClock.now() - lastWireActivityUptime
+        let sleepSeconds = max(1.0, Self.keepaliveIdleSeconds - idleFor)
         do {
-          try await Task.sleep(nanoseconds: 15_000_000_000) // 15 seconds
+          try await Task.sleep(nanoseconds: UInt64(sleepSeconds * 1_000_000_000))
         } catch {
           break
         }
         guard !Task.isCancelled,
               isActiveSession(sessionID, task: task) else { break }
 
-        // Send keepalive message per Soniox docs
-        let keepalive = ["type": "keepalive"]
-        if let data = try? JSONSerialization.data(withJSONObject: keepalive),
-           let jsonString = String(data: data, encoding: .utf8) {
-          let message = URLSessionWebSocketTask.Message.string(jsonString)
-          do {
-            try await task.send(message)
-            AppLog.dictation.log("SonioxStreaming: Sent keepalive")
-          } catch {
-            isServerFinished = true
-            await reportStreamError(
-              "Soniox keepalive failed: \(error.localizedDescription)"
-            )
-            break
-          }
+        // Only send keepalive when no audio/control frame has travelled recently.
+        guard DictationClock.now() - lastWireActivityUptime >= Self.keepaliveIdleSeconds - 0.5 else {
+          continue
+        }
+
+        let message = URLSessionWebSocketTask.Message.string(#"{"type":"keepalive"}"#)
+        do {
+          try await task.send(message)
+          lastWireActivityUptime = DictationClock.now()
+          AppLog.dictation.log("SonioxStreaming: Sent keepalive")
+        } catch {
+          let errMsg = "Soniox keepalive failed: \(error.localizedDescription)"
+          markStreamFailed(errMsg)
+          await reportStreamError(errMsg)
+          break
         }
       }
     }
@@ -508,9 +520,47 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     activeSessionID = nil
     webSocketTask?.cancel(with: .normalClosure, reason: nil)
     webSocketTask = nil
-    urlSession?.invalidateAndCancel()
-    urlSession = nil
-    sessionDelegate = nil
+    resumeFinishWaiters()
+  }
+
+  private func markStreamFailed(_ message: String) {
+    if streamFailureMessage == nil {
+      streamFailureMessage = message
+    }
+    isServerFinished = true
+    resumeFinishWaiters()
+  }
+
+  private func waitForServerFinish(timeoutMs: Int) async {
+    guard !isServerFinished else { return }
+    let timeoutTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: UInt64(max(1, timeoutMs)) * 1_000_000)
+      guard !Task.isCancelled else { return }
+      await self?.wakeFinishWaitersOnTimeout(timeoutMs: timeoutMs)
+    }
+    defer { timeoutTask.cancel() }
+    await withCheckedContinuation { continuation in
+      if isServerFinished {
+        continuation.resume()
+      } else {
+        finishWaiters.append(continuation)
+      }
+    }
+  }
+
+  private func wakeFinishWaitersOnTimeout(timeoutMs: Int) {
+    guard !isServerFinished else { return }
+    AppLog.dictation.log("SonioxStreaming: Timeout waiting for server finished signal (waited \(timeoutMs)ms)")
+    resumeFinishWaiters()
+  }
+
+  private func resumeFinishWaiters() {
+    guard !finishWaiters.isEmpty else { return }
+    let waiters = finishWaiters
+    finishWaiters.removeAll(keepingCapacity: true)
+    for waiter in waiters {
+      waiter.resume()
+    }
   }
 
   // MARK: - Private Methods
@@ -586,7 +636,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   }
 
   private var shouldLogVerboseMessages: Bool {
-    AppConfig.defaults.bool(forKey: Self.verboseLoggingDefaultsKey)
+    verboseLoggingCached
   }
 
   private func reportStreamError(_ message: String) async {
@@ -617,7 +667,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     } catch {
       if isActiveSession(sessionID, task: task) {
         AppLog.dictation.error("SonioxStreaming: Startup failed: \(error.localizedDescription)")
-        isServerFinished = true
+        markStreamFailed(error.localizedDescription)
         await reportStreamError(error.localizedDescription)
       }
     }
@@ -638,12 +688,15 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   /// `beginRealtime` sends exactly this, so tests can inspect what goes on the wire.
   func startRequest(apiKey: String) throws -> StartRequest {
     let request = try Self.connectionRequest(apiKey: apiKey, url: endpoint)
+    let resolvedTerms = contextTerms
+      ?? settingsVocabularyTerms
+      ?? Self.terms(fromCommaSeparated: vocabularyProvider())
     let config = Self.startConfiguration(
       model: currentModel,
       sampleRate: inputSampleRate,
-      language: languageProvider(),
+      language: settingsLanguage ?? languageProvider(),
       options: realtimeOptions,
-      terms: contextTerms ?? Self.terms(fromCommaSeparated: vocabularyProvider())
+      terms: resolvedTerms
     )
     guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]),
           let message = String(data: data, encoding: .utf8) else {
@@ -663,10 +716,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   }
 
   nonisolated static func terms(fromCommaSeparated vocabulary: String?) -> [String] {
-    (vocabulary ?? "")
-      .components(separatedBy: ",")
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .filter { !$0.isEmpty }
+    VoiceVocabularyKeyterms.terms(customVocabulary: vocabulary ?? "", spellingCorrections: "")
   }
 
   /// The start message per the Soniox WebSocket API docs. The key is not part of it.
@@ -713,6 +763,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     AppLog.dictation.log("SonioxStreaming: Sending config: \(jsonString, privacy: .public)")
     let message = URLSessionWebSocketTask.Message.string(jsonString)
     try await task.send(message)
+    lastWireActivityUptime = DictationClock.now()
 
     AppLog.dictation.log("SonioxStreaming: Configuration sent successfully")
 
@@ -728,6 +779,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
         do {
           try await task.send(.data(audioData))
           totalBytesSent += audioData.count
+          lastWireActivityUptime = DictationClock.now()
         } catch {
           pendingAudioBuffer = Array(buffered[index...]) + pendingAudioBuffer
           throw error
@@ -735,24 +787,6 @@ actor SonioxStreamingProvider: TranscriptionProvider {
       }
     }
     isConfigSent = true
-  }
-
-  private func sendTrailingSilence(
-    to task: URLSessionWebSocketTask,
-    durationMs: Int
-  ) async throws {
-    let sampleCount = Int((inputSampleRate * Double(durationMs) / 1000.0).rounded())
-    guard sampleCount > 0 else { return }
-
-    let byteCount = sampleCount * 2
-    do {
-      try await task.send(.data(Data(count: byteCount)))
-      totalBytesSent += byteCount
-      AppLog.dictation.log("SonioxStreaming: Sent \(durationMs)ms trailing silence before finalize")
-    } catch {
-      AppLog.dictation.error("SonioxStreaming: Failed to send trailing silence: \(error.localizedDescription)")
-      throw error
-    }
   }
 
   private func receiveMessages(from task: URLSessionWebSocketTask, sessionID: UUID) async {
@@ -772,9 +806,9 @@ actor SonioxStreamingProvider: TranscriptionProvider {
       } catch {
         if isActiveSession(sessionID, task: task), !isServerFinished {
           AppLog.dictation.error("SonioxStreaming: Receive error: \(error.localizedDescription)")
-          // The socket is gone; unblock endRealtime's catch-up loop immediately instead of
+          // The socket is gone; unblock endRealtime immediately instead of
           // spinning the full timeout, so the pipeline falls back to file transcription fast.
-          isServerFinished = true
+          markStreamFailed(error.localizedDescription)
           await reportStreamError(error.localizedDescription)
         }
         break
@@ -787,10 +821,8 @@ actor SonioxStreamingProvider: TranscriptionProvider {
                                  task: URLSessionWebSocketTask) async {
     guard isActiveSession(sessionID, task: task) else { return }
 
-    // Log raw message for debugging (truncate if too long)
-    // Use %{public}@ to avoid Apple's privacy redaction in logs
-    let truncated = text.count > 500 ? String(text.prefix(500)) + "..." : text
     if shouldLogVerboseMessages {
+      let truncated = text.count > 500 ? String(text.prefix(500)) + "..." : text
       AppLog.dictation.log("SonioxStreaming: Received message: \(truncated, privacy: .public)")
     }
 
@@ -802,7 +834,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
 
     if let error = Self.serverError(from: json) {
       AppLog.dictation.error("SonioxStreaming: Server error: \(error, privacy: .public)")
-      isServerFinished = true
+      markStreamFailed(error)
       await reportStreamError(error)
       return
     }
@@ -816,79 +848,87 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     // Handle finished response (stream complete)
     if let finished = json["finished"] as? Bool, finished {
       AppLog.dictation.log("SonioxStreaming: Received finished signal")
-      isServerFinished = true
       didReceiveFinished = true
-      await onNonFinalTokens?([])
-      let preview = await accumulator.getPreviewTranscript()
+      isServerFinished = true
+      let preview = accumulator.getPreviewTranscript()
       if !preview.isEmpty {
         onPreviewUpdate?(preview)
       }
+      resumeFinishWaiters()
+      await onNonFinalTokens?([])
       return
     }
 
     // Parse tokens array
     guard json["tokens"] is [[String: Any]] else {
-      // Log unrecognized message types for debugging
       let keys = json.keys.sorted().joined(separator: ", ")
       AppLog.dictation.log("SonioxStreaming: No tokens in message, keys: [\(keys, privacy: .public)]")
-      // Show message in preview for debugging if it's an unexpected format
       if !json.keys.isEmpty && json["tokens"] == nil && json["finished"] == nil {
+        let truncated = text.count > 500 ? String(text.prefix(500)) + "..." : text
         AppLog.dictation.log("SonioxStreaming: Full response: \(truncated, privacy: .public)")
       }
       return
     }
 
-    // Track audio processing progress for smart end-of-stream detection
+    // Track audio processing progress
     if let totalMs = json["total_audio_proc_ms"] as? Int {
       lastTotalAudioProcMs = totalMs
-      if let finalMs = json["final_audio_proc_ms"] as? Int {
-        if shouldLogVerboseMessages {
-          AppLog.dictation.log("SonioxStreaming: Audio progress - final: \(finalMs)ms, total: \(totalMs)ms")
-        }
+      if shouldLogVerboseMessages, let finalMs = json["final_audio_proc_ms"] as? Int {
+        AppLog.dictation.log("SonioxStreaming: Audio progress - final: \(finalMs)ms, total: \(totalMs)ms")
       }
     }
 
     // Clear non-final tokens before processing - each response gives us a fresh view
     // of the current non-final state (non-final tokens may change between responses)
-    await accumulator.clearNonFinal()
+    accumulator.clearNonFinal()
 
-    var newTokenCount = 0
+    let tokens = Self.realtimeTokens(from: json)
     var finalCount = 0
     var nonFinalCount = 0
-    let tokens = Self.realtimeTokens(from: json)
+    var finalTokens: [SonioxRealtimeToken] = []
+    var nonFinalTokens: [SonioxRealtimeToken] = []
+    if onFinalTokens != nil { finalTokens.reserveCapacity(tokens.count) }
+    if onNonFinalTokens != nil { nonFinalTokens.reserveCapacity(tokens.count) }
+
     for token in tokens {
-      newTokenCount += 1
-      if token.isFinal { finalCount += 1 } else { nonFinalCount += 1 }
-
-      await accumulator.addToken(text: token.text, isFinal: token.isFinal)
+      if token.isFinal {
+        finalCount += 1
+      } else {
+        nonFinalCount += 1
+      }
+      let isControl = Self.isControlToken(token.text)
+      if !isControl {
+        accumulator.addValidatedToken(text: token.text, isFinal: token.isFinal)
+        if token.isFinal {
+          if onFinalTokens != nil { finalTokens.append(token) }
+        } else {
+          if onNonFinalTokens != nil { nonFinalTokens.append(token) }
+        }
+      }
     }
 
-    let finalTokens = tokens.filter {
-      $0.isFinal && !Self.isControlToken($0.text)
-    }
-    let nonFinalTokens = tokens.filter {
-      !$0.isFinal && !Self.isControlToken($0.text)
-    }
     if !finalTokens.isEmpty {
       await onFinalTokens?(finalTokens)
     }
-    await onNonFinalTokens?(nonFinalTokens)
+    if let onNonFinalTokens {
+      await onNonFinalTokens(nonFinalTokens)
+    }
 
-    if newTokenCount > 0 {
+    if !tokens.isEmpty {
       lastTokenMessageTime = Date()
+      if shouldLogVerboseMessages {
+        AppLog.dictation.log("SonioxStreaming: Processed \(tokens.count) tokens (final: \(finalCount), non-final: \(nonFinalCount))")
+      }
     }
 
-    if newTokenCount > 0 && shouldLogVerboseMessages {
-      AppLog.dictation.log("SonioxStreaming: Processed \(newTokenCount) tokens (final: \(finalCount), non-final: \(nonFinalCount))")
-    }
-
-    // Notify about preview updates
-    let preview = await accumulator.getPreviewTranscript()
-    if !preview.isEmpty && shouldLogVerboseMessages {
-      AppLog.dictation.log("SonioxStreaming: Current transcript (\(preview.count) chars): \"\(preview.prefix(100), privacy: .public)\"...")
-    }
-    let now = Date()
-    if finalCount > 0 || now.timeIntervalSince(lastPreviewUpdateTime) >= Self.previewUpdateInterval {
+    // Notify about preview updates (throttled when only non-final tokens changed)
+    let now = DictationClock.now()
+    if onPreviewUpdate != nil,
+       finalCount > 0 || (now - lastPreviewUpdateTime) >= Self.previewUpdateInterval {
+      let preview = accumulator.getPreviewTranscript()
+      if !preview.isEmpty && shouldLogVerboseMessages {
+        AppLog.dictation.log("SonioxStreaming: Current transcript (\(preview.count) chars): \"\(preview.prefix(100), privacy: .public)\"...")
+      }
       lastPreviewUpdateTime = now
       onPreviewUpdate?(preview)
     }
@@ -897,57 +937,38 @@ actor SonioxStreamingProvider: TranscriptionProvider {
 
 // MARK: - Token Accumulator
 
-private actor SonioxTokenAccumulator {
-  // Soniox sends tokens incrementally:
-  // - Non-final tokens (is_final: false) are provisional and may change
-  // - Final tokens (is_final: true) are confirmed and won't change
-  // 
-  // Per the docs, non-final tokens may appear multiple times and change
-  // until they stabilize. Final tokens are sent only once.
-  //
-  // We track: finalizedText (confirmed) + currentNonFinal (preview that may change)
+/// Value-type token accumulator owned exclusively by `SonioxStreamingProvider`, avoiding
+/// per-token actor hops while preserving exact final + provisional preview semantics.
+private struct SonioxTokenAccumulator {
   private var finalizedText: String = ""
   private var currentNonFinal: String = ""
 
-  func addToken(text: String, isFinal: Bool) {
-    // Skip only Soniox's control/endpoint sentinel tokens. Do NOT drop every token that
-    // merely contains an angle bracket — that silently eats legitimate dictation ("less
-    // than", arrows, code) and in the worst case empties the whole transcript.
-    let trimmedToken = text.trimmingCharacters(in: .whitespaces)
-    if trimmedToken == "<fin>" || trimmedToken == "<end>" { return }
-    
+  mutating func addValidatedToken(text: String, isFinal: Bool) {
     if isFinal {
-      // Final token - append to finalized text
-      // Final tokens are confirmed and sent only once
       finalizedText += text
     } else {
-      // Non-final token - this is a provisional preview
-      // Non-final tokens in each response represent the COMPLETE current preview
-      // (we call clearNonFinal() before processing each response)
       currentNonFinal += text
     }
   }
-  
-  /// Clear non-final tokens when we receive a new batch
-  /// Call this at the start of processing each response message
-  func clearNonFinal() {
-    currentNonFinal = ""
+
+  mutating func clearNonFinal() {
+    currentNonFinal.removeAll(keepingCapacity: true)
   }
 
-  /// Get the current transcript (finalized + current preview)
   func getPreviewTranscript() -> String {
-    return (finalizedText + currentNonFinal).trimmingCharacters(in: .whitespacesAndNewlines)
+    (finalizedText + currentNonFinal).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  func reset() {
-    finalizedText = ""
-    currentNonFinal = ""
+  mutating func reset() {
+    finalizedText.removeAll(keepingCapacity: true)
+    currentNonFinal.removeAll(keepingCapacity: true)
   }
 }
 
 // MARK: - URLSession Delegate
 
-private class SonioxSessionDelegate: NSObject, URLSessionWebSocketDelegate {
+private final class SonioxSessionDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+  static let shared = SonioxSessionDelegate()
   // Simplified delegate - no manual continuation needed as we use optimistic connection
   
   func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
