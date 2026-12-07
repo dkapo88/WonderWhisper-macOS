@@ -132,6 +132,10 @@ with `TEST_RUNNER_WW_RUN_MODEL_TESTS=1`; FluidAudio E2E tests use
 and synthesizes its own audio with `say`. Provider tests that depend on the selected Parakeet model
 inject `selectedModel:` rather than reading the shared scratch `parakeet.version`, which
 view-model tests write.
+`KeychainService` keeps secrets in a process-only in-memory store under the test runner and
+resolves to the test-only service `com.danekapoor.hermeswhisper.tests`, never the shipping or
+legacy service (`KeychainIsolationTests`). Render and snapshot tests make no network calls: the
+model browser and the OpenRouter voice model list skip their fetch under the test runner.
 
 Hands-on QA runs a Debug build re-signed with a different bundle identifier
 (`AppConfig.isQABuild`): its own defaults domain, Keychain service and storage under `$WW_QA_ROOT`,
