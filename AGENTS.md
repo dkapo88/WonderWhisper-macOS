@@ -156,7 +156,7 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   [docs/design-system.md](docs/design-system.md) for the rules and the full list.
   `SettingsRouter.shared.show(_:)` opens a specific page. Moving a control never changes its UserDefaults/Keychain key. Scratchpad, Pro
   mode, and file transcription workflows have been removed; keep new work within these surfaces.
-- Transcription uses Groq Whisper Large V3 Turbo through stable file upload (legacy engine ID `groq-streaming`), local Parakeet (`parakeet-local`), local Qwen3-ASR 0.6B (`qwen-local`, MLX, offline file decode only), Soniox V6 (`soniox-streaming`, `stt-rt-v6`), OpenRouter speech-to-text models (`openrouter-transcription`), or xAI Grok Speech-to-Text (`xai-stt`). Users pick the engine in **Settings → Transcription**; default is Parakeet. Parakeet runs English Parakeet Unified (default) or multilingual Parakeet Ultra (`parakeet.version`), and Unified rescores toward the Vocabulary list via FluidAudio CTC boosting (`ParakeetVocabularyBoosting`). Do not reintroduce other providers without explicitly updating this document. Qwen is dictation-only and is not a meeting engine.
+- Transcription uses Groq Whisper Large V3 Turbo through stable file upload (legacy engine ID `groq-streaming`), local Parakeet (`parakeet-local`), local Qwen3-ASR 0.6B (`qwen-local`, MLX, offline file decode only), Soniox V6 (`soniox-streaming`, `stt-rt-v6`), OpenRouter speech-to-text models (`openrouter-transcription`, default `openai/gpt-transcribe`; retired OpenAI ids map to it), or xAI Grok Speech-to-Text (`xai-stt`). Users pick the engine in **Settings → Transcription**; default is Parakeet. Parakeet runs Bark Clean, English Parakeet Unified, multilingual Parakeet Ultra or multilingual Nemotron Unified (`parakeet.version`), and Unified rescores toward the Vocabulary list via FluidAudio CTC boosting (`ParakeetVocabularyBoosting`). Do not reintroduce other providers without explicitly updating this document. Qwen is dictation-only and is not a meeting engine.
 - Meetings retain separate microphone and system-audio capture tracks. System audio comes from a
   private Core Audio process tap before output volume and device routing, while ScreenCaptureKit
   supplies the selected microphone. Speakers are "me by channel, them by diarizer, names by
@@ -416,6 +416,10 @@ This repository includes Cursor-specific rules in `.cursor/rules/` covering proj
   type and layout tokens and shared components (`SettingsRow`, `InfoButton`, `CardSurface`,
   `PillChip`, `EmptyStateView`, `SidebarItem`); General rebuilt on them as the exemplar, with
   long help moved behind info buttons (issue #54, phase 1).
+- 2026-12-07: Moved OpenRouter Voice to `openai/gpt-transcribe` with retired OpenAI ids mapped to
+  it (with or without the `openai/` prefix), updated FluidAudio to 0.18.5, and added Nemotron
+  Unified as an opt-in on-device multilingual dictation model (issue #32). Settings' Download
+  fetches each Unified-backend model's own family and fails if its files are still missing.
 - 2026-12-07: Added the `check` GitHub Actions workflow running `Scripts/check.sh` on pull
   requests (advisory) on Xcode 27.2 (#51).
 - 2026-12-07: Added `Scripts/check.sh` as the single check before every push: secret scan, Python
