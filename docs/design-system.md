@@ -1,0 +1,103 @@
+# WonderWhisper design system
+
+Issue #54. The goal: a native-feeling Mac app with little text and few elements. It uses the
+system font, SF Symbols, standard controls and materials, and works in light and dark mode.
+Paper page "Redesign Dec 2026" shows the tokens and the key screens as built.
+
+**Exemplar:** Settings → General (`GeneralSettingsPane`). Copy its shape for any new settings
+page.
+
+## Rules
+
+1. **Native first.** Use system text styles, SF Symbols, standard controls (`Toggle`, `Picker`,
+   `Stepper`, `Menu`), sidebar `List`s and system colours. No custom fonts and no hard-coded sRGB
+   outside `OverlayPalette`. Accent colour, Increase Contrast and light/dark come for free.
+2. **Text budget.** A row has one title (a few words) and at most one short muted subtitle (one
+   line, saying what it does). Longer help goes in an `InfoButton`, never in a footer or a
+   second subtitle line. Cut status lines that only say "Ready". Copy is British English with
+   no em dashes.
+3. **Fewer elements.** Use a few cards per page and one visible primary action per screen.
+   Secondary actions go in a `Menu` (`ellipsis.circle`). Rarely used options go behind an
+   Advanced disclosure.
+4. **One system.** Every value comes from `DesignTokens`, and every surface is built from the
+   components below. If something is missing, add it here before making a one-off.
+5. **Calm colour.** Use neutral surfaces. Colour carries meaning only: recording, success,
+   warning, error, experimental.
+6. **No behaviour change from restyling.** Moving or hiding a control never changes its
+   UserDefaults or Keychain key, and every option stays reachable.
+
+## Tokens (`DesignTokens.swift`)
+
+| Group | Token | Value | Use |
+|---|---|---|---|
+| Spacing | `xxSmall` / `xSmall` / `small` / `medium` / `large` / `xLarge` | 4 / 8 / 12 / 16 / 24 / 32 | Gaps within a row use 4 to 8, padding inside a card 16, gaps between cards 24 |
+| Radius | `control` | 6 | Inline controls |
+| | `card` | 10 | Cards, grouped content |
+| | `panel` | 16 | Floating overlays only, until they move onto `card` |
+| Type | `pageTitle` | `.title2` semibold | One heading per page (meeting title) |
+| | `headline` | `.headline` | Section titles |
+| | `body` | `.body` | Row titles, body text |
+| | `secondary` | `.callout` | The one subtitle line, chips, badges |
+| | `caption` | `.caption` | Metadata, timestamps |
+| Colour | `windowBackground` | `windowBackgroundColor` | Page background |
+| | `cardFill` | `quaternarySystemFill` | Cards and chips on the window |
+| | `separator` | `separatorColor` | The one hairline |
+| | `recording`, `error` | red | Live recording, failures |
+| | `success` | green | Saved, enabled |
+| | `warning`, `experimental` | orange | Needs attention, experimental features |
+| Width | `settingsWindow` × `settingsWindowHeight` | 840 × 620 | Settings window, sidebar included |
+| | `settingsSidebar` | 200 | Settings sidebar column |
+| | `settingsContent` | 720 | Readable width for forms and meeting text |
+
+The surfaces step from the sidebar (system material) to the window background to cards. The
+grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
+
+## Components
+
+| Component | File | Use |
+|---|---|---|
+| `SettingsPage` | `SettingsPage.swift` | Every settings-style page: a grouped `Form` at a readable width |
+| `SettingsRow` | `SettingsRow.swift` | Title, optional subtitle, optional info, trailing control |
+| `SettingsToggleRow` | `SettingsRow.swift` | The same with a switch |
+| `SettingsSectionTitle` | `SettingsSectionTitle.swift` | Form section header with optional info and an accessory (Refresh, Clear) |
+| `InfoButton` | `InfoButton.swift` | Longer help in a popover; VoiceOver reads "About <title>" |
+| `NumberStepperRow`, `APIKeyRow`, `ModelPickerRow`, `FolderPickerRow` | own files | Numeric, key, model and folder rows |
+| `StatusBadge` (and `ExperimentalBadge`) | `StatusBadge.swift`, `ExperimentalBadge.swift` | The only status chip: symbol and colour together |
+| `CardSurface` / `.cardSurface()` | `CardSurface.swift` | A card outside a `Form` |
+| `SectionHeader` | `CardSurface.swift` | A section title outside a `Form` |
+| `PillChip` | `PillChip.swift` | One key fact (key, date, app), optionally a button |
+| `EmptyStateView` | `EmptyStateView.swift` | Symbol, short title, at most one line, optional action |
+| `SidebarItem` | `SidebarItem.swift` | A row in the main window or Settings sidebar |
+
+## Layout
+
+- **Settings window:** a sidebar of pages in `SettingsTab.sidebarGroups` (General;
+  Transcription, Models, Audio; Meetings, Shortcuts; Integrations, Permissions). The window
+  title is the page title. `SettingsRouter.shared.show(_:)` selects a page.
+- **Main window:** a sidebar of work surfaces with no toolbar subtitle. Pages are `SettingsPage`
+  forms, or a list and detail split.
+- **Meetings:** the list is grouped by day, each row a title plus one metadata line. The meeting
+  page has a title, chips, attendees and speakers, then Notes / Transcript for finished
+  meetings with notes.
+
+## Checking a change
+
+`UIRenderSnapshotTests` (opt-in) renders every Settings page, the Settings window, the main
+window pages and sample meetings in light and dark:
+
+```bash
+TEST_RUNNER_WW_RENDER_DIR=/path/to/out xcodebuild -project WonderWhisper.xcodeproj \
+  -scheme WonderWhisper -destination 'platform=macOS' -skipPackagePluginValidation \
+  test -only-testing:WonderWhisperTests/UIRenderSnapshotTests
+```
+
+`WW_RENDER_APPEARANCES=dark` (or `light`) limits the appearances. When screen capture access is
+already granted, window renders are window-server composites, so materials such as the sidebar
+show. They never ask for access. Keep output folders out of Git (`ui-audit/` is ignored).
+
+## Still to move onto the system
+
+- The Transcription, Models, Meetings and Integrations settings pages, after the PRs that touch
+  them land.
+- The live meeting window and companion, after the Ask tab lands.
+- The dictation pill, streaming preview and Hermes response panel (`OverlayPalette`).

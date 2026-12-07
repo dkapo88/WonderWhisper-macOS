@@ -152,7 +152,9 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   radii, type, colour roles); `OverlayPalette` covers floating surfaces until they move onto the
   tokens. Text budget: one title and at most one short subtitle per row; longer help goes in an
   `InfoButton`, not a footer. General (`GeneralSettingsPane`) is the exemplar page; new settings
-  should follow it (issue #54). `SettingsRouter.shared.show(_:)` opens a specific page. Moving a control never changes its UserDefaults/Keychain key. Scratchpad, Pro
+  should follow it (issue #54). New UI uses these tokens and components; see
+  [docs/design-system.md](docs/design-system.md) for the rules and the full list.
+  `SettingsRouter.shared.show(_:)` opens a specific page. Moving a control never changes its UserDefaults/Keychain key. Scratchpad, Pro
   mode, and file transcription workflows have been removed; keep new work within these surfaces.
 - Transcription uses Groq Whisper Large V3 Turbo through stable file upload (legacy engine ID `groq-streaming`), local Parakeet (`parakeet-local`), local Qwen3-ASR 0.6B (`qwen-local`, MLX, offline file decode only), Soniox V6 (`soniox-streaming`, `stt-rt-v6`), OpenRouter speech-to-text models (`openrouter-transcription`), or xAI Grok Speech-to-Text (`xai-stt`). Users pick the engine in **Settings → Transcription**; default is Parakeet. Parakeet runs English Parakeet Unified (default) or multilingual Parakeet Ultra (`parakeet.version`), and Unified rescores toward the Vocabulary list via FluidAudio CTC boosting (`ParakeetVocabularyBoosting`). Do not reintroduce other providers without explicitly updating this document. Qwen is dictation-only and is not a meeting engine.
 - Meetings retain separate microphone and system-audio capture tracks. System audio comes from a
@@ -394,6 +396,7 @@ Write imperative, focused commits such as `fix: handle microphone permission den
 Never commit secrets; use local `.xcconfig` files or Keychain values instead. Review entitlements and Hardened Runtime settings when adding capabilities. Avoid private macOS APIs and audit third-party dependencies periodically.
 
 ## Documentation Index
+- `docs/design-system.md`: design tokens, shared components and UI rules (issue #54).
 - `datamodel.md` — Canonical data model reference (entities, relationships, invariants, storage). Update this whenever schema/types, field names, relationships, storage paths, or configuration keys change. Include breaking change notes and update tests.
 - `docs/spec.md` — Product spec by screen, linked to the Paper designs (source of truth for look and flow).
 - `docs/decisions.md` — Product and technical decisions with the rejected alternatives.
