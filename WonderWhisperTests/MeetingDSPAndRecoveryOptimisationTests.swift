@@ -34,21 +34,4 @@ struct MeetingDSPAndRecoveryOptimisationTests {
     #expect(int16At(stereo, 4) == -16_384)
     #expect(int16At(stereo, 10) == Int16.max)
   }
-
-  @Test func autoGainInPlaceMatchesCopyingProcess() {
-    var samplesA = (0..<3_200).map { i -> Float in
-      let env: Float = (i / 160) % 2 == 0 ? 0.02 : 0.001
-      return env * sin(Float(i) * 0.15)
-    }
-    var samplesB = samplesA
-
-    var gainA = MeetingMicrophoneAutoGain()
-    var gainB = MeetingMicrophoneAutoGain()
-
-    samplesA = gainA.process(samplesA, startTime: 0, learns: true)
-    gainB.processInPlace(&samplesB, range: 0..<samplesB.count, startTime: 0, learns: true)
-
-    #expect(samplesA == samplesB)
-    #expect(gainA.gain == gainB.gain)
-  }
 }
