@@ -20,25 +20,33 @@ final class GroqTranscriptionProvider: TranscriptionProvider {
         let text: String?
     }
 
+    /// Whisper prompt limit is 224 tokens; 896 UTF-8 bytes stays comfortably under that ceiling.
+    static let maxPromptUTF8Bytes = 896
+
     func transcribe(fileURL: URL, settings: TranscriptionSettings) async throws -> String {
         let ext = fileURL.pathExtension.lowercased()
+        let apiModel = Self.apiModel(for: settings.model)
+        let resolvedLanguage = Self.resolvedLanguage(for: settings)
         let cacheKey = TranscriptionCache.shared.key(
             for: fileURL,
             provider: "groq",
-            model: settings.model,
-            language: nil,
-            preprocessing: false
+            model: apiModel,
+            language: resolvedLanguage,
+            preprocessing: false,
+            vocabularyTerms: settings.vocabularyTerms
         )
         if let cacheKey, let cached = TranscriptionCache.shared.lookup(cacheKey) {
             return cached
         }
-        let fileData = try Data(contentsOf: fileURL)
+        let upload = try AudioUploadEncoder.prepareUpload(
+            fileURL: fileURL,
+            originalMimeType: mimeType(for: ext)
+        )
 
-        let apiModel = Self.apiModel(for: settings.model)
         return try await transcribeData(
-            data: fileData,
-            filename: fileURL.lastPathComponent,
-            mimeType: mimeType(for: ext),
+            data: upload.data,
+            filename: upload.filename,
+            mimeType: upload.mimeType,
             settings: TranscriptionSettings(
                 endpoint: settings.endpoint,
                 model: apiModel,
@@ -60,15 +68,11 @@ final class GroqTranscriptionProvider: TranscriptionProvider {
             data: data
         )
         var fields: [String: String] = ["model": settings.model]
-        // Optional: tighten decoding by providing language if known (prefer explicit override)
-        if !Self.isAutoLanguage(settings.language) {
-            if let forced = Self.normalizedLanguage(settings.language) {
-                fields["language"] = forced
-            } else if let forced = Self.normalizedLanguage(AppConfig.defaults.string(forKey: "transcription.language")) {
-                fields["language"] = forced
-            } else if let lang = Locale.preferredLanguages.first?.split(separator: "-").first {
-                fields["language"] = String(lang)
-            }
+        if let language = Self.resolvedLanguage(for: settings) {
+            fields["language"] = language
+        }
+        if let prompt = Self.vocabularyPrompt(from: settings.vocabularyTerms) {
+            fields["prompt"] = prompt
         }
         fields["temperature"] = "0"
 
@@ -115,6 +119,36 @@ final class GroqTranscriptionProvider: TranscriptionProvider {
         throw ProviderError.decodingFailed
     }
 
+    static func resolvedLanguage(for settings: TranscriptionSettings) -> String? {
+        guard !isAutoLanguage(settings.language) else { return nil }
+        if let forced = normalizedLanguage(settings.language) {
+            return forced
+        }
+        if let forced = normalizedLanguage(AppConfig.defaults.string(forKey: "transcription.language")) {
+            return forced
+        }
+        if let lang = Locale.preferredLanguages.first?.split(separator: "-").first {
+            return String(lang)
+        }
+        return nil
+    }
+
+    static func vocabularyPrompt(from terms: [String], maxUTF8Bytes: Int = maxPromptUTF8Bytes) -> String? {
+        var result = ""
+        var seen: Set<String> = []
+        for raw in terms {
+            let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty else { continue }
+            guard seen.insert(term.lowercased()).inserted else { continue }
+            let candidate = result.isEmpty ? term : "\(result), \(term)"
+            if candidate.utf8.count > maxUTF8Bytes {
+                break
+            }
+            result = candidate
+        }
+        return result.isEmpty ? nil : result
+    }
+
     private static func normalizedLanguage(_ value: String?) -> String? {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty, trimmed.lowercased() != "auto" else { return nil }
@@ -141,6 +175,7 @@ final class GroqTranscriptionProvider: TranscriptionProvider {
     private func mimeType(for fileExtension: String) -> String {
         switch fileExtension {
         case "wav": return "audio/wav"
+        case "flac": return "audio/flac"
         case "mp3": return "audio/mpeg"
         case "m4a": return "audio/mp4" // m4a container
         case "aac": return "audio/aac"

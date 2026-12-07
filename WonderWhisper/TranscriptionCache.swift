@@ -52,10 +52,11 @@ final class TranscriptionCache {
               let size = attrs[.size] as? NSNumber,
               let mod = attrs[.modificationDate] as? Date else { return nil }
         
-        let contentHash = generateContentHash(for: fileURL)
+        let byteCount = size.uint64Value
+        let contentHash = generateContentHash(for: fileURL, fileSize: byteCount)
         
         return TranscriptionCacheKey(
-            fileSize: size.uint64Value,
+            fileSize: byteCount,
             fileMod: mod.timeIntervalSince1970,
             provider: provider,
             model: model,
@@ -66,41 +67,46 @@ final class TranscriptionCache {
         )
     }
     
-    // Fast content fingerprinting using first and last audio samples
-    private func generateContentHash(for fileURL: URL) -> String? {
-        // Avoid memory-mapping here; small files are cheap to copy and this
-        // prevents rare crashes if the file is still settling.
-        guard let data = try? Data(contentsOf: fileURL) else { return nil }
-        return generateContentHash(for: data)
-    }
-    
-    private func generateContentHash(for data: Data) -> String {
-        // Reduced sample size for better performance
-        let sampleSize = min(128, data.count / 4) // Reduced from 256 to 128
+    // Fast content fingerprinting using seek-based beginning, middle, and end slices
+    // without reading the whole audio file into memory twice.
+    private func generateContentHash(for fileURL: URL, fileSize: UInt64) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+        defer { try? handle.close() }
+
+        let count = Int(min(fileSize, UInt64(Int.max)))
+        let sampleSize = min(128, count / 4)
         var hashData = Data()
-        
-        // Beginning samples
-        if data.count > sampleSize {
-            hashData.append(data.prefix(sampleSize))
+        hashData.reserveCapacity(sampleSize * 3 + 16)
+
+        func readSlice(offset: Int, length: Int) -> Bool {
+            guard length > 0 else { return true }
+            do {
+                try handle.seek(toOffset: UInt64(offset))
+                if let slice = try handle.read(upToCount: length) {
+                    hashData.append(slice)
+                    return true
+                }
+                return false
+            } catch {
+                return false
+            }
         }
-        
-        // Middle samples
-        if data.count > sampleSize * 2 {
-            let midPoint = data.count / 2
-            let midStart = max(0, midPoint - sampleSize / 2)
-            let midEnd = min(data.count, midPoint + sampleSize / 2)
-            hashData.append(data[midStart..<midEnd])
+
+        if count > sampleSize {
+            guard readSlice(offset: 0, length: sampleSize) else { return nil }
+            if count > sampleSize * 2 {
+                let midPoint = count / 2
+                let midStart = max(0, midPoint - sampleSize / 2)
+                let midEnd = min(count, midPoint + sampleSize / 2)
+                guard readSlice(offset: midStart, length: midEnd - midStart) else { return nil }
+            }
+            guard readSlice(offset: count - sampleSize, length: sampleSize) else { return nil }
+        } else if count > 0 {
+            guard readSlice(offset: 0, length: count) else { return nil }
         }
-        
-        // End samples  
-        if data.count > sampleSize {
-            hashData.append(data.suffix(sampleSize))
-        } else {
-            hashData.append(data) // Small files: hash entire content
-        }
-        
+
         let digest = SHA256.hash(data: hashData)
-        return digest.compactMap { String(format: "%02x", $0) }.joined().prefix(16).description // 16-char hex
+        return digest.compactMap { String(format: "%02x", $0) }.joined().prefix(16).description
     }
 
     func lookup(_ key: TranscriptionCacheKey) -> String? {

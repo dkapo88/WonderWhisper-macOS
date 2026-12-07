@@ -35,9 +35,13 @@ final class OpenRouterTranscriptionProvider: TranscriptionProvider {
             return cached
         }
 
-        let data = try Data(contentsOf: fileURL)
+        let upload = try AudioUploadEncoder.prepareUpload(
+            fileURL: fileURL,
+            originalMimeType: "audio/\(format)"
+        )
+        let uploadFormat = Self.audioFormat(for: upload.fileExtension) ?? format
         let body = OpenRouterHTTPClient.TranscriptionRequest(
-            input_audio: .init(data: data.base64EncodedString(), format: format),
+            input_audio: .init(data: upload.data.base64EncodedString(), format: uploadFormat),
             model: settings.model,
             language: language,
             temperature: 0
@@ -51,11 +55,11 @@ final class OpenRouterTranscriptionProvider: TranscriptionProvider {
             signpostID: signpostID,
             "model=%{public}s bytes=%{public}lu format=%{public}s",
             settings.model,
-            UInt(data.count),
-            format
+            UInt(upload.data.count),
+            uploadFormat
         )
         AppLog.dictation.log(
-            "OpenRouter transcription start model=\(settings.model, privacy: .public) bytes=\(data.count, privacy: .public) format=\(format, privacy: .public)"
+            "OpenRouter transcription start model=\(settings.model, privacy: .public) bytes=\(upload.data.count, privacy: .public) format=\(uploadFormat, privacy: .public)"
         )
 
         let t0 = Date()

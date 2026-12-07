@@ -3,10 +3,22 @@ import OSLog
 
 struct OpenRouterHTTPClient {
     let apiKeyProvider: () -> String?
+    private let customSession: URLSession?
+    private let retryBaseDelay: TimeInterval
     static let log = OSLog(subsystem: AppConfig.bundleIdentifier, category: "OpenRouter")
 
+    init(
+        apiKeyProvider: @escaping () -> String?,
+        session: URLSession? = nil,
+        retryBaseDelay: TimeInterval = 0.5
+    ) {
+        self.apiKeyProvider = apiKeyProvider
+        self.customSession = session
+        self.retryBaseDelay = retryBaseDelay
+    }
+
     static let session: URLSession = {
-        let cfg = NetworkConfiguration.createConfiguration(timeout: 15, maxConnections: 8)
+        let cfg = NetworkConfiguration.createConfiguration(timeout: 120, maxConnections: 8)
         // Individual requests still enforce their own timeout. Keep the session-wide resource
         // limit above the longest supported LLM request so it cannot cut a 120-second meeting
         // summary request short.
@@ -15,7 +27,9 @@ struct OpenRouterHTTPClient {
     }()
 
     private func authHeader() throws -> String {
-        guard let key = apiKeyProvider(), !key.isEmpty else { throw ProviderError.missingAPIKey }
+        guard let rawKey = apiKeyProvider() else { throw ProviderError.missingAPIKey }
+        let key = KeychainService.normalizedSecret(rawKey)
+        guard !key.isEmpty else { throw ProviderError.missingAPIKey }
         return "Bearer \(key)"
     }
 
@@ -206,15 +220,15 @@ struct OpenRouterHTTPClient {
         req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
         req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
         req.httpBody = try JSONEncoder().encode(body)
+        req.networkServiceType = .voice
 
-        let (data, resp) = try await Self.session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw ProviderError.http(
-                status: http.statusCode,
-                body: String(data: data, encoding: .utf8) ?? "<no body>"
-            )
-        }
-        return data
+        return try await CloudHTTPRetry.perform(
+            request: req,
+            session: customSession ?? Self.session,
+            spLog: Self.log,
+            context: "openrouter-transcription",
+            baseDelay: retryBaseDelay
+        )
     }
 
 }
