@@ -15,6 +15,13 @@ engine menu). Issue #23.
 
 - Dictation engines: Parakeet (on-device), Qwen3-ASR 0.6B (on-device), Groq Whisper Turbo,
   Soniox V6 (Real-time Cloud), OpenRouter Voice, Grok STT / xAI and Grok STT / xAI Streaming.
+- On-device dictation models: Bark Clean (default for new installs), Parakeet Unified, Parakeet
+  Ultra and Nemotron Unified (25 European languages, punctuated, automatic language detection).
+  Each downloads only when the user chooses it. Nemotron Unified does not use vocabulary boosting
+  (the boosting model is English) and is not a meeting engine.
+- OpenRouter Voice defaults to `openai/gpt-transcribe`. OpenAI shuts down `gpt-4o-mini-transcribe`,
+  `gpt-4o-transcribe` and `whisper-1` on 26 Feb 2027; a saved or overridden retired id is moved to
+  `gpt-transcribe` when settings load and again when the request is built. Custom ids are kept.
 - Meeting engines: Parakeet Unified (On-device), Soniox V6 (Cloud) and Grok Voice Transcribe 2.0
   (Cloud).
 - Soniox dictation and both live meeting streams use `stt-rt-v6`. Saved model values that are
