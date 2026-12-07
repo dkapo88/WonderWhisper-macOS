@@ -258,8 +258,8 @@ enum MeetingAskRequestBuilder {
   Excerpts from the user's own Obsidian notes that matched this question are included below, \
   past meeting notes first. Use them when the question is about past meetings or earlier \
   context, and say which note you are using. End your answer with one final line in exactly \
-  this form, naming only the notes you actually used, separated by semicolons:
-  Sources: <note title>; <note title>
+  this form, giving the path attribute of each note you actually used, separated by semicolons:
+  Sources: <note path>; <note path>
   If you used none of them, end with:
   Sources: none
   """
@@ -331,21 +331,35 @@ enum MeetingAskSourcesParser {
     var sources: [MeetingAskSource] = []
     var unmatched: [String] = []
     for name in names {
-      let lower = name.lowercased()
-      if let note = notes.first(where: {
-        $0.title.lowercased() == lower || $0.relativePath.lowercased() == lower
-          || $0.relativePath.lowercased() == lower + ".md"
-      }) {
+      if let note = match(name, in: notes) {
         let source = MeetingAskSource(title: note.title, relativePath: note.relativePath)
         if !sources.contains(source) { sources.append(source) }
       } else {
         unmatched.append(name)
       }
     }
-    // Named something that was not sent: keep the line so nothing is hidden.
+    // Named something that was not sent, or could be either of two notes: keep the line so
+    // nothing is hidden or guessed.
     guard unmatched.isEmpty else { return (trimmed, sources) }
     lines.removeLast()
     return (lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), sources)
+  }
+
+  /// A cited name matched to a sent note: by its vault path first (unique), then by title only
+  /// when exactly one sent note has that title.
+  private static func match(
+    _ name: String,
+    in notes: [MeetingAskNoteExcerpt]
+  ) -> MeetingAskNoteExcerpt? {
+    let lower = name.lowercased()
+    if let byPath = notes.first(where: {
+      let path = $0.relativePath.lowercased()
+      return path == lower || path == lower + ".md"
+    }) {
+      return byPath
+    }
+    let byTitle = notes.filter { $0.title.lowercased() == lower }
+    return byTitle.count == 1 ? byTitle[0] : nil
   }
 
   /// The answer as shown while it streams: a trailing `Sources:` line is hidden until the
@@ -363,13 +377,17 @@ enum MeetingAskSourcesParser {
     return String(answer[..<lastLineStart]).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  /// The text after a `Sources:` label. Markdown emphasis is removed only around the label
+  /// (`**Sources:**`, `_Sources_:`), never inside note names, so `Project_Alpha` survives.
   private static func sourcesValue(_ line: String) -> String? {
-    var text = line
-    for marker in ["**", "*", "_"] {
-      text = text.replacingOccurrences(of: marker, with: "")
-    }
-    guard text.lowercased().hasPrefix("sources:") else { return nil }
-    return String(text.dropFirst("sources:".count))
+    let pattern = #"^(?:\*\*|\*|__|_)?\s*sources\s*(?:\*\*|\*|__|_)?\s*:\s*(?:\*\*|\*)?"#
+    guard let range = line.range(
+      of: pattern,
+      options: [.regularExpression, .caseInsensitive]
+    ) else { return nil }
+    var value = String(line[range.upperBound...])
+    if value.hasSuffix("**") { value.removeLast(2) }
+    return value
   }
 
   private static func cleanName(_ raw: String) -> String {
@@ -377,7 +395,10 @@ enum MeetingAskSourcesParser {
     for token in ["[[", "]]", "\"", "`"] {
       name = name.replacingOccurrences(of: token, with: "")
     }
-    if name.hasSuffix(".") { name.removeLast() }
+    // Emphasis around a whole name only, never underscores inside it.
+    while name.hasPrefix("*") { name.removeFirst() }
+    while name.hasSuffix("*") { name.removeLast() }
+    if name.hasSuffix(".") && !name.lowercased().hasSuffix(".md.") { name.removeLast() }
     return name.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 }

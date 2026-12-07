@@ -318,7 +318,7 @@ struct MeetingAskRequestTests {
       model: "m", meetingContext: "ctx", notes: [note], history: [], question: "q"
     )
     let system = request.messages[0].content
-    #expect(system.contains("Sources: <note title>"))
+    #expect(system.contains("Sources: <note path>"))
     #expect(system.contains("<note title=\"Pricing review\" path=\"Meetings/Pricing review.md\" kind=\"meeting\">\nTiers agreed.\n</note>"))
   }
 
@@ -389,6 +389,84 @@ struct MeetingAskRequestTests {
 
     #expect(MeetingAskSourcesParser.streamingDisplay("Answer.\nSour") == "Answer.")
     #expect(MeetingAskSourcesParser.streamingDisplay("Answer.\nBea said") == "Answer.\nBea said")
+  }
+}
+
+struct MeetingAskCodexFindingTests {
+  private func note(_ path: String) -> MeetingAskNoteExcerpt {
+    MeetingAskNoteExcerpt(
+      title: (path as NSString).lastPathComponent.replacingOccurrences(of: ".md", with: ""),
+      relativePath: path, excerpt: "", isMeetingNote: true, modifiedAt: Date()
+    )
+  }
+
+  // Codex finding 2: two notes with the same file name in different folders.
+  @Test func sourcesAreMatchedByUniqueVaultPath() {
+    let notes = [note("Team A/Weekly Sync.md"), note("Team B/Weekly Sync.md")]
+    let parsed = MeetingAskSourcesParser.split(
+      "Team B shipped it.\nSources: Team B/Weekly Sync.md", notes: notes
+    )
+    #expect(parsed.sources.map(\.relativePath) == ["Team B/Weekly Sync.md"])
+    #expect(parsed.answer == "Team B shipped it.")
+    // A bare title that two sent notes share is ambiguous: nothing is guessed or hidden.
+    let ambiguous = MeetingAskSourcesParser.split(
+      "Shipped.\nSources: Weekly Sync", notes: notes
+    )
+    #expect(ambiguous.sources.isEmpty)
+    #expect(ambiguous.answer.hasSuffix("Sources: Weekly Sync"))
+    // The prompt asks for paths.
+    let system = MeetingAskRequestBuilder.systemPrompt(meetingContext: "ctx", notes: notes)
+    #expect(system.contains("Sources: <note path>; <note path>"))
+  }
+
+  // Codex finding 3: underscores inside note names survive.
+  @Test func underscoresInNoteNamesSurvive() {
+    let notes = [note("Projects/Project_Alpha.md"), note("Projects/ProjectAlpha.md")]
+    let plain = MeetingAskSourcesParser.split(
+      "Alpha is late.\nSources: Projects/Project_Alpha.md", notes: notes
+    )
+    #expect(plain.sources.map(\.relativePath) == ["Projects/Project_Alpha.md"])
+    let bold = MeetingAskSourcesParser.split(
+      "Alpha is late.\n**Sources:** Project_Alpha", notes: notes
+    )
+    #expect(bold.sources.map(\.relativePath) == ["Projects/Project_Alpha.md"])
+    #expect(bold.answer == "Alpha is late.")
+    let leading = MeetingAskSourcesParser.split(
+      "Draft.\nSources: _Drafts/_inbox.md",
+      notes: [note("_Drafts/_inbox.md")]
+    )
+    #expect(leading.sources.map(\.relativePath) == ["_Drafts/_inbox.md"])
+  }
+}
+
+@MainActor
+struct MeetingAskProviderRefreshTests {
+  // Codex finding 1: saving the missing key in Settings makes Ask ready without reopening it.
+  @Test func savingAKeyRefreshesProviderReadiness() async {
+    final class KeyBox: @unchecked Sendable { var has = false }
+    let box = KeyBox()
+    let center = NotificationCenter()
+    let defaults = UserDefaults(suiteName: "WWAskRefresh-\(UUID().uuidString)") ?? .standard
+    let controller = MeetingAskController(environment: .init(
+      activeSession: { nil },
+      livePreviews: { [:] },
+      model: { "openai/gpt-test" },
+      hasKey: { _ in box.has },
+      vaultRootPath: { nil },
+      meetingFolderPath: { nil },
+      makeVault: { _, _ in nil },
+      client: MeetingAskOpenRouterClient(),
+      recordTurn: { _, _ in },
+      defaults: defaults,
+      notificationCenter: center
+    ))
+    #expect(controller.providerStatus == .missing(model: "openai/gpt-test", keyName: "OpenRouter"))
+    box.has = true
+    center.post(name: .llmCredentialsDidChange, object: nil)
+    for _ in 0..<100 where controller.providerStatus != .ready(model: "openai/gpt-test") {
+      try? await Task.sleep(nanoseconds: 5_000_000)
+    }
+    #expect(controller.providerStatus == .ready(model: "openai/gpt-test"))
   }
 }
 

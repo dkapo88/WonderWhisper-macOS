@@ -79,14 +79,17 @@ notes.
    paths and symlinks pointing outside are refused). Meeting notes (the export folder, a
    `Meetings` folder, or `tags: meeting`/`type: meeting` front matter) rank first. Up to 4
    excerpts of at most 1,800 characters go with the question. The model ends with a `Sources:`
-   line; notes that were sent and named show as "From your notes" chips that open the note in
-   Obsidian. Nothing in the vault is ever written.
+   line giving the vault path of each note it used; notes that were sent and cited (by path, or
+   by title when only one sent note has it) show as "From your notes" chips that open the note in
+   Obsidian. A cited name that matches no sent note, or two of them, leaves the line visible.
+   Nothing in the vault is ever written.
 6. **Switch.** "Search my Obsidian notes" sits above the field, on by default, remembered per Mac.
    With no vault set it is off and disabled with "Choose an Obsidian folder in Settings →
    Meetings to search your notes." Off: no vault object is created, nothing is read or sent.
 7. **Provider.** The meeting-notes model (`meeting.notes.model`), its gateway (OpenRouter, or
    Vercel AI Gateway for `vercel:` models) and the existing Keychain key. Transcript and note
-   excerpts go only to that provider and only when a question is sent.
+   excerpts go only to that provider and only when a question is sent. Saving a key in Settings
+   makes an open Ask tab ready straight away, without reopening it.
 8. **Never blocks capture.** Context and search run off the main actor; streamed text updates
    only the Ask tab, at most about 16 times a second.
 9. **Saved with the meeting.** Finished turns are saved in the meeting record (`askTurns`, see

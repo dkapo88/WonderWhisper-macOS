@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Combine
 
 /// Streams one Ask answer. Production uses the meeting-notes model through OpenRouter or the
@@ -31,6 +32,11 @@ struct MeetingAskOpenRouterClient: MeetingAskStreamingClient {
     )
     return client.streamChat(to: route.endpoint, body: body, timeout: Self.timeout)
   }
+}
+
+extension Notification.Name {
+  /// Posted after an LLM API key (OpenRouter or Vercel AI Gateway) is saved.
+  static let llmCredentialsDidChange = Notification.Name("WonderWhisper.llmCredentialsDidChange")
 }
 
 /// Everything prepared off the main actor for one question.
@@ -128,6 +134,7 @@ final class MeetingAskController: ObservableObject {
     var recordTurn: @MainActor (MeetingAskTurn, UUID) -> Void
     var defaults: UserDefaults
     var flushInterval: TimeInterval = 0.06
+    var notificationCenter: NotificationCenter = .default
   }
 
   @Published private(set) var sessionID: UUID?
@@ -160,6 +167,11 @@ final class MeetingAskController: ObservableObject {
     let model = environment.model()
     self.providerStatus = Self.status(model: model, hasKey: environment.hasKey)
     self.vaultRootPath = environment.vaultRootPath()
+    // A key saved in Settings makes the tab ready without reopening it.
+    environment.notificationCenter.publisher(for: .llmCredentialsDidChange)
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in self?.refreshProviderStatus() }
+      .store(in: &cancellables)
   }
 
   convenience init(coordinator: MeetingCoordinator) {
@@ -200,6 +212,18 @@ final class MeetingAskController: ObservableObject {
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in self?.refreshProviderStatus() }
       .store(in: &cancellables)
+    // Also re-check when the app or a window comes forward (for example after closing
+    // Settings), in case a key changed some other way.
+    Publishers.Merge(
+      NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification),
+      NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
+    )
+    .receive(on: DispatchQueue.main)
+    .sink { [weak self] _ in
+      guard let self, case .missing = self.providerStatus else { return }
+      self.refreshProviderStatus()
+    }
+    .store(in: &cancellables)
   }
 
   private static func status(model: String, hasKey: (String) -> Bool) -> ProviderStatus {
