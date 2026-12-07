@@ -802,12 +802,14 @@ actor MeetingTranscriptionService {
   }
 
   static func pcm16Data(samples: [Float]) -> Data {
-    let values = samples.map { sample -> Int16 in
-      let clamped = max(-1, min(1, sample))
-      let scale: Float = clamped < 0 ? 32_768 : 32_767
-      return Int16((clamped * scale).rounded()).littleEndian
+    let count = samples.count
+    guard count > 0 else { return Data() }
+    var data = Data(count: count * MemoryLayout<Int16>.size)
+    data.withUnsafeMutableBytes { rawBuffer in
+      guard let out = rawBuffer.bindMemory(to: Int16.self).baseAddress else { return }
+      MeetingStereoFrame.writeVectorPCM16(from: samples, count: count, to: out, stride: 1)
     }
-    return values.withUnsafeBufferPointer { Data(buffer: $0) }
+    return data
   }
 
   private static func makeBuffer(samples: [Float]) throws -> AVAudioPCMBuffer {

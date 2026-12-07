@@ -23,6 +23,7 @@ final class MeetingAudioSegmentWriter {
   private let fileSettings: [String: Any]
 
   private var currentFile: AVAudioFile?
+  private var writeBuffer: AVAudioPCMBuffer?
   private var currentSegmentFrames = 0
   private var segmentIndex: Int
   private let initialSegmentIndex: Int
@@ -72,6 +73,7 @@ final class MeetingAudioSegmentWriter {
 
   func finish() {
     currentFile = nil
+    writeBuffer = nil
     currentSegmentFrames = 0
   }
 
@@ -113,15 +115,27 @@ final class MeetingAudioSegmentWriter {
   private func write(samples: [Float], offset: Int, count: Int) throws {
     guard count > 0 else { return }
     guard let file = currentFile,
-          let processingFormat,
-          let buffer = AVAudioPCMBuffer(
-            pcmFormat: processingFormat,
-            frameCapacity: AVAudioFrameCount(count)
-          ),
-          let channel = buffer.floatChannelData?.pointee else {
+          let processingFormat else {
       throw MeetingAudioSegmentWriterError.bufferAllocationFailed
     }
-    buffer.frameLength = AVAudioFrameCount(count)
+    let requiredCapacity = AVAudioFrameCount(count)
+    let buffer: AVAudioPCMBuffer
+    if let cached = writeBuffer, cached.frameCapacity >= requiredCapacity {
+      buffer = cached
+    } else {
+      guard let allocated = AVAudioPCMBuffer(
+        pcmFormat: processingFormat,
+        frameCapacity: max(requiredCapacity, 1_600)
+      ) else {
+        throw MeetingAudioSegmentWriterError.bufferAllocationFailed
+      }
+      writeBuffer = allocated
+      buffer = allocated
+    }
+    guard let channel = buffer.floatChannelData?.pointee else {
+      throw MeetingAudioSegmentWriterError.bufferAllocationFailed
+    }
+    buffer.frameLength = requiredCapacity
     samples.withUnsafeBufferPointer { sourceBuffer in
       guard let baseAddress = sourceBuffer.baseAddress else { return }
       channel.update(from: baseAddress.advanced(by: offset), count: count)

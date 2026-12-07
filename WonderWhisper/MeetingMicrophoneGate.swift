@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// Turns the meeting microphone's audio down by 20 dB while the user is not speaking, so the
@@ -240,9 +241,11 @@ struct MeetingMicrophoneGate {
       partialMuted = muted
     }
     partial.append(contentsOf: chunk.samples)
-    while partial.count >= Self.frameSampleCount {
-      let samples = Array(partial.prefix(Self.frameSampleCount))
-      partial.removeFirst(Self.frameSampleCount)
+    var offset = 0
+    while partial.count - offset >= Self.frameSampleCount {
+      let end = offset + Self.frameSampleCount
+      let samples = Array(partial[offset..<end])
+      offset = end
       let startTime = partialStartTime
       partialStartTime += Double(Self.frameSampleCount) / Double(Self.sampleRate)
       append(Frame(
@@ -250,6 +253,13 @@ struct MeetingMicrophoneGate {
         samples: samples,
         muted: partialMuted || isInMutedRange(startTime: startTime, count: samples.count)
       ))
+    }
+    if offset > 0 {
+      if offset == partial.count {
+        partial.removeAll(keepingCapacity: true)
+      } else {
+        partial.removeFirst(offset)
+      }
     }
     return emit(keepingLast: tuning?.lookaheadFrames ?? 0)
   }
@@ -369,15 +379,25 @@ struct MeetingMicrophoneGate {
     digitalSilence: Bool
   ) -> Bool {
     guard let tuning else { return true }
+    let count = samples.count
     var power: Float = 0
-    for sample in samples {
-      let value = sample.isFinite ? sample : 0
-      let filtered = highPassCoefficient * (highPassPreviousOutput + value - highPassPreviousInput)
-      highPassPreviousInput = value
-      highPassPreviousOutput = filtered
-      power += filtered * filtered
+    let coeff = highPassCoefficient
+    var prevInput = highPassPreviousInput
+    var prevOutput = highPassPreviousOutput
+    samples.withUnsafeBufferPointer { buffer in
+      guard let ptr = buffer.baseAddress else { return }
+      for i in 0..<count {
+        let raw = ptr[i]
+        let value = raw.isFinite ? raw : 0
+        let filtered = coeff * (prevOutput + value - prevInput)
+        prevInput = value
+        prevOutput = filtered
+        power += filtered * filtered
+      }
     }
-    power /= Float(max(1, samples.count))
+    highPassPreviousInput = prevInput
+    highPassPreviousOutput = prevOutput
+    power /= Float(max(1, count))
     let level = Self.decibels(power)
     // Muted audio (the user talking to someone in the room) must not teach the gate anything:
     // not the noise floor, not the level swing, not the user's level.
@@ -429,8 +449,18 @@ struct MeetingMicrophoneGate {
         speakingLevelEstimator.add(level, at: time)
       }
     }
-    let modulated = (modulationLevels.max() ?? level) - (modulationLevels.min() ?? level)
-      >= Self.openModulation
+    let modulated: Bool
+    if let first = modulationLevels.first {
+      var minVal = first
+      var maxVal = first
+      for v in modulationLevels {
+        if v < minVal { minVal = v }
+        if v > maxVal { maxVal = v }
+      }
+      modulated = (maxVal - minVal) >= Self.openModulation
+    } else {
+      modulated = false
+    }
     // Until the user's level is known, the quietest recent frame also counts as the floor:
     // speech that starts before the first pause dips between syllables, steady noise barely.
     let floor = hasLearnedSpeakingLevel ? noiseFloor : min(noiseFloor, recentQuietest)
@@ -520,14 +550,15 @@ struct MeetingMicrophoneGate {
         if input[offset..<min(end, input.count)].contains(where: { $0 != 0 }) {
           autoGain?.skip(end - offset, startTime: frameStart)
         } else {
-          _ = autoGain?.process(Array(samples[offset..<end]), startTime: frameStart)
+          autoGain?.processInPlace(&result, range: offset..<end, startTime: frameStart)
         }
-      } else if let gained = autoGain?.process(
-        Array(samples[offset..<end]),
-        startTime: frameStart,
-        learns: learns
-      ) {
-        result.replaceSubrange(offset..<end, with: gained)
+      } else {
+        autoGain?.processInPlace(
+          &result,
+          range: offset..<end,
+          startTime: frameStart,
+          learns: learns
+        )
       }
     }
     return result
@@ -545,14 +576,26 @@ struct MeetingMicrophoneGate {
   private func render(_ samples: [Float], gain: Float) -> [Float] {
     let fade = min(Self.fadeSampleCount, samples.count)
     if gain == lastGain || fade == 0 {
-      return gain == 1 ? samples : samples.map { $0 * gain }
+      if gain == 1 { return samples }
+      var scaled = [Float](repeating: 0, count: samples.count)
+      var factor = gain
+      vDSP_vsmul(samples, 1, &factor, &scaled, 1, vDSP_Length(samples.count))
+      return scaled
     }
     var result = samples
-    for index in result.indices {
-      let ramp = index < fade
-        ? lastGain + (gain - lastGain) * Float(index) / Float(fade)
-        : gain
-      result[index] *= ramp
+    let count = result.count
+    let startGain = lastGain
+    let delta = gain - startGain
+    let invFade = 1 / Float(fade)
+    result.withUnsafeMutableBufferPointer { buffer in
+      guard let ptr = buffer.baseAddress else { return }
+      for index in 0..<fade {
+        ptr[index] *= startGain + delta * Float(index) * invFade
+      }
+      if fade < count && gain != 1 {
+        var factor = gain
+        vDSP_vsmul(ptr.advanced(by: fade), 1, &factor, ptr.advanced(by: fade), 1, vDSP_Length(count - fade))
+      }
     }
     return result
   }

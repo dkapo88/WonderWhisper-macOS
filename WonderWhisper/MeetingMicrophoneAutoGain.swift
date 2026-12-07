@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// Brings a quiet meeting microphone up to a level the transcriber can hear. A built-in laptop
@@ -39,20 +40,34 @@ struct MeetingMicrophoneAutoGain {
   /// `learns` false (audio the gate left out, such as a quieter voice in strict mode) gets the
   /// gain without teaching it: the user's level is learned from the user's speech only.
   mutating func process(_ samples: [Float], startTime: TimeInterval, learns: Bool = true) -> [Float] {
+    var result = samples
+    processInPlace(&result, range: 0..<result.count, startTime: startTime, learns: learns)
+    return result
+  }
+
+  /// Applies auto-gain in place across `range` of `samples`, avoiding per-frame array copies.
+  mutating func processInPlace(
+    _ samples: inout [Float],
+    range: Range<Int>,
+    startTime: TimeInterval,
+    learns: Bool = true
+  ) {
+    let totalCount = range.count
     if let nextStartTime, abs(startTime - nextStartTime) > 0.001 {
       reset()
     }
-    nextStartTime = startTime + Double(samples.count) / Double(MeetingMicrophoneGate.sampleRate)
-    var result = samples
+    nextStartTime = startTime + Double(totalCount) / Double(MeetingMicrophoneGate.sampleRate)
+    guard totalCount > 0 else { return }
+
     let frame = MeetingMicrophoneGate.frameSampleCount
-    for offset in stride(from: 0, to: samples.count, by: frame) {
-      let end = min(offset + frame, samples.count)
-      let time = startTime + Double(offset) / Double(MeetingMicrophoneGate.sampleRate)
+    for relativeOffset in stride(from: 0, to: totalCount, by: frame) {
+      let start = range.lowerBound + relativeOffset
+      let end = min(start + frame, range.upperBound)
+      let time = startTime + Double(relativeOffset) / Double(MeetingMicrophoneGate.sampleRate)
       let previous = gain ?? 0
-      let next = nextGain(for: samples[offset..<end], at: time, learns: learns)
-      apply(from: previous, to: next, to: &result, range: offset..<end)
+      let next = nextGain(for: samples[start..<end], at: time, learns: learns)
+      apply(from: previous, to: next, to: &samples, range: start..<end)
     }
-    return result
   }
 
   private mutating func nextGain(
@@ -121,11 +136,37 @@ struct MeetingMicrophoneAutoGain {
   /// click; boosted samples go through the limiter.
   private func apply(from previous: Float, to next: Float, to samples: inout [Float], range: Range<Int>) {
     guard previous > 0 || next > 0 else { return }
-    let count = Float(max(1, range.count))
-    for (step, index) in range.enumerated() {
-      let decibels = previous + (next - previous) * Float(step + 1) / count
-      guard decibels > 0 else { continue }
-      samples[index] = Self.limit(samples[index] * pow(10, decibels / 20))
+    let count = range.count
+    guard count > 0 else { return }
+    let startLinear: Float = previous > 0 ? powf(10, previous / 20) : 1
+    let endLinear: Float = next > 0 ? powf(10, next / 20) : 1
+    let knee = Self.limiterKnee
+
+    samples.withUnsafeMutableBufferPointer { buffer in
+      guard let base = buffer.baseAddress else { return }
+      let ptr = base.advanced(by: range.lowerBound)
+      if previous == next {
+        var gainScalar = endLinear
+        vDSP_vsmul(ptr, 1, &gainScalar, ptr, 1, vDSP_Length(count))
+        var peak: Float = 0
+        vDSP_maxmgv(ptr, 1, &peak, vDSP_Length(count))
+        if peak > knee {
+          for i in 0..<count {
+            let value = ptr[i]
+            if abs(value) > knee {
+              ptr[i] = Self.limit(value)
+            }
+          }
+        }
+      } else {
+        let step = (endLinear - startLinear) / Float(count)
+        var linear = startLinear
+        for i in 0..<count {
+          linear += step
+          let boosted = ptr[i] * linear
+          ptr[i] = abs(boosted) > knee ? Self.limit(boosted) : boosted
+        }
+      }
     }
   }
 
@@ -139,14 +180,37 @@ struct MeetingMicrophoneAutoGain {
   }
 
   private static func level(of frame: ArraySlice<Float>) -> Float {
-    let finite = frame.filter(\.isFinite)
-    guard !finite.isEmpty else { return -120 }
-    let mean = finite.reduce(0, +) / Float(finite.count)
-    var power: Float = 0
-    for sample in finite {
-      let value = sample - mean
-      power += value * value
+    let totalCount = frame.count
+    guard totalCount > 0 else { return -120 }
+    return frame.withUnsafeBufferPointer { buffer in
+      guard let ptr = buffer.baseAddress else { return -120 }
+      var sum: Float = 0
+      var finiteCount = 0
+      for i in 0..<totalCount {
+        let sample = ptr[i]
+        if sample.isFinite {
+          sum += sample
+          finiteCount += 1
+        }
+      }
+      guard finiteCount > 0 else { return -120 }
+      let mean = sum / Float(finiteCount)
+      var power: Float = 0
+      if finiteCount == totalCount {
+        for i in 0..<totalCount {
+          let diff = ptr[i] - mean
+          power += diff * diff
+        }
+      } else {
+        for i in 0..<totalCount {
+          let sample = ptr[i]
+          if sample.isFinite {
+            let diff = sample - mean
+            power += diff * diff
+          }
+        }
+      }
+      return MeetingMicrophoneGate.decibels(power / Float(totalCount))
     }
-    return MeetingMicrophoneGate.decibels(power / Float(frame.count))
   }
 }

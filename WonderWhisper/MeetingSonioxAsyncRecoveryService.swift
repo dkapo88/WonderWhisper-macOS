@@ -228,22 +228,23 @@ actor MeetingSonioxAsyncRecoveryService {
     request options: RequestOptions,
     microphoneGate: MeetingMicrophoneGateSettings = .passThrough
   ) async throws -> [MeetingTranscriptToken] {
-    let wavURL = temporaryDirectory.appendingPathComponent("\(source.filenamePrefix).wav")
     let multipartURL = temporaryDirectory
       .appendingPathComponent("\(source.filenamePrefix).multipart")
     var fileID: String?
     var transcriptionID: String?
 
     do {
-      try concatenate(
+      let encoded = try concatenate(
         segments: segments,
         sessionDirectory: sessionDirectory,
-        outputURL: wavURL,
+        temporaryDirectory: temporaryDirectory,
+        filenamePrefix: source.filenamePrefix,
         microphoneGate: source == .microphone ? microphoneGate : .passThrough
       )
       let boundary = "WonderWhisper-\(UUID().uuidString)"
       try makeMultipartBody(
-        audioURL: wavURL,
+        audioURL: encoded.url,
+        mimeType: encoded.mimeType,
         outputURL: multipartURL,
         boundary: boundary
       )
@@ -308,9 +309,10 @@ actor MeetingSonioxAsyncRecoveryService {
   private func concatenate(
     segments: [RawSegment],
     sessionDirectory: URL,
-    outputURL: URL,
+    temporaryDirectory: URL,
+    filenamePrefix: String,
     microphoneGate: MeetingMicrophoneGateSettings
-  ) throws {
+  ) throws -> (url: URL, mimeType: String) {
     guard let processingFormat = AVAudioFormat(
       commonFormat: .pcmFormatFloat32,
       sampleRate: 16_000,
@@ -319,23 +321,62 @@ actor MeetingSonioxAsyncRecoveryService {
     ) else {
       throw RecoveryError.failed("Could not create the Soniox recovery audio format.")
     }
-    let output = try AVAudioFile(
-      forWriting: outputURL,
+
+    let flacURL = temporaryDirectory.appendingPathComponent("\(filenamePrefix).flac")
+    let wavURL = temporaryDirectory.appendingPathComponent("\(filenamePrefix).wav")
+    let outputURL: URL
+    let mimeType: String
+    let output: AVAudioFile
+
+    if let flacOutput = try? AVAudioFile(
+      forWriting: flacURL,
       settings: [
-        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVFormatIDKey: kAudioFormatFLAC,
         AVSampleRateKey: 16_000.0,
         AVNumberOfChannelsKey: 1,
-        AVLinearPCMBitDepthKey: 16,
-        AVLinearPCMIsFloatKey: false,
-        AVLinearPCMIsBigEndianKey: false
+        AVLinearPCMBitDepthKey: 16
       ],
       commonFormat: .pcmFormatFloat32,
       interleaved: false
-    )
+    ) {
+      outputURL = flacURL
+      mimeType = "audio/flac"
+      output = flacOutput
+    } else {
+      try? FileManager.default.removeItem(at: flacURL)
+      outputURL = wavURL
+      mimeType = "audio/wav"
+      output = try AVAudioFile(
+        forWriting: wavURL,
+        settings: [
+          AVFormatIDKey: kAudioFormatLinearPCM,
+          AVSampleRateKey: 16_000.0,
+          AVNumberOfChannelsKey: 1,
+          AVLinearPCMBitDepthKey: 16,
+          AVLinearPCMIsFloatKey: false,
+          AVLinearPCMIsBigEndianKey: false
+        ],
+        commonFormat: .pcmFormatFloat32,
+        interleaved: false
+      )
+    }
 
     let gatedWriter = microphoneGate.changesAudio
       ? MeetingMicrophoneGatedWriter(output: output, settings: microphoneGate)
       : nil
+    guard let silenceBuffer = AVAudioPCMBuffer(
+      pcmFormat: processingFormat,
+      frameCapacity: 16_000
+    ), let readBuffer = AVAudioPCMBuffer(
+      pcmFormat: processingFormat,
+      frameCapacity: 16_000
+    ) else {
+      throw RecoveryError.failed("Could not allocate a Soniox recovery audio buffer.")
+    }
+    if let silenceChannel = silenceBuffer.floatChannelData?.pointee {
+      silenceChannel.initialize(repeating: 0, count: 16_000)
+    }
+
     var outputFrames: AVAudioFramePosition = 0
     for segment in segments {
       let targetFrame = AVAudioFramePosition(
@@ -343,23 +384,14 @@ actor MeetingSonioxAsyncRecoveryService {
       )
       while outputFrames < targetFrame {
         let silenceFrameCount = min(16_000, targetFrame - outputFrames)
-        guard let silence = AVAudioPCMBuffer(
-          pcmFormat: processingFormat,
-          frameCapacity: AVAudioFrameCount(silenceFrameCount)
-        ) else {
-          throw RecoveryError.failed("Could not allocate a Soniox recovery silence buffer.")
-        }
-        silence.frameLength = AVAudioFrameCount(silenceFrameCount)
-        if let channel = silence.floatChannelData?.pointee {
-          channel.initialize(repeating: 0, count: Int(silenceFrameCount))
-        }
+        silenceBuffer.frameLength = AVAudioFrameCount(silenceFrameCount)
         if let gatedWriter {
           try gatedWriter.write(
             Array(repeating: 0, count: Int(silenceFrameCount)),
             startTime: Double(outputFrames) / processingFormat.sampleRate
           )
         } else {
-          try output.write(from: silence)
+          try output.write(from: silenceBuffer)
         }
         outputFrames += silenceFrameCount
       }
@@ -373,32 +405,28 @@ actor MeetingSonioxAsyncRecoveryService {
             input.processingFormat.channelCount == processingFormat.channelCount else {
         throw RecoveryError.failed("Meeting audio format changed during async recovery.")
       }
-      guard let buffer = AVAudioPCMBuffer(
-        pcmFormat: processingFormat,
-        frameCapacity: 16_000
-      ) else {
-        throw RecoveryError.failed("Could not allocate a Soniox recovery audio buffer.")
-      }
       while input.framePosition < input.length {
         let remaining = min(16_000, input.length - input.framePosition)
-        try input.read(into: buffer, frameCount: AVAudioFrameCount(remaining))
-        guard buffer.frameLength > 0 else { break }
-        if let gatedWriter, let channel = buffer.floatChannelData?.pointee {
+        try input.read(into: readBuffer, frameCount: AVAudioFrameCount(remaining))
+        guard readBuffer.frameLength > 0 else { break }
+        if let gatedWriter, let channel = readBuffer.floatChannelData?.pointee {
           try gatedWriter.write(
-            Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))),
+            Array(UnsafeBufferPointer(start: channel, count: Int(readBuffer.frameLength))),
             startTime: Double(outputFrames) / processingFormat.sampleRate
           )
         } else {
-          try output.write(from: buffer)
+          try output.write(from: readBuffer)
         }
-        outputFrames += AVAudioFramePosition(buffer.frameLength)
+        outputFrames += AVAudioFramePosition(readBuffer.frameLength)
       }
     }
     try gatedWriter?.finish()
+    return (outputURL, mimeType)
   }
 
   private func makeMultipartBody(
     audioURL: URL,
+    mimeType: String,
     outputURL: URL,
     boundary: String
   ) throws {
@@ -414,7 +442,7 @@ actor MeetingSonioxAsyncRecoveryService {
     let header = "--\(boundary)\r\n"
         + "Content-Disposition: form-data; name=\"file\"; "
         + "filename=\"\(audioURL.lastPathComponent)\"\r\n"
-        + "Content-Type: audio/wav\r\n\r\n"
+        + "Content-Type: \(mimeType)\r\n\r\n"
     try output.write(contentsOf: Data(header.utf8))
     while let chunk = try input.read(upToCount: 1_048_576), !chunk.isEmpty {
       try output.write(contentsOf: chunk)
@@ -460,9 +488,22 @@ actor MeetingSonioxAsyncRecoveryService {
     return try JSONDecoder().decode(IdentifierResponse.self, from: data).id
   }
 
+  /// Adaptive polling schedule: starts fast (0.5 s) so short recoveries finish promptly,
+  /// then steps smoothly to 2.0 s for long recordings within the same 30-minute wall-clock cap.
+  nonisolated static func pollDelayNanoseconds(forAttempt attempt: Int) -> UInt64 {
+    switch attempt {
+    case 0, 1: return 500_000_000
+    case 2, 3: return 1_000_000_000
+    case 4: return 1_500_000_000
+    default: return 2_000_000_000
+    }
+  }
+
   private func waitUntilComplete(transcriptionID: String, apiKey: String) async throws {
     var lastPollingError: Error?
-    for _ in 0..<900 {
+    let deadline = DictationClock.now() + 30 * 60
+    var attempt = 0
+    while DictationClock.now() < deadline {
       let status: StatusResponse
       do {
         let data = try await request(
@@ -480,7 +521,8 @@ actor MeetingSonioxAsyncRecoveryService {
           throw recoveryError
         }
         lastPollingError = error
-        try await Task.sleep(nanoseconds: 2_000_000_000)
+        try await Task.sleep(nanoseconds: Self.pollDelayNanoseconds(forAttempt: attempt))
+        attempt += 1
         continue
       }
       switch status.status.lowercased() {
@@ -490,7 +532,8 @@ actor MeetingSonioxAsyncRecoveryService {
           status.errorMessage ?? status.errorType ?? "Soniox async transcription failed."
         )
       default:
-        try await Task.sleep(nanoseconds: 2_000_000_000)
+        try await Task.sleep(nanoseconds: Self.pollDelayNanoseconds(forAttempt: attempt))
+        attempt += 1
       }
     }
     if let lastPollingError {
