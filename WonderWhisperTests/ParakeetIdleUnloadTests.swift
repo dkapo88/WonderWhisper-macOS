@@ -122,7 +122,29 @@ struct ParakeetIdleUnloadTests {
     // The view model's mirror says idle (recorder.busy stays false); the controller is busy,
     // for example with a History Reprocess.
     await provider.setBusyCheck(DictationViewModel.idleUnloadBusyCheck(
+      startupInProgress: { false },
       controllerState: { .transcribing },
+      meetingActive: { false }
+    ))
+    await provider.setSelected(true)
+    await provider.waitForBackgroundWorkForTesting()
+    await waitUntil { await clock.requested.count == 1 }
+
+    await clock.elapse()
+    await waitUntil { await clock.requested.count == 2 }
+    #expect(await clock.requested == [120, 120])
+    #expect(await provider.isResident())
+  }
+
+  @Test func aDictationStartingBeforeTheControllerRecordsPostponesTheUnload() async {
+    let clock = FakeClock()
+    let recorder = Recorder()
+    let provider = await makeProvider(keep: 120, clock: clock, recorder: recorder)
+    // A Hermes reply has set the startup flag and is still in its 100 ms pause, so the
+    // controller is idle.
+    await provider.setBusyCheck(DictationViewModel.idleUnloadBusyCheck(
+      startupInProgress: { true },
+      controllerState: { .idle },
       meetingActive: { false }
     ))
     await provider.setSelected(true)

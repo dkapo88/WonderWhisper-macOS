@@ -1398,6 +1398,7 @@ final class DictationViewModel: ObservableObject {
         let status = modelStatus
         Task {
             await provider.setBusyCheck(Self.idleUnloadBusyCheck(
+                startupInProgress: { [weak self] in await self?.recordingStartInProgress ?? false },
                 controllerState: { [weak self] in
                     guard let controller = await self?.controller else { return .idle }
                     return await controller.currentState()
@@ -1419,14 +1420,17 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    /// The idle unload waits while the controller itself is recording, transcribing,
-    /// processing or inserting (including controller-only work such as History Reprocess),
-    /// or a meeting runs. Reads the controller, never the view model's mirrored status.
+    /// The idle unload waits while a dictation is starting (before the controller records),
+    /// while the controller itself is recording, transcribing, processing or inserting
+    /// (including controller-only work such as History Reprocess), or while a meeting starts
+    /// or runs. Reads the controller, never the view model's mirrored status.
     nonisolated static func idleUnloadBusyCheck(
+        startupInProgress: @escaping @Sendable () async -> Bool,
         controllerState: @escaping @Sendable () async -> DictationController.State,
         meetingActive: @escaping @Sendable () async -> Bool
     ) -> @Sendable () async -> Bool {
         {
+            if await startupInProgress() { return true }
             if await meetingActive() { return true }
             switch await controllerState() {
             case .idle, .error: return false
