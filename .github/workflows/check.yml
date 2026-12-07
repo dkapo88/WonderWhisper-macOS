@@ -1,0 +1,63 @@
+# Runs the single repository check (Scripts/check.sh) on every pull request.
+# Advisory only: it is not a required check until branch rules are changed.
+name: check
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    # Xcode 27 image: the project needs the macOS 27.2 SDK, which only Xcode 27.2 provides.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      WW_CHECK_CI: "1"
+      WW_CHECK_DERIVED_DATA: build/check
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Select Xcode 27.2 machine-wide (not just DEVELOPER_DIR): the test host is launched outside
+      # this shell, and tests that call /usr/bin/nm must resolve the same toolchain.
+      - name: Select Xcode 27.2
+        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+
+      - name: Show toolchain
+        run: |
+          xcode-select --print-path
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+
+      - name: Install the Metal toolchain (needed by MLX)
+        run: |
+          if ! xcodebuild -showComponent MetalToolchain 2>/dev/null | grep -q "Status: installed"; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      - name: Cache Swift packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/check/SourcePackages
+          key: spm-xcode27.2-${{ hashFiles('WonderWhisper.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Run Scripts/check.sh
+        run: Scripts/check.sh
+
+      - name: Upload check logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-logs
+          path: build/check/logs/
+          retention-days: 7
