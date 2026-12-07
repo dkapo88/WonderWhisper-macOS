@@ -32,7 +32,6 @@ struct ContentView: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
       .navigationTitle(vm.simpleSidebarSelection.title)
-      .navigationSubtitle(vm.simpleSidebarSelection.subtitle)
     }
     .frame(minWidth: 780, minHeight: 500)
     .onAppear {
@@ -106,7 +105,7 @@ struct MainSidebarList: View {
       ForEach(SimpleSidebarItem.Group.allCases) { group in
         Section(group.title) {
           ForEach(group.items) { item in
-            Label(item.title, systemImage: item.systemImage)
+            SidebarItem(item.title, systemImage: item.systemImage)
               .tag(item)
           }
         }

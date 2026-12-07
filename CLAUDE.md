@@ -65,6 +65,7 @@ open build/Build/Products/Debug/WonderWhisper.app
 - `AGENTS.md` - Detailed project guidelines and changelog
 - `datamodel.md` - Data model reference
 - `docs/spec.md`, `docs/decisions.md`, `docs/webhooks.md` - Product spec, decisions, webhooks guide
+- `docs/design-system.md` - Design tokens, shared components and UI rules (new UI uses them)
 
 ## Design
 - Paper is the source of truth for look and flow: https://app.paper.design/file/01M6GKS8FVWXGT8D1EYZP0F4DQ

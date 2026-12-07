@@ -28,10 +28,10 @@ private struct HistoryContent: View {
   var body: some View {
     Group {
       if visibleEntries.isEmpty {
-        ContentUnavailableView(
+        EmptyStateView(
           "No history yet",
           systemImage: "clock",
-          description: Text("Dictations and commands appear here after you run them.")
+          message: "Your dictations and commands appear here."
         )
       } else {
         HSplitView {
@@ -116,11 +116,7 @@ private struct HistoryContent: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
     } else {
-      ContentUnavailableView(
-        "No entry selected",
-        systemImage: "clock",
-        description: Text("Select an entry to see its transcript and output.")
-      )
+      EmptyStateView("No entry selected", systemImage: "clock")
     }
   }
 

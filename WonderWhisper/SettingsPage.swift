@@ -16,12 +16,24 @@ struct SettingsPage<Content: View>: View {
   }
 
   var body: some View {
-    Form {
-      content
+    // The form fills the whole area so its scroll view (and the toolbar's scroll edge) spans
+    // the window; content margins keep the rows at a readable width.
+    GeometryReader { proxy in
+      Form {
+        content
+      }
+      .formStyle(.grouped)
+      .contentMargins(
+        .horizontal,
+        Self.horizontalMargin(for: proxy.size.width),
+        for: .scrollContent
+      )
     }
-    .formStyle(.grouped)
-    .frame(maxWidth: DesignTokens.Width.settingsContent)
-    .frame(maxWidth: .infinity)
+  }
+
+  /// Extra side margin that centres the content at `DesignTokens.Width.settingsContent`.
+  static func horizontalMargin(for width: CGFloat) -> CGFloat {
+    max(0, (width - DesignTokens.Width.settingsContent) / 2)
   }
 }
 

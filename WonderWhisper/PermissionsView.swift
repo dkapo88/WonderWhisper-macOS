@@ -29,11 +29,11 @@ struct PermissionsView: View {
           )
         }
       } header: {
-        Text("macOS permissions")
-      } footer: {
-        Text("WonderWhisper needs these for dictation, meeting audio, context capture, "
-          + "shortcuts, and text insertion. Status refreshes when you return to the app.")
-          .settingsFootnote()
+        SettingsSectionTitle(
+          "macOS permissions",
+          info: "WonderWhisper needs these for dictation, meeting audio, context capture, "
+            + "shortcuts and text insertion. Status refreshes when you return to the app."
+        )
       }
     }
     .onAppear(perform: refresh)
@@ -170,13 +170,13 @@ private enum AppPermission: String, CaseIterable, Identifiable {
   var detail: String {
     switch self {
     case .microphone:
-      return "Required to record dictation, Hermes voice replies, and your side of meetings."
+      return "Dictation and your side of meetings."
     case .screenRecording:
-      return "Required for meeting system audio and when screen context or screenshots are enabled."
+      return "Meeting audio and screen context."
     case .accessibility:
-      return "Required for global shortcut handling, selected text capture, and text insertion."
+      return "Shortcuts, selected text and pasting."
     case .inputMonitoring:
-      return "Required by macOS for global key event monitoring used by shortcut detection."
+      return "Detecting shortcut keys."
     }
   }
 

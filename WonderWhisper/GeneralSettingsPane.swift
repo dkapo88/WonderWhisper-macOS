@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Settings → General: iCloud sync, text insertion and updates.
+/// Settings → General: iCloud sync, dictation output and updates. The exemplar page for the
+/// design system: three cards, one short line per row, longer help behind info buttons.
 struct GeneralSettingsPane: View {
   @ObservedObject var vm: DictationViewModel
   @ObservedObject private var updater = UpdaterController.shared
@@ -9,33 +10,28 @@ struct GeneralSettingsPane: View {
     SettingsPage {
       SettingsSyncSection(sync: SettingsSyncService.shared)
 
-      Section {
-        Toggle(isOn: $vm.pasteFormatted) {
-          Text("Paste as rich text")
-          Text("Bullets, numbered lists, and bold/italic arrive as real formatting in apps "
-            + "that accept it (Slack, Notes, Mail). Plain text is always included.")
-        }
-      } header: {
-        Text("Text insertion")
+      Section("Dictation") {
+        SettingsToggleRow(
+          "Paste as rich text",
+          subtitle: "Keeps lists and bold in apps that support them.",
+          info: "Bullets, numbered lists and bold or italic text arrive as real formatting in "
+            + "apps that accept it, such as Slack, Notes and Mail. Plain text is always "
+            + "included.",
+          isOn: $vm.pasteFormatted
+        )
+        HistoryRetentionRow(history: vm.history)
       }
 
-      HistoryRetentionSection(history: vm.history)
-
-      Section {
-        LabeledContent("Version", value: Self.displayVersion)
-        LabeledContent {
+      Section("Updates") {
+        SettingsRow(
+          "Version \(Self.displayVersion)",
+          subtitle: "Checks daily.",
+          info: "Updates are verified against the developer signature before installing, so "
+            + "your macOS permissions carry over."
+        ) {
           Button("Check for Updates…") { updater.checkForUpdates() }
             .disabled(!updater.canCheckForUpdates)
-        } label: {
-          Text("Software update")
-          Text("Checked automatically once a day.")
         }
-      } header: {
-        Text("Updates")
-      } footer: {
-        Text("Updates are verified against the developer signature before installing, so your "
-          + "macOS permissions carry over.")
-          .settingsFootnote()
       }
     }
   }

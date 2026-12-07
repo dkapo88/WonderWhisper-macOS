@@ -150,13 +150,20 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
 ## Feature Scope & Providers
 - The main window sidebar holds work surfaces only, grouped as Library (History, Meetings),
   Modes (Dictation, Command), Agents (Hermes chat) and Tools (Vocabulary, Compare).
-  Configuration lives in a native Settings window (Cmd+, / menu bar "Settings…") with tabs
-  General, Transcription, Models, Audio, Meetings, Shortcuts, Integrations (Codex, Beeper,
-  Hermes connection, MCP server) and Permissions. Settings surfaces use `SettingsPage` (grouped `Form`) and
-  the shared components (`StatusBadge`, `APIKeyRow`, `NumberStepperRow`, `ModelPickerRow`,
-  `FolderPickerRow`) plus `DesignTokens` spacing/radius and `OverlayPalette` for floating
-  surfaces; new settings should follow that pattern. `SettingsRouter.shared.show(_:)` opens a
-  specific tab. Moving a control never changes its UserDefaults/Keychain key. Scratchpad, Pro
+  Configuration lives in a native Settings window (Cmd+, / menu bar "Settings…") with a
+  sidebar of pages (`SettingsTab.sidebarGroups`): General; Transcription, Models, Audio;
+  Meetings, Shortcuts; Integrations (Codex, Beeper,
+  Hermes connection, MCP server) and Permissions. Settings
+  surfaces use `SettingsPage` (grouped `Form`) and the shared components (`SettingsRow`,
+  `SettingsToggleRow`, `InfoButton`, `StatusBadge`, `APIKeyRow`, `NumberStepperRow`,
+  `ModelPickerRow`, `FolderPickerRow`); other surfaces use `CardSurface`, `SectionHeader`,
+  `PillChip`, `EmptyStateView` and `SidebarItem`. All take values from `DesignTokens` (spacing,
+  radii, type, colour roles); `OverlayPalette` covers floating surfaces until they move onto the
+  tokens. Text budget: one title and at most one short subtitle per row; longer help goes in an
+  `InfoButton`, not a footer. General (`GeneralSettingsPane`) is the exemplar page; new settings
+  should follow it (issue #54). New UI uses these tokens and components; see
+  [docs/design-system.md](docs/design-system.md) for the rules and the full list.
+  `SettingsRouter.shared.show(_:)` opens a specific page. Moving a control never changes its UserDefaults/Keychain key. Scratchpad, Pro
   mode, and file transcription workflows have been removed; keep new work within these surfaces.
 - Transcription uses Groq Whisper Large V3 Turbo through stable file upload (legacy engine ID `groq-streaming`), local Parakeet (`parakeet-local`), local Qwen3-ASR 0.6B (`qwen-local`, MLX, offline file decode only), Soniox V6 (`soniox-streaming`, `stt-rt-v6`), OpenRouter speech-to-text models (`openrouter-transcription`, default `openai/gpt-transcribe`; retired OpenAI ids map to it), or xAI Grok Speech-to-Text (`xai-stt`). Users pick the engine in **Settings → Transcription**; default is Parakeet. Parakeet runs Bark Clean, English Parakeet Unified, multilingual Parakeet Ultra or multilingual Nemotron Unified (`parakeet.version`), and Unified rescores toward the Vocabulary list via FluidAudio CTC boosting (`ParakeetVocabularyBoosting`). Do not reintroduce other providers without explicitly updating this document. Qwen is dictation-only and is not a meeting engine.
 - Meetings retain separate microphone and system-audio capture tracks. System audio comes from a
@@ -405,6 +412,7 @@ Write imperative, focused commits such as `fix: handle microphone permission den
 Never commit secrets; use local `.xcconfig` files or Keychain values instead. Review entitlements and Hardened Runtime settings when adding capabilities. Avoid private macOS APIs and audit third-party dependencies periodically.
 
 ## Documentation Index
+- `docs/design-system.md`: design tokens, shared components and UI rules (issue #54).
 - `datamodel.md` — Canonical data model reference (entities, relationships, invariants, storage). Update this whenever schema/types, field names, relationships, storage paths, or configuration keys change. Include breaking change notes and update tests.
 - `docs/spec.md` — Product spec by screen, linked to the Paper designs (source of truth for look and flow).
 - `docs/decisions.md` — Product and technical decisions with the rejected alternatives.
@@ -424,6 +432,10 @@ This repository includes Cursor-specific rules in `.cursor/rules/` covering proj
   far with the meeting-notes model, streamed answers, follow-ups, long-meeting reduction, an
   optional read-only Obsidian notes search that names the notes used, and the chat saved with the
   meeting (`askTurns`).
+- 2026-12-07: Settings window moved from 8 toolbar tabs to a sidebar of pages; added colour,
+  type and layout tokens and shared components (`SettingsRow`, `InfoButton`, `CardSurface`,
+  `PillChip`, `EmptyStateView`, `SidebarItem`); General rebuilt on them as the exemplar, with
+  long help moved behind info buttons (issue #54, phase 1).
 - 2026-12-07: Moved OpenRouter Voice to `openai/gpt-transcribe` with retired OpenAI ids mapped to
   it (with or without the `openai/` prefix), updated FluidAudio to 0.18.5, and added Nemotron
   Unified as an opt-in on-device multilingual dictation model (issue #32). Settings' Download
