@@ -2066,20 +2066,10 @@ final class DictationViewModel: ObservableObject {
         suppressSimpleSidebarSync = previous
     }
 
+    /// Editable form: an emptied Header, Rules or Footer stays empty (issue #42). Defaults are
+    /// applied only when the prompt is composed, in `buildSimplePromptConfigurations()`.
     private func sanitizedSimpleSettings(_ settings: SimplePromptSettings, for kind: SimplePromptKind) -> SimplePromptSettings {
-        var sanitized = settings
-        if sanitized.rules.isEmpty {
-            sanitized.rules = SimpleModeDefaults.defaultRules(for: kind)
-        }
-        sanitized.rules = SimpleModeDefaults.migratingLegacyScreenContextTag(in: sanitized.rules)
-        if sanitized.header.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            sanitized.header = SimpleModeDefaults.systemHeader(for: kind)
-        }
-        if sanitized.footer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            sanitized.footer = SimpleModeDefaults.systemFooter(for: kind)
-        }
-        sanitized.footer = SimpleModeDefaults.migratingLegacyScreenContextTag(in: sanitized.footer)
-        return sanitized
+        SimpleModeDefaults.editableSettings(settings, for: kind)
     }
 
     private func applySimpleSettings(_ settings: SimplePromptSettings, for kind: SimplePromptKind) {
@@ -2322,7 +2312,9 @@ final class DictationViewModel: ObservableObject {
 
         let prompt = prompts.first(where: { $0.id == SimplePromptKind.dictation.promptID })
         let systemTemplate = prompt?.systemPrompt
-            ?? SimplePromptComposer.systemPrompt(settings: simpleDictationSettings)
+            ?? SimplePromptComposer.systemPrompt(
+                settings: SimpleModeDefaults.effectiveSettings(simpleDictationSettings, for: .dictation)
+            )
         let renderedSystem = systemTemplate
         let userMessage = PromptBuilder.buildUserMessage(
             transcription: trimmed,
@@ -2535,8 +2527,8 @@ final class DictationViewModel: ObservableObject {
     }
 
     private func buildSimplePromptConfigurations() -> [PromptConfiguration] {
-        let dictation = sanitizedSimpleSettings(simpleDictationSettings, for: .dictation)
-        let command = sanitizedSimpleSettings(simpleCommandSettings, for: .command)
+        let dictation = SimpleModeDefaults.effectiveSettings(simpleDictationSettings, for: .dictation)
+        let command = SimpleModeDefaults.effectiveSettings(simpleCommandSettings, for: .command)
         let voiceModel = Self.voiceModel(
             for: simpleVoiceEngine,
             openRouterModel: openRouterTranscriptionModel
@@ -4873,7 +4865,7 @@ final class DictationViewModel: ObservableObject {
         let prompt = prompts.first(where: { $0.id == SimplePromptKind.dictation.promptID })
         let system = prompt?.systemPrompt
             ?? SimplePromptComposer.systemPrompt(
-                settings: simpleDictationSettings
+                settings: SimpleModeDefaults.effectiveSettings(simpleDictationSettings, for: .dictation)
             )
         let userMessage = PromptBuilder.buildUserMessage(
             transcription: trimmed,
@@ -6245,19 +6237,8 @@ extension DictationViewModel {
                 }
                 AppLog.dictation.log("SimpleSettings: upgraded unedited default dictation rules")
             }
-            var sanitized = decoded
-            if sanitized.rules.isEmpty {
-                sanitized.rules = SimpleModeDefaults.defaultRules(for: kind)
-            }
-            sanitized.rules = SimpleModeDefaults.migratingLegacyScreenContextTag(in: sanitized.rules)
-            if sanitized.header.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                sanitized.header = SimpleModeDefaults.systemHeader(for: kind)
-            }
-            if sanitized.footer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                sanitized.footer = SimpleModeDefaults.systemFooter(for: kind)
-            }
-            sanitized.footer = SimpleModeDefaults.migratingLegacyScreenContextTag(in: sanitized.footer)
-            return sanitized
+            // An emptied part loads empty; its default applies when the prompt is composed.
+            return SimpleModeDefaults.editableSettings(decoded, for: kind)
         }
         return SimpleModeDefaults.settings(for: kind)
     }
