@@ -471,6 +471,9 @@ final class MeetingCoordinator: ObservableObject {
         selectedSessionID = sessions.first?.id
       }
       isLoadingSessions = false
+      #if DEBUG
+      startQASimulatedMeetingIfRequested()
+      #endif
       if MeetingDetectionPolicy.schedulingAllowed {
         await pollMeetingDetector()
       }
@@ -2864,3 +2867,80 @@ final class MeetingCoordinator: ObservableObject {
 private extension String {
   var nonEmpty: String? { isEmpty ? nil : self }
 }
+
+
+#if DEBUG
+// QA only: a scripted live meeting with test data, so the live transcript surfaces can be
+// exercised without capturing audio. Nothing is persisted and no audio is captured.
+extension MeetingCoordinator {
+  private static let qaSimulatedLines: [(MeetingAudioSource, String?, String)] = [
+    (.microphone, nil, "Morning everyone, shall we walk through the launch checklist?"),
+    (.systemAudio, "1", "Sounds good, I have the release notes draft open here."),
+    (.systemAudio, "2", "Before that, the staging build failed overnight on the export step."),
+    (.microphone, nil, "Right, was that the same timeout we saw on Tuesday?"),
+    (.systemAudio, "2", "Same symptom, different cause, the sample fixture was too large."),
+    (.systemAudio, "1", "I can trim the fixture after this call and rerun the pipeline."),
+    (.microphone, nil, "Great, then let's park it and go through the checklist items."),
+    (.systemAudio, "1", "First item is the onboarding copy, which marketing signed off."),
+    (.systemAudio, "2", "Second is the pricing page, still waiting on the final numbers."),
+    (.microphone, nil, "Who owns chasing those numbers, is that with finance this week?"),
+  ]
+
+  func startQASimulatedMeetingIfRequested() {
+    guard AppConfig.isQABuild,
+          AppConfig.defaults.bool(forKey: QADefaultsKey.simulatedLiveTranscript),
+          activeSessionID == nil else { return }
+    let session = MeetingSession(title: "QA simulated meeting", recordingStartedAt: Date())
+    replace(session)
+    selectedSessionID = session.id
+    activeSessionID = session.id
+    statusMessage = "QA simulated meeting"
+    AppLog.dictation.log("QASimulatedMeeting: started \(session.id.uuidString, privacy: .public)")
+    let sessionID = session.id
+    let seedTurns = max(0, AppConfig.defaults.integer(forKey: QADefaultsKey.simulatedSeedTurns))
+    Task { @MainActor [weak self] in
+      var time: TimeInterval = 0
+      var lineIndex = 0
+      for _ in 0..<seedTurns {
+        guard let self else { return }
+        let line = Self.qaSimulatedLines[lineIndex % Self.qaSimulatedLines.count]
+        time = self.qaCommitSimulatedLine(line, at: time, sessionID: sessionID)
+        lineIndex += 1
+      }
+      while let self, self.activeSessionID == sessionID, !Task.isCancelled {
+        let line = Self.qaSimulatedLines[lineIndex % Self.qaSimulatedLines.count]
+        lineIndex += 1
+        let words = line.2.split(separator: " ")
+        for count in 1...words.count {
+          try? await Task.sleep(for: .milliseconds(350))
+          guard self.activeSessionID == sessionID else { return }
+          self.liveTranscriptPreviews[line.0] = words.prefix(count).joined(separator: " ")
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        guard self.activeSessionID == sessionID else { return }
+        self.liveTranscriptPreviews.removeValue(forKey: line.0)
+        time = self.qaCommitSimulatedLine(line, at: time, sessionID: sessionID)
+        AppLog.dictation.log("QASimulatedMeeting: turn \(lineIndex, privacy: .public)")
+      }
+    }
+  }
+
+  private func qaCommitSimulatedLine(
+    _ line: (MeetingAudioSource, String?, String),
+    at time: TimeInterval,
+    sessionID: UUID
+  ) -> TimeInterval {
+    guard var current = session(withID: sessionID) else { return time }
+    let duration = Double(line.2.split(separator: " ").count) * 0.4
+    current.transcriptTokens.append(MeetingTranscriptToken(
+      source: line.0,
+      startTime: time,
+      endTime: time + duration,
+      text: " " + line.2,
+      speaker: line.1
+    ))
+    replace(current)
+    return time + duration + 0.5
+  }
+}
+#endif
