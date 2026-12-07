@@ -255,6 +255,11 @@ final class MCPHTTPConnection: @unchecked Sendable {
       }
     }
     guard let request else { return }
+    // Check again now the body is here: the token may have been regenerated meanwhile.
+    if let refusal = gate.check(request.head) {
+      respond(refusal)
+      return
+    }
     responding = true
     let handler = self.handler
     Task.detached(priority: .utility) { [weak self] in

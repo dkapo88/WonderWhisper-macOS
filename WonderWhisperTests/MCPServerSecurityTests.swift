@@ -82,6 +82,25 @@ struct MCPServerSecurityTests {
     #expect(await server.post(MCPTestServer.initialize, token: "wwmcp_new-token")?.status == 401)
   }
 
+  @Test func aBodyCompletedAfterRegenerateIsCheckedAgainstTheNewToken() async throws {
+    let server = try await MCPTestServer()
+    let raw = MCPRawHTTP.request(
+      port: server.port,
+      headers: MCPTestServer.jsonHeaders + [("Authorization", "Bearer \(MCPTestServer.token)")],
+      body: MCPTestServer.initialize)
+    let split = try #require(raw.range(of: Data("\r\n\r\n".utf8))).upperBound
+    let fd = try #require(MCPRawHTTP.connectSocket(port: server.port))
+    defer { close(fd) }
+    // The head passes with the current token; the body is held back until after Regenerate.
+    #expect(MCPRawHTTP.sendAll(fd, Data(raw[..<split])))
+    try await Task.sleep(nanoseconds: 200_000_000)
+    server.authenticator.setToken("wwmcp_new-token")
+    #expect(MCPRawHTTP.sendAll(fd, Data(raw[split...])))
+    let response = MCPRawHTTP.parse(MCPRawHTTP.readAll(fd))
+    #expect(response?.status == 401)
+    #expect(response?.text.contains("serverInfo") == false)
+  }
+
   @Test func constantTimeComparisonIsCorrectForEqualAndUnequalInputs() {
     #expect(MCPConstantTime.equal([1, 2, 3], [1, 2, 3]))
     #expect(!MCPConstantTime.equal([1, 2, 3], [1, 2, 4]))
