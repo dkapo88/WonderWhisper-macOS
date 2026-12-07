@@ -206,7 +206,10 @@ final class TranscriptContentView: NSView {
     textView.isEditable = false
     textView.isSelectable = false
     textView.drawsBackground = false
-    textView.textContainerInset = NSSize(width: 16, height: 12)
+    textView.textContainerInset = NSSize(
+      width: DesignTokens.Spacing.medium,
+      height: DesignTokens.Spacing.small
+    )
     textView.isVerticallyResizable = true
     textView.isHorizontallyResizable = false
     textView.textContainer?.widthTracksTextView = true
@@ -246,7 +249,7 @@ final class TranscriptContentView: NSView {
     hasRendered = true
     currentText = text
 
-    let displayText = text.isEmpty ? "Listening..." : text
+    let displayText = text.isEmpty ? "Listening…" : text
     let attrString = NSAttributedString(string: displayText, attributes: Self.textAttributes)
 
     textView.textStorage?.setAttributedString(attrString)
@@ -266,7 +269,7 @@ final class TranscriptContentView: NSView {
     let textHeight = layoutManager.usedRect(for: textContainer).height
 
     // Add padding and constrain
-    let totalHeight = textHeight + 24 // 12pt padding top + bottom
+    let totalHeight = textHeight + DesignTokens.Spacing.small * 2 // inset top + bottom
     return min(max(60, totalHeight), 200) // Min 60, max 200
   }
 }
