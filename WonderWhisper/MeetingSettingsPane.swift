@@ -54,8 +54,7 @@ struct MeetingSettingsPane: View {
           Text(engine.displayName).tag(engine)
         }
       } label: {
-        Text("Engine")
-        Text(coordinator.transcriptionEngine.detail)
+        SettingsRowLabel(title: "Engine", info: coordinator.transcriptionEngine.detail)
       }
       .disabled(coordinator.activeSessionID != nil || coordinator.isStarting)
 
@@ -95,34 +94,37 @@ struct MeetingSettingsPane: View {
         text: $coordinator.userName,
         prompt: Text(MeetingSpeakerDirectory.defaultUserName)
       ) {
-        Text("Your name")
-        Text("Your microphone's label in transcripts and notes.")
+        SettingsRowLabel(title: "Your name", subtitle: "Labels your side of the transcript.")
       }
       Picker(selection: $coordinator.microphoneGateMode) {
         ForEach(MeetingMicrophoneGateMode.allCases) { mode in
           Text(mode.displayName).tag(mode)
         }
       } label: {
-        Text("Microphone noise gate")
-        Text(coordinator.microphoneGateMode.detail)
+        SettingsRowLabel(
+          title: "Microphone noise gate",
+          info: coordinator.microphoneGateMode.detail
+            + " Everything on your microphone is you, so the gate keeps silence and background "
+            + "sound off your side; the saved audio is never gated. Mute in the meeting window "
+            + "when you mute on the call. The gate applies from the next meeting."
+        )
       }
-      Toggle(isOn: $coordinator.localSpeakerPassEnabled) {
-        Text("Tell call voices apart on this Mac")
-        Text("After a Parakeet meeting, with an on-device model. Cloud engines do this live.")
-      }
-      Toggle(isOn: $coordinator.speakerNameSuggestionsEnabled) {
-        Text("Suggest names for unnamed speakers")
-        Text("Finds names said in the meeting with the summary model. You accept each one.")
-      }
+      SettingsToggleRow(
+        "Tell call voices apart on this Mac",
+        subtitle: "After Parakeet meetings.",
+        info: "Runs an on-device model after a Parakeet meeting; it downloads the first time it "
+          + "runs. Cloud engines do this live.",
+        isOn: $coordinator.localSpeakerPassEnabled
+      )
+      SettingsToggleRow(
+        "Suggest names for unnamed speakers",
+        subtitle: "You accept each one.",
+        info: "Finds names said in the meeting with the summary model. Needs AI notes on.",
+        isOn: $coordinator.speakerNameSuggestionsEnabled
+      )
       .disabled(!coordinator.generateMeetingNotes)
     } header: {
       Text("Speakers")
-    } footer: {
-      Text("Everything on your microphone is you, so the noise gate keeps silence and background "
-        + "sound off your side; the saved audio is never gated. Mute in the meeting window when "
-        + "you mute on the call. The gate applies from the next meeting. The on-device model "
-        + "downloads the first time it runs. Name suggestions need AI notes on.")
-        .settingsFootnote()
     }
   }
 
@@ -130,20 +132,23 @@ struct MeetingSettingsPane: View {
 
   private var detectionSection: some View {
     Section {
-      Toggle(isOn: $coordinator.automaticDetectionEnabled) {
-        Text("Start automatically when a call begins")
-        Text("Watches the trigger apps below for an active call.")
-      }
-      Toggle(isOn: $coordinator.meetingOverlayEnabled) {
-        Text("Show meeting companion")
-        Text("Floating transcript, context, and notes window while recording.")
-      }
+      SettingsToggleRow(
+        "Start automatically when a call begins",
+        subtitle: "Watches the trigger apps below.",
+        isOn: $coordinator.automaticDetectionEnabled
+      )
+      SettingsToggleRow(
+        "Show meeting companion",
+        subtitle: "A floating window while recording.",
+        info: "Shows the live transcript, context and notes.",
+        isOn: $coordinator.meetingOverlayEnabled
+      )
     } header: {
-      Text("Detection")
-    } footer: {
-      Text("Manual meetings capture your microphone and all Mac audio. Automatic meetings only "
-        + "capture system audio from the detected call app.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Detection",
+        info: "Manual meetings capture your microphone and all Mac audio. Automatic meetings "
+          + "only capture system audio from the detected call app."
+      )
     }
   }
 
@@ -179,7 +184,7 @@ struct MeetingSettingsPane: View {
         }
       }
 
-      LabeledContent {
+      SettingsRow("Add by bundle ID") {
         HStack(spacing: DesignTokens.Spacing.xSmall) {
           TextField("Bundle ID", text: $customTriggerBundleID, prompt: Text("com.example.app"))
             .labelsHidden()
@@ -190,8 +195,6 @@ struct MeetingSettingsPane: View {
             .disabled(trimmedCustomBundleID.isEmpty)
             .accessibilityLabel("Add bundle ID")
         }
-      } label: {
-        Text("Add by bundle ID")
       }
 
       HStack {
@@ -199,9 +202,11 @@ struct MeetingSettingsPane: View {
         Button("Restore Defaults") { coordinator.restoreDefaultTriggerRules() }
       }
     } header: {
-      HStack {
-        Text("Trigger apps")
-        Spacer()
+      SettingsSectionTitle(
+        "Trigger apps",
+        info: "Google Meet browsers still need an active Meet window, and Slack needs a Huddle. "
+          + "Other apps start a meeting when they use the microphone."
+      ) {
         Button {
           coordinator.refreshLiveMicrophoneApplications()
         } label: {
@@ -212,10 +217,6 @@ struct MeetingSettingsPane: View {
         .help("Look for apps using the microphone now")
         .accessibilityLabel("Refresh apps using the microphone")
       }
-    } footer: {
-      Text("Google Meet browsers still need an active Meet window, and Slack needs a Huddle. "
-        + "Other apps start a meeting when they use the microphone.")
-        .settingsFootnote()
     }
   }
 
@@ -247,41 +248,40 @@ struct MeetingSettingsPane: View {
 
   private var notesSection: some View {
     Section {
-      Toggle(isOn: $coordinator.generateMeetingNotes) {
-        Text("Generate notes after each meeting")
-        Text("Writes a summary with OpenRouter when the meeting ends.")
-      }
+      SettingsToggleRow(
+        "Generate notes after each meeting",
+        subtitle: "Summarises with OpenRouter.",
+        isOn: $coordinator.generateMeetingNotes
+      )
       if coordinator.generateMeetingNotes {
         ModelPickerRow(
           title: "Summary model",
           selection: $coordinator.noteModel,
           favoriteModels: favoriteModels
         )
-        LabeledContent {
+        SettingsRow("Summary prompt", subtitle: "Shapes the generated notes.") {
           Button("Edit…") {
             summaryPromptDraft = coordinator.notePrompt
             showingSummaryPromptEditor = true
           }
           .accessibilityLabel("Edit meeting summary prompt")
-        } label: {
-          Text("Summary prompt")
-          Text("Structure and emphasis of generated notes.")
         }
       }
     } header: {
-      Text("AI notes")
-    } footer: {
-      Text("When on, the finished transcript and your manual notes are sent to OpenRouter.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "AI notes",
+        info: "When on, the finished transcript and your manual notes are sent to OpenRouter."
+      )
     }
   }
 
   private var liveContextSection: some View {
     Section {
-      Toggle(isOn: $coordinator.liveObsidianContextEnabled) {
-        Text("Search Obsidian during meetings")
-        Text("Surfaces related notes from your vault in the companion.")
-      }
+      SettingsToggleRow(
+        "Search Obsidian during meetings",
+        subtitle: "Shows related notes in the companion.",
+        isOn: $coordinator.liveObsidianContextEnabled
+      )
       if coordinator.liveObsidianContextEnabled {
         ModelPickerRow(
           title: "Context model",
@@ -290,11 +290,11 @@ struct MeetingSettingsPane: View {
         )
       }
     } header: {
-      Text("Live context")
-    } footer: {
-      Text("The vault is searched locally. A short recent transcript window and matching note "
-        + "excerpts are sent to OpenRouter.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Live context",
+        info: "The vault is searched locally. A short recent transcript window and matching "
+          + "note excerpts are sent to OpenRouter."
+      )
     }
   }
 
@@ -323,10 +323,11 @@ struct MeetingSettingsPane: View {
         onChoose: coordinator.chooseObsidianExportFolder,
         onClear: coordinator.clearObsidianExportFolder
       )
-      Toggle(isOn: $coordinator.automaticallyExportToObsidian) {
-        Text("Export automatically")
-        Text("Saves each finished meeting as a Markdown note.")
-      }
+      SettingsToggleRow(
+        "Export automatically",
+        subtitle: "Saves each meeting as a Markdown note.",
+        isOn: $coordinator.automaticallyExportToObsidian
+      )
     } header: {
       Text("Obsidian")
     }
@@ -346,13 +347,13 @@ struct MeetingSettingsPane: View {
         }
       }
     } header: {
-      Text("Webhooks")
-    } footer: {
-      Text("When a meeting note finishes, WonderWhisper POSTs it as JSON (the same Markdown as "
-        + "the Obsidian export, or just the summary) to every enabled webhook, retrying up to 5 "
-        + "times, optionally split into several requests. Endpoints and their Keychain secrets "
-        + "stay on this Mac.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Webhooks",
+        info: "When a meeting note finishes, WonderWhisper POSTs it as JSON (the same Markdown "
+          + "as the Obsidian export, or just the summary) to every enabled webhook, retrying up "
+          + "to 5 times, optionally split into several requests. Endpoints and their Keychain "
+          + "secrets stay on this Mac."
+      )
     }
   }
 
@@ -419,9 +420,11 @@ struct MeetingSettingsPane: View {
           }
         }
       }
-    } footer: {
-      Text("Only delivery results are kept, never the note content, secrets or header values.")
-        .settingsFootnote()
+    } header: {
+      SettingsSectionTitle(
+        "Delivery history",
+        info: "Only delivery results are kept, never the note content, secrets or header values."
+      )
     }
   }
 }

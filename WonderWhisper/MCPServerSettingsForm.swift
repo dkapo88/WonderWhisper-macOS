@@ -29,10 +29,11 @@ struct MCPServerSettingsForm: View {
 
   private var serverSection: some View {
     Section {
-      Toggle(isOn: Binding(get: { controller.isEnabled }, set: controller.setEnabled)) {
-        Text("Enable MCP server")
-        Text("Agents can list, read and search your meetings. They can't change anything.")
-      }
+      SettingsToggleRow(
+        "Enable MCP server",
+        subtitle: "Agents can read meetings, not change them.",
+        isOn: Binding(get: { controller.isEnabled }, set: controller.setEnabled)
+      )
 
       LabeledContent("Status") {
         HStack(spacing: DesignTokens.Spacing.xSmall) {
@@ -43,7 +44,11 @@ struct MCPServerSettingsForm: View {
         }
       }
 
-      LabeledContent {
+      SettingsRow(
+        "Port",
+        subtitle: portError ?? "This Mac only.",
+        info: "Listens on 127.0.0.1. Default \(MCPServerController.defaultPort)."
+      ) {
         HStack(spacing: DesignTokens.Spacing.xSmall) {
           TextField("Port", text: $portText)
             .labelsHidden()
@@ -54,9 +59,6 @@ struct MCPServerSettingsForm: View {
             Button("Apply", action: applyPort)
           }
         }
-      } label: {
-        Text("Port")
-        Text(portError ?? "Listens on this Mac only (127.0.0.1). Default \(MCPServerController.defaultPort).")
       }
 
       LabeledContent("Local URL") {
@@ -70,11 +72,12 @@ struct MCPServerSettingsForm: View {
         }
       }
     } header: {
-      Text("MCP server")
-    } footer: {
-      Text("Off by default. When off, nothing listens. Meeting notes and transcripts are read "
-        + "only; agents can't record, edit, delete or send anything.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "MCP server",
+        info: "Lets agents list, read and search your meetings. Off by default; when off, "
+          + "nothing listens. Notes and transcripts are read only; agents can't record, edit, "
+          + "delete or send anything."
+      )
     }
   }
 
@@ -116,7 +119,7 @@ struct MCPServerSettingsForm: View {
 
   private var tokenSection: some View {
     Section {
-      LabeledContent {
+      SettingsRow("Access token", info: "Agents send it as Authorization: Bearer <token>.") {
         HStack(spacing: DesignTokens.Spacing.xSmall) {
           if let token = controller.token {
             Text(isTokenRevealed ? token : MCPToken.masked(token))
@@ -131,9 +134,6 @@ struct MCPServerSettingsForm: View {
             StatusBadge(.warning, "No token")
           }
         }
-      } label: {
-        Text("Access token")
-        Text("Agents send it as Authorization: Bearer <token>.")
       }
 
       if let error = controller.tokenError {
@@ -152,11 +152,11 @@ struct MCPServerSettingsForm: View {
           Text("The current token stops working at once. Give your agents the new one.")
         }
     } header: {
-      Text("Access")
-    } footer: {
-      Text("The token is kept in your Keychain. Anyone with it can read your meetings, so "
-        + "only give it to agents you trust.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Access",
+        info: "The token is kept in your Keychain. Anyone with it can read your meetings, so "
+          + "only give it to agents you trust."
+      )
     }
   }
 
@@ -164,7 +164,13 @@ struct MCPServerSettingsForm: View {
 
   private var remoteSection: some View {
     Section {
-      LabeledContent {
+      SettingsRow(
+        "Tailscale hostname",
+        subtitle: controller.tailscaleHostnameIsInvalid
+          ? "That isn't a valid hostname."
+          : "Optional.",
+        info: "Allows requests that Tailscale Serve forwards from this name."
+      ) {
         TextField("Tailscale hostname", text: $hostnameText,
                   prompt: Text("your-mac.your-tailnet.ts.net"))
           .labelsHidden()
@@ -172,11 +178,6 @@ struct MCPServerSettingsForm: View {
           .frame(width: 260)
           .onSubmit { controller.setTailscaleHostname(hostnameText) }
           .onChange(of: hostnameText) { _, value in controller.setTailscaleHostname(value) }
-      } label: {
-        Text("Tailscale hostname")
-        Text(controller.tailscaleHostnameIsInvalid
-          ? "That isn't a valid hostname."
-          : "Optional. Allows requests that Tailscale Serve forwards from this name.")
       }
 
       if let remoteURL = controller.remoteURL {
@@ -193,12 +194,12 @@ struct MCPServerSettingsForm: View {
         }
       }
     } header: {
-      Text("Remote access")
-    } footer: {
-      Text("For agents on your other devices, run Tailscale Serve on this Mac to forward "
-        + "https://<hostname> to port \(String(controller.port)). WonderWhisper doesn't "
-        + "change your Tailscale settings. Only devices on your tailnet can reach it.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Remote access",
+        info: "For agents on your other devices, run Tailscale Serve on this Mac to forward "
+          + "https://<hostname> to port \(String(controller.port)). WonderWhisper doesn't "
+          + "change your Tailscale settings. Only devices on your tailnet can reach it."
+      )
     }
   }
 
@@ -221,9 +222,6 @@ struct MCPServerSettingsForm: View {
   private var helpSection: some View {
     Section {
       VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
-        Text("Add WonderWhisper to your agent as a Streamable HTTP MCP server with the URL "
-          + "above and the access token in the Authorization header. For example:")
-          .settingsFootnote()
         Text(exampleConfig)
           .font(.caption.monospaced())
           .textSelection(.enabled)
@@ -238,12 +236,15 @@ struct MCPServerSettingsForm: View {
           Button("Copy Example") { controller.copyToPasteboard(exampleConfig) }
             .accessibilityLabel("Copy example configuration")
         }
-        Text("Replace <your-token> with the access token. Tools: list_meetings, get_meeting, "
-          + "search_meetings.")
-          .settingsFootnote()
       }
     } header: {
-      Text("How to connect")
+      SettingsSectionTitle(
+        "How to connect",
+        info: "Add WonderWhisper to your agent as a Streamable HTTP MCP server with the URL "
+          + "above and the access token in the Authorization header, as in this example. "
+          + "Replace <your-token> with the access token. Tools: list_meetings, get_meeting, "
+          + "search_meetings."
+      )
     }
   }
 }

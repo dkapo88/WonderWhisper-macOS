@@ -88,8 +88,7 @@ struct TranscriptionSettingsPane: View {
           }
         }
       } label: {
-        Text("Model")
-        Text(choice.detail)
+        SettingsRowLabel(title: "Model", info: choice.detail)
       }
 
       if let credit = choice.parakeetModel?.credit {
@@ -105,15 +104,18 @@ struct TranscriptionSettingsPane: View {
           Text(option.displayName).tag(option.code)
         }
       } label: {
-        Text("Language")
-        Text("Used by Grok STT and local Qwen3-ASR. Auto-detect sends no language hint.")
+        SettingsRowLabel(
+          title: "Language",
+          subtitle: "For Grok STT and Qwen.",
+          info: "Auto-detect sends no language hint."
+        )
       }
     } header: {
-      Text("Dictation model")
-    } footer: {
-      Text("Changing the model during a dictation applies from the next one. On-device "
-        + "meetings always use Parakeet Unified.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Dictation model",
+        info: "Changing the model during a dictation applies from the next one. On-device "
+          + "meetings always use Parakeet Unified."
+      )
     }
   }
 
@@ -130,7 +132,7 @@ struct TranscriptionSettingsPane: View {
         }
       }
 
-      LabeledContent {
+      SettingsRow("Model ID", subtitle: "Any OpenRouter speech-to-text model.") {
         HStack(spacing: DesignTokens.Spacing.xSmall) {
           TextField(
             "Model ID",
@@ -155,9 +157,6 @@ struct TranscriptionSettingsPane: View {
           .help("Reload OpenRouter voice models")
           .accessibilityLabel("Reload OpenRouter voice models")
         }
-      } label: {
-        Text("Model ID")
-        Text("Type any OpenRouter speech-to-text model ID.")
       }
     } header: {
       Text("OpenRouter voice")
@@ -193,11 +192,11 @@ struct TranscriptionSettingsPane: View {
         onSave: vm.saveSonioxApiKey
       )
     } header: {
-      Text("Cloud API keys")
-    } footer: {
-      Text("Keys are stored in your macOS Keychain. OpenRouter voice uses the OpenRouter key "
-        + "in Settings → Models.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Cloud API keys",
+        info: "Keys are stored in your macOS Keychain. OpenRouter voice uses the OpenRouter key "
+          + "in Settings → Models."
+      )
     }
   }
 
@@ -212,18 +211,20 @@ struct TranscriptionSettingsPane: View {
 
   private var parakeetSection: some View {
     Section {
-      Toggle(isOn: $parakeetVocabularyBoosting) {
-        Text("Boost vocabulary")
-        Text(vocabularyBoostingDetail)
-      }
+      SettingsToggleRow(
+        "Boost vocabulary",
+        subtitle: vocabularyBoostingDetail,
+        isOn: $parakeetVocabularyBoosting
+      )
 
       if parakeetVocabularyBoosting {
-        LabeledContent("Vocabulary model") {
-          ctcStatus
-        }
-
-        LabeledContent {
+        SettingsRow(
+          "Vocabulary model",
+          subtitle: ParakeetVocabularyBoosting.ctcApproximateDownloadSize,
+          info: "Parakeet CTC 110M. Downloads automatically on first use if missing."
+        ) {
           HStack(spacing: DesignTokens.Spacing.xSmall) {
+            ctcStatus
             Button("Show in Finder") {
               let dir = ParakeetVocabularyBoosting.ctcModelDirectory
               let exists = FileManager.default.fileExists(atPath: dir.path)
@@ -237,10 +238,6 @@ struct TranscriptionSettingsPane: View {
             }
             .disabled(isDownloadingCtc || !ParakeetManager.isLinked)
           }
-        } label: {
-          Text("Vocabulary model files")
-          Text("\(ParakeetVocabularyBoosting.ctcApproximateDownloadSize). Parakeet CTC 110M. "
-            + "Downloads automatically on first use if missing.")
         }
 
         if let ctcDownloadError {
@@ -248,12 +245,12 @@ struct TranscriptionSettingsPane: View {
         }
       }
     } header: {
-      Text("Parakeet vocabulary (on-device)")
-    } footer: {
-      Text("Vocabulary boosting applies to English (Bark Clean and Unified) dictation and to "
-        + "Parakeet meetings, where corrections land in the final transcript when the meeting "
-        + "ends. It adds a short on-device pass. Meetings always use Unified.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Parakeet vocabulary",
+        info: "Vocabulary boosting applies to English (Bark Clean and Unified) dictation and to "
+          + "Parakeet meetings, where corrections land in the final transcript when the meeting "
+          + "ends. It adds a short on-device pass. Meetings always use Unified."
+      )
     }
   }
 
@@ -261,8 +258,7 @@ struct TranscriptionSettingsPane: View {
     VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
       Text("New recommended model: \(ParakeetModelKind.barkClean.displayName)")
         .font(.headline)
-      Text("Bark Clean removes ums, false starts and repeated words as you dictate. "
-        + "Your current choice stays selected until you switch.")
+      Text("Removes ums, false starts and repeated words. Your model stays until you switch.")
         .settingsFootnote()
       HStack(spacing: DesignTokens.Spacing.xSmall) {
         Button("Use Bark Clean") {
@@ -282,10 +278,9 @@ struct TranscriptionSettingsPane: View {
   private var vocabularyBoostingDetail: String {
     let count = vocabularyTermCount
     if count == 0 {
-      return "Add names on the Vocabulary page to boost them in Parakeet transcripts."
+      return "Add names on the Vocabulary page first."
     }
-    return "Rescores Parakeet transcripts toward your \(count) Vocabulary "
-      + (count == 1 ? "term." : "terms.")
+    return "Favours your \(count) Vocabulary " + (count == 1 ? "term." : "terms.")
   }
 
   @ViewBuilder private var ctcStatus: some View {
@@ -302,16 +297,18 @@ struct TranscriptionSettingsPane: View {
 
   private var qwenSection: some View {
     Section {
-      Toggle(isOn: $injectQwenVocabulary) {
-        Text("Inject vocabulary into Qwen")
-        Text("Sends Vocabulary names into the decoder. Turn off if Qwen appends the list; "
-          + "spelling correction still runs.")
-      }
+      SettingsToggleRow(
+        "Inject vocabulary into Qwen",
+        subtitle: "Turn off if Qwen appends the list.",
+        info: "Sends Vocabulary names into the decoder. Spelling correction still runs.",
+        isOn: $injectQwenVocabulary
+      )
     } header: {
-      Text("Qwen3-ASR 0.6B (on-device)")
-    } footer: {
-      Text("Qwen decodes the recording after you stop. Dictation only; not used for meetings.")
-        .settingsFootnote()
+      SettingsSectionTitle(
+        "Qwen3-ASR 0.6B",
+        info: "On-device. Qwen decodes the recording after you stop. Dictation only; not used "
+          + "for meetings."
+      )
     }
   }
 

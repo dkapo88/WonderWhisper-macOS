@@ -21,7 +21,7 @@ struct BeeperSettingsForm: View {
     Section {
       Toggle("Enable Beeper voice send", isOn: $vm.beeperEnabled)
 
-      LabeledContent {
+      SettingsRow("API URL", info: "Beeper Desktop API usually runs locally on port 23373.") {
         TextField(
           "API URL",
           text: $vm.beeperBaseURLString,
@@ -30,14 +30,12 @@ struct BeeperSettingsForm: View {
         .labelsHidden()
         .textFieldStyle(.roundedBorder)
         .frame(width: 260)
-      } label: {
-        Text("API URL")
-        Text("Beeper Desktop API usually runs locally on port 23373.")
       }
 
       APIKeyRow(
         title: "Access token",
         alias: AppConfig.beeperAccessTokenAlias,
+        detail: "From Beeper Desktop's Approved connections.",
         onSave: vm.saveBeeperAccessToken
       )
 
@@ -62,10 +60,6 @@ struct BeeperSettingsForm: View {
       }
     } header: {
       ExperimentalTitle(title: "Beeper")
-    } footer: {
-      Text("Create a token in Beeper Desktop under Settings → Integrations → Approved "
-        + "connections. WonderWhisper only sends to the chats listed below.")
-        .settingsFootnote()
     }
   }
 
@@ -74,7 +68,7 @@ struct BeeperSettingsForm: View {
   private var chatsSection: some View {
     Section {
       if vm.beeperChats.isEmpty {
-        Text("No chats yet. Add a chat ID and give it a label.")
+        Text("No chats yet.")
           .foregroundStyle(.secondary)
       } else {
         ForEach($vm.beeperChats) { $entry in
@@ -82,9 +76,12 @@ struct BeeperSettingsForm: View {
         }
       }
     } header: {
-      HStack {
-        Text("Chats")
-        Spacer()
+      SettingsSectionTitle(
+        "Chats",
+        info: "Create the access token in Beeper Desktop under Settings → Integrations → "
+          + "Approved connections. WonderWhisper only sends to these chats. Checked chats are "
+          + "monitored for replies; the starred chat receives new voice messages."
+      ) {
         Button {
           vm.beeperChats.append(BeeperChatEntry())
         } label: {
@@ -93,10 +90,6 @@ struct BeeperSettingsForm: View {
         .buttonStyle(.borderless)
         .controlSize(.small)
       }
-    } footer: {
-      Text("Checked chats are monitored for replies. The default chat receives new voice "
-        + "messages.")
-        .settingsFootnote()
     }
   }
 
@@ -160,14 +153,16 @@ struct BeeperSettingsForm: View {
 
   private var sendingSection: some View {
     Section {
-      Toggle(isOn: $vm.beeperPostProcessingEnabled) {
-        Text("LLM post-processing")
-        Text("Clean the transcript with the Dictation prompt before sending.")
-      }
-      Toggle(isOn: $vm.beeperClipboardContextEnabled) {
-        Text("Include copied text")
-        Text("Attach recently copied text to the message as context.")
-      }
+      SettingsToggleRow(
+        "LLM post-processing",
+        subtitle: "Cleans up with the Dictation prompt.",
+        isOn: $vm.beeperPostProcessingEnabled
+      )
+      SettingsToggleRow(
+        "Include copied text",
+        subtitle: "Attaches recently copied text.",
+        isOn: $vm.beeperClipboardContextEnabled
+      )
       NumberStepperRow(
         title: "Copied text freshness",
         value: $vm.beeperClipboardTimeoutSeconds,
@@ -183,10 +178,11 @@ struct BeeperSettingsForm: View {
 
   private var repliesSection: some View {
     Section {
-      Toggle(isOn: $vm.beeperResponseMonitoringEnabled) {
-        Text("Show response window")
-        Text("Watch Beeper after sending and show the first incoming reply.")
-      }
+      SettingsToggleRow(
+        "Show response window",
+        subtitle: "Shows the first reply after sending.",
+        isOn: $vm.beeperResponseMonitoringEnabled
+      )
       if vm.beeperResponseMonitoringEnabled {
         NumberStepperRow(
           title: "Check for replies every",
@@ -194,7 +190,10 @@ struct BeeperSettingsForm: View {
           range: 2...60,
           unit: "s"
         )
-        LabeledContent {
+        SettingsRow(
+          "Ignore replies containing",
+          info: "Comma-separated. Skips intermediate tool-call messages."
+        ) {
           TextField(
             "Ignore replies containing",
             text: $vm.beeperResponseFilterKeywords,
@@ -203,18 +202,15 @@ struct BeeperSettingsForm: View {
           .labelsHidden()
           .textFieldStyle(.roundedBorder)
           .frame(width: 220)
-        } label: {
-          Text("Ignore replies containing")
-          Text("Comma-separated. Skips intermediate tool-call messages.")
         }
       }
-      Toggle(isOn: $vm.beeperSuppressWhenChatAppFrontmost) {
-        Text("Don't show when Telegram or Beeper is focused")
-        Text("You're likely already reading the reply there.")
-      }
+      SettingsToggleRow(
+        "Don't show when Telegram or Beeper is focused",
+        isOn: $vm.beeperSuppressWhenChatAppFrontmost
+      )
       NumberStepperRow(
         title: "Response window text size",
-        subtitle: "Applies to newly opened response windows.",
+        subtitle: "Applies to new windows.",
         value: $vm.responseWindowFontSize,
         range: 11...28,
         unit: "pt"
@@ -228,7 +224,7 @@ struct BeeperSettingsForm: View {
 
   private var activitySection: some View {
     Section {
-      LabeledContent {
+      SettingsRow("Try it", subtitle: "Set the shortcut in Shortcuts.") {
         HStack(spacing: DesignTokens.Spacing.small) {
           if vm.beeperIsSending {
             ProgressView().controlSize(.small)
@@ -246,9 +242,6 @@ struct BeeperSettingsForm: View {
           }
           .disabled(!vm.beeperEnabled || vm.beeperIsSending)
         }
-      } label: {
-        Text("Try it")
-        Text("Set the Beeper shortcut in Settings → Shortcuts.")
       }
 
       if !vm.beeperLastSentText.isEmpty {
