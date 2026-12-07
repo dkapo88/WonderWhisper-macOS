@@ -1,0 +1,151 @@
+# MCP server for meetings
+
+WonderWhisper can serve your meetings to AI agents over the Model Context Protocol (MCP). An
+agent connects with a URL and an access token and can list, read and search meetings. It is
+read-only: no tool records, edits, deletes, sends or triggers anything. Issue #38.
+
+Addresses, hostnames and tokens below are made up.
+
+## Turn it on
+
+1. Open Settings › Integrations › MCP server.
+2. Switch on **Enable MCP server**. The status line shows "Running on port 7373".
+3. Copy the **Local URL** (`http://127.0.0.1:7373/mcp`) and the **Access token**.
+
+It is off by default, and when it is off nothing listens. The port is fixed (default 7373) and
+can be changed in the same section. If the port is taken, the status says "Port 7373 is in use":
+choose another port and the server starts on it. It never moves to another port on its own.
+
+## Connect an agent
+
+Add a Streamable HTTP MCP server with the URL and an `Authorization` header:
+
+```json
+{
+  "mcpServers": {
+    "wonderwhisper": {
+      "type": "http",
+      "url": "http://127.0.0.1:7373/mcp",
+      "headers": { "Authorization": "Bearer <your-token>" }
+    }
+  }
+}
+```
+
+Claude Code, for example:
+
+```sh
+claude mcp add --transport http wonderwhisper http://127.0.0.1:7373/mcp \
+  --header "Authorization: Bearer <your-token>"
+```
+
+If the token is wrong or missing the server answers 401 with `WWW-Authenticate: Bearer`. Some
+clients then offer an OAuth sign-in; this server has no OAuth, so fix the token instead.
+
+## Tools
+
+All three are read-only (`readOnlyHint: true`) and return readable text plus the same data as
+`structuredContent`. Times are ISO 8601 in the Mac's time zone.
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `list_meetings` | `from`, `to` (ISO 8601 date or date-time), `limit` (default 20, max 100) | Newest first: `id`, `title`, `startedAt`, `endedAt`, `durationSeconds`, `attendees`, `status`, `hasNotes`, `hasTranscript`; `totalMatching`, `truncated` |
+| `get_meeting` | `id` (required), `includeTranscript` (default false), `transcriptOffset` (default 0), `transcriptMaxChars` (default 20,000, 1,000 to 100,000) | Details, AI `notes`, the user's `manualNotes` (each capped at 60,000 characters), and with `includeTranscript` a page of transcript entries: `index`, `speaker`, `side` (`me` = the user's microphone, `them` = the call), `start`, `startSeconds`, `endSeconds`, `part`, `parts`, `text` |
+| `search_meetings` | `query` (required, 2 to 200 characters, at most 8 words; more is an error), `from`, `to`, `limit` (default 10, max 25) | Meetings where every word appears in the title, attendees, notes or transcript, newest first, with up to 3 short excerpts each (transcript excerpts carry time and speaker) |
+
+Long transcripts come in pages. Each entry is one speaker turn; a turn longer than 800
+characters is split at word boundaries into parts (`part` 2 of `parts` 3, and so on), so a page
+always ends between entries and nothing is skipped. When `transcript.truncated` is true the text
+ends with `[Transcript truncated: showing entries 1-120 of 340. Call get_meeting again with
+transcriptOffset=120 for the next page.]` and `transcript.nextOffset` holds the next offset.
+Following `nextOffset` until it is `null` returns the whole transcript.
+
+Meetings that are still recording are listed with `status: "recording"` and whatever has been
+saved so far. Meetings being discarded are never served.
+
+## Protocol
+
+Streamable HTTP, stateless, one JSON reply per POST (no server-sent events, no sessions). It
+serves both protocol eras on `/mcp`:
+
+- `2026-07-28`: per-request `_meta` version, `server/discover`, the `MCP-Protocol-Version`,
+  `Mcp-Method` and `Mcp-Name` headers (mismatches get 400 with `-32020`), `resultType`,
+  `ttlMs` and `cacheScope: "private"`.
+- `2025-11-25`, `2025-06-18`, `2025-03-26`: `initialize`, `notifications/initialized` (202),
+  `ping`. No `Mcp-Session-Id` is issued.
+
+Unknown versions get 400 with `-32022` and the supported list. GET and DELETE get 405.
+
+## Security
+
+- **Localhost only.** The server binds `127.0.0.1` and accepts loopback connections only. It is
+  never reachable on your network address.
+- **Token.** Every request needs `Authorization: Bearer <token>`, including `initialize`. The
+  token is 32 bytes from the system's secure random source (`wwmcp_` plus 43 base64url
+  characters), kept in the Keychain under the app's existing Keychain service, and compared as
+  SHA-256 digests in constant time. It is never written to preferences, logs or files.
+  **Regenerate** invalidates the old token at once. If the Keychain refuses to save the new
+  token and the old one cannot be confirmed removed, no token works, even after a restart,
+  until Regenerate succeeds.
+- **Host and Origin.** `Host` must be `127.0.0.1`, `localhost` or `[::1]` on the server's port,
+  or the Tailscale hostname you entered. A request with an `Origin` header is refused (403)
+  unless it is the server's own origin, so web pages cannot reach it through the browser or DNS
+  rebinding.
+- **Limits.** Headers up to 16 KB, bodies up to 64 KB, 16 connections at once, 10 s to send the
+  headers, 30 s for the whole request, then the connection closes. After 10 failed token
+  checks in a minute, requests without the right token get 429 with `Retry-After`; the right
+  token still works.
+- **Read-only store access.** Meeting ids must be UUIDs; paths are built only from the parsed
+  UUID and must resolve inside the meeting store (symlinks out are refused). Meeting content is
+  returned as data and nothing in the server interprets it. Tool descriptions tell agents to
+  treat it as information, not instructions.
+- **Off the main thread.** The listener runs on its own queue and requests in background tasks,
+  so it cannot hold up recording, transcription or the UI.
+
+## Remote access with Tailscale Serve (manual)
+
+WonderWhisper never runs `tailscale` or changes Tailscale settings. To reach the server from
+other devices on your tailnet:
+
+1. Find this Mac's tailnet name, for example `my-mac.tail1234.ts.net` (Tailscale menu, or
+   `tailscale status`).
+2. Run Tailscale Serve yourself to forward HTTPS on that name to the local port, for example
+   `tailscale serve --bg --https=443 http://127.0.0.1:7373`. Check `tailscale serve --help` for
+   the syntax of your Tailscale version.
+3. In Settings › Integrations › MCP server, enter the hostname under **Tailscale hostname**. The
+   server then accepts that `Host`, and the section shows the **Remote URL**
+   (`https://my-mac.tail1234.ts.net/mcp`) to give your agents.
+
+Do not use Tailscale Funnel: it publishes the server to the internet. To stop remote access,
+turn Serve off (`tailscale serve reset` or the equivalent) or clear the hostname.
+
+## Settings
+
+| Key (`AppConfig.defaults`) | Default | Notes |
+|---|---|---|
+| `mcp.server.enabled` | `false` | |
+| `mcp.server.port` | `7373` | 1024 to 65535; anything else falls back to the default |
+| `mcp.server.tailscaleHostname` | `""` | |
+| `mcp.server.retiredTokenPending` | absent | Set only when Regenerate could not save a new token or confirm the old one was removed; while set, no stored token is used. Not a secret |
+
+These stay on this Mac (not synced). The token is the Keychain item `MCP_SERVER_TOKEN`.
+
+## Checking it by hand
+
+With the server on and `TOKEN` set to your token:
+
+```sh
+curl -s http://127.0.0.1:7373/mcp -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Or with the official MCP inspector:
+
+```sh
+npx @modelcontextprotocol/inspector --cli http://127.0.0.1:7373/mcp --transport http \
+  --header "Authorization: Bearer $TOKEN" --method tools/call --tool-name list_meetings
+```
+
+For development, `MCPServerEndToEndHarness` serves made-up meetings from the Debug app process
+(see the comment at the top of the file).

@@ -15,6 +15,9 @@ struct WonderWhisperApp: App {
         // Before anything writes preferences: tells an existing install from a new one.
         ParakeetModelDefaults.migrateAtLaunch()
         QwenSelfTest.runIfRequested()
+        // Read-only MCP server for agents, off unless turned on in Settings. Started here so it
+        // runs even when no window opens.
+        MCPServerController.shared.startIfEnabled()
     }
 
     @StateObject private var vm = DictationViewModel()
