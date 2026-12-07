@@ -220,6 +220,10 @@ final class InsertionService: DictationTextInserting {
     }
 
     private func synthesizeCmdV() {
+        guard AccessibilityTrust.canPostSyntheticEvents() else {
+            AppLog.insertion.error("Insertion: skipped Cmd+V, Accessibility not trusted (no-prompt mode)")
+            return
+        }
         AppLog.insertion.log("Insertion: synthesizing Cmd+V")
         suppressSyntheticPasteHotkeys()
         let src = CGEventSource(stateID: .hidSystemState)

@@ -382,6 +382,7 @@ private extension ScreenContextService {
     }
 
     func synthesizeCmdC() {
+        guard AccessibilityTrust.canPostSyntheticEvents() else { return }
         let src = CGEventSource(stateID: .hidSystemState)
         let keyC: CGKeyCode = CGKeyCode(kVK_ANSI_C)
         let down = CGEvent(keyboardEventSource: src, virtualKey: keyC, keyDown: true)
