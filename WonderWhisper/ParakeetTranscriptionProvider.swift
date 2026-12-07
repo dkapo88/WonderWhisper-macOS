@@ -425,7 +425,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         let started = DictationClock.now()
         let runner = prewarmRunner
         switch kind {
-        case .unified:
+        case .unified, .nemotronUnified:
             guard let mgr = unifiedManager else { return }
             await boosting.exclusive {
                 if let runner { await runner(kind); return }
@@ -481,7 +481,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
 
     private func isLoaded(_ kind: ParakeetModelKind) -> Bool {
         switch kind {
-        case .unified: return unifiedManager != nil
+        case .unified, .nemotronUnified: return unifiedManager != nil
         case .ultra, .barkClean: return asrManager != nil
         }
     }
@@ -544,8 +544,8 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
             switch kind {
             case .ultra, .barkClean:
                 try await loadTdtModel(kind: kind)
-            case .unified:
-                try await loadUnifiedModel()
+            case .unified, .nemotronUnified:
+                try await loadUnifiedModel(kind: kind)
             }
         }
         loadedKind = kind
@@ -555,10 +555,12 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     /// Frees every backend except a resident `kind`. Ultra and Bark Clean share `asrManager`,
     /// so switching between them releases the other TDT model too.
     private func unloadOtherBackend(keeping kind: ParakeetModelKind) async {
-        if loadedKind != kind || kind == .unified {
+        if loadedKind != kind || kind.usesUnifiedBackend {
             await releaseTdtManager()
         }
-        if kind != .unified {
+        // Unified and Nemotron Unified share `unifiedManager`, so switching between them
+        // releases the other one.
+        if !kind.usesUnifiedBackend || (loadedKind != nil && loadedKind != kind) {
             unifiedManager = nil
         }
     }
@@ -616,19 +618,21 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         publishRuntime()
     }
 
-    private func loadUnifiedModel() async throws {
+    private func loadUnifiedModel(kind: ParakeetModelKind) async throws {
+        guard let family = kind.unifiedFamily else { throw ProviderError.notImplemented }
         let baseDir = ParakeetManager.modelsDirectory
-        let unifiedDir = ParakeetManager.modelDirectory(for: .unified)
-        log.notice("[Parakeet] ensureModelsLoaded (unified) dir=\(unifiedDir.path, privacy: .public)")
-        AppLog.dictation.log("[Parakeet] ensureModelsLoaded (unified) dir=\(unifiedDir.path)")
+        let unifiedDir = ParakeetManager.modelDirectory(for: kind)
+        let name = kind.rawValue
+        log.notice("[Parakeet] ensureModelsLoaded (\(name, privacy: .public)) dir=\(unifiedDir.path, privacy: .public)")
+        AppLog.dictation.log("[Parakeet] ensureModelsLoaded (\(name)) dir=\(unifiedDir.path)")
         // int8 encoder (default): identical WER to fp16, half the download.
-        let mgr = UnifiedAsrManager()
+        let mgr = UnifiedAsrManager(config: UnifiedConfig(family: family))
         // Downloads the "offline" (full-attention 15 s) variant if missing,
         // then loads it. `baseDir` is the FluidAudio/Models root; the manager
         // appends the repo folder itself.
-        try await mgr.loadModels(to: baseDir, progressHandler: downloadProgressHandler(for: .unified))
+        try await mgr.loadModels(to: baseDir, progressHandler: downloadProgressHandler(for: kind))
         unifiedManager = mgr
-        AppLog.dictation.log("[Parakeet] unified manager loaded")
+        AppLog.dictation.log("[Parakeet] unified manager loaded kind=\(name)")
     }
 
     func transcribe(fileURL: URL, settings: TranscriptionSettings) async throws -> String {
@@ -659,6 +663,15 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
             }
             lastInferenceAt = DictationClock.now()
             handleBoostingOutcome(outcome, manager: mgr)
+            return text
+        case .nemotronUnified:
+            guard let mgr = unifiedManager else { throw ProviderError.notImplemented }
+            // Vocabulary boosting uses an English CTC model, so it is not applied here. The
+            // decode is still serialised with the prewarm through the same lock.
+            let text = try await boosting.exclusiveThrowing {
+                try await self.transcribeUnified(mgr: mgr, fileURL: fileURL)
+            }
+            lastInferenceAt = DictationClock.now()
             return text
         case .ultra:
             guard let mgr = asrManager else { throw ProviderError.notImplemented }

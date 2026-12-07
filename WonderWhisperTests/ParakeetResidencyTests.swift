@@ -24,7 +24,7 @@ struct ParakeetResidencyTests {
       loads.append(kind)
       if held { await withCheckedContinuation { waiters.append($0) } }
       switch kind {
-      case .unified: return .unified(UnifiedAsrManager())
+      case .unified, .nemotronUnified: return .unified(UnifiedAsrManager())
       case .ultra, .barkClean: return .tdt(AsrManager())
       }
     }
