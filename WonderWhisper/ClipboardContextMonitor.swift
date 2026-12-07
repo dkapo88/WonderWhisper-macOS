@@ -3,7 +3,6 @@ import AppKit
 
 actor ClipboardContextMonitor {
     private static let activePollingIntervalNanoseconds: UInt64 = 1_000_000_000
-    private static let inactivePollingIntervalNanoseconds: UInt64 = 5_000_000_000
 
     private var lastChangeCount: Int = -1
     private var lastCapturedText: String?
@@ -25,8 +24,9 @@ actor ClipboardContextMonitor {
         startMonitorIfNeeded()
     }
 
+    /// Polls the pasteboard (macOS has no change notification) only while enabled.
     func setMonitoringEnabled(_ enabled: Bool) async {
-        startMonitorIfNeeded()
+        defer { startMonitorIfNeeded() }
         guard isMonitoringEnabled != enabled else { return }
         isMonitoringEnabled = enabled
         if enabled {
@@ -99,7 +99,7 @@ actor ClipboardContextMonitor {
     }
 
     private func startMonitorIfNeeded() {
-        guard monitorTask == nil else { return }
+        guard monitorTask == nil, isMonitoringEnabled else { return }
         monitorTask = Task { [weak self] in
             await self?.runMonitor()
         }
@@ -107,13 +107,12 @@ actor ClipboardContextMonitor {
 
     private func runMonitor() async {
         lastChangeCount = await readChangeCount()
-        while !Task.isCancelled {
-            let interval = isMonitoringEnabled
-                ? Self.activePollingIntervalNanoseconds
-                : Self.inactivePollingIntervalNanoseconds
-            try? await Task.sleep(nanoseconds: interval)
+        // Disabling ends the loop; enabling starts a new one.
+        defer { monitorTask = nil }
+        while !Task.isCancelled, isMonitoringEnabled {
+            try? await Task.sleep(nanoseconds: Self.activePollingIntervalNanoseconds)
             expireStaleCapture()
-            guard isMonitoringEnabled else { continue }
+            guard isMonitoringEnabled else { break }
             let changeCount = await readChangeCount()
             guard changeCount != lastChangeCount else { continue }
             lastChangeCount = changeCount
