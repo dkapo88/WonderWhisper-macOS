@@ -14,6 +14,10 @@ struct LocalModelStatusRow: View {
     let current = status.status(for: model)
     LabeledContent {
       HStack(spacing: DesignTokens.Spacing.xSmall) {
+        // Short, settled states sit beside the buttons; progress and errors get their own row.
+        if isInline(current) {
+          badge(for: current)
+        }
         if current.offersDownload {
           Button(current.isRetry ? "Retry" : "Download") {
             status.download(model)
@@ -24,11 +28,12 @@ struct LocalModelStatusRow: View {
         }
       }
     } label: {
-      Text("Status")
-      Text(sizeDetail)
+      SettingsRowLabel(title: "Status", subtitle: sizeDetail, info: statusInfo)
     }
 
-    badge(for: current)
+    if !isInline(current) {
+      badge(for: current)
+    }
 
     if case .parakeet(let kind) = model, let fallback = status.fallback(for: kind) {
       StatusBadge(.warning, "Dictation uses \(fallback.shortName) until \(kind.shortName) is downloaded.")
@@ -68,7 +73,7 @@ struct LocalModelStatusRow: View {
         Text("Loading \(model.displayName)…").settingsFootnote()
       }
     case .ready:
-      StatusBadge(.ok, model == .qwen ? "Loaded and ready" : "Ready")
+      StatusBadge(.ok, "Ready")
     case .loadFailed(let message):
       StatusBadge(.error, "Couldn't load \(model.displayName): \(message)")
     }
@@ -82,20 +87,28 @@ struct LocalModelStatusRow: View {
     }
   }
 
-  private var notDownloadedText: String {
-    switch model {
-    case .parakeet(let kind):
-      // With a downloaded stand-in, the fallback line below says what dictation runs instead.
-      if status.fallback(for: kind) != nil { return "Not downloaded." }
-      return "Not downloaded. Downloads on your first dictation, or download now."
-    case .qwen: return "Not downloaded."
+  private func isInline(_ current: LocalModelStatus) -> Bool {
+    switch current {
+    case .notDownloaded, .downloaded, .ready: return true
+    default: return false
     }
   }
 
-  private var downloadedText: String {
+  private var notDownloadedText: String { "Not downloaded" }
+
+  private var downloadedText: String { "Downloaded" }
+
+  /// What the short badges leave out. With a downloaded stand-in, the fallback line below the
+  /// row says what dictation runs instead.
+  private var statusInfo: String {
     switch model {
-    case .parakeet: return "Downloaded, not loaded yet."
-    case .qwen: return "Downloaded. Loads when you dictate."
+    case .parakeet(let kind):
+      if status.fallback(for: kind) != nil {
+        return "Downloaded models load when you dictate."
+      }
+      return "If you don't download it now, it downloads on your first dictation. Downloaded "
+        + "models load when you dictate."
+    case .qwen: return "Downloaded models load when you dictate."
     }
   }
 
