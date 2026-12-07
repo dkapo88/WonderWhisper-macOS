@@ -1573,10 +1573,7 @@ final class DictationViewModel: ObservableObject {
     // Request Accessibility permission (AX) so we can install a non-listen-only event tap.
     // Returns true if trusted (either already or after prompting), false otherwise.
     private func requestAccessibilityTrustIfNeeded() -> Bool {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        let opts: CFDictionary = [key: true] as CFDictionary
-        let trusted = AXIsProcessTrustedWithOptions(opts)
-        return trusted
+        AccessibilityTrust.requestIfNeeded()
     }
 
     // MARK: - Global Escape interceptor (CGEventTap)
