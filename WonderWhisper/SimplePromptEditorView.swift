@@ -253,7 +253,8 @@ struct SimplePromptEditorView: View {
   /// An empty part is not sent empty: its default applies when the prompt is used.
   private func emptyPlaceholder(for part: PromptPart) -> String {
     let restore = part == .rules ? "Restore Default Rules" : "Restore Default"
-    return "Empty, so the default \(part.rawValue.lowercased()) is used.\n"
+    let name = part == .rules ? "rules are" : "\(part.rawValue.lowercased()) is"
+    return "Empty, so the default \(name) used.\n"
       + "Type a replacement, or choose \(restore) to edit the default."
   }
 
