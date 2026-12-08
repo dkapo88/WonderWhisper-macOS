@@ -160,7 +160,8 @@ struct OpenRouterHTTPClient {
 
         let model: String
         let messages: [Message]
-        let temperature: Double
+        /// Left out of the JSON when nil: newer reasoning models reject any `temperature`.
+        let temperature: Double?
         let provider: ProviderOptions?
         let reasoning: ReasoningOptions?
         /// Only set for `streamChat`; left out of the JSON otherwise, so existing requests are
@@ -170,7 +171,7 @@ struct OpenRouterHTTPClient {
         init(
             model: String,
             messages: [Message],
-            temperature: Double,
+            temperature: Double?,
             provider: ProviderOptions?,
             reasoning: ReasoningOptions? = nil,
             stream: Bool? = nil
@@ -182,10 +183,64 @@ struct OpenRouterHTTPClient {
             self.reasoning = reasoning
             self.stream = stream
         }
+
+        func with(temperature: Double?, stream: Bool?) -> ChatRequest {
+            ChatRequest(
+                model: model,
+                messages: messages,
+                temperature: temperature,
+                provider: provider,
+                reasoning: reasoning,
+                stream: stream
+            )
+        }
+    }
+
+    /// The request as sent: `temperature` left out when this model already rejected it.
+    private func encoded(_ body: ChatRequest, for url: URL) throws -> Data {
+        let data = try JSONEncoder().encode(body)
+        guard body.temperature != nil,
+              ChatTemperatureSupport.rejects(url: url, model: body.model) else { return data }
+        return try Self.removingTemperature(from: data)
+    }
+
+    /// The same encoded request without `temperature`; every other field is kept as sent.
+    static func removingTemperature(from data: Data) throws -> Data {
+        guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return data
+        }
+        object.removeValue(forKey: "temperature")
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+
+    /// An HTTP 400 whose body mentions `temperature`, to a request that sent one: retried once
+    /// without it. A false positive costs one extra request and then surfaces that one's error.
+    private struct TemperatureRejected: Error {}
+
+    private static func checkTemperatureRejection(status: Int, body: Data, request: Data) throws {
+        let sent = (try? JSONSerialization.jsonObject(with: request)) as? [String: Any]
+        guard status == 400, sent?["temperature"] != nil,
+              String(decoding: body, as: UTF8.self).range(of: "temperature", options: .caseInsensitive) != nil
+        else { return }
+        throw TemperatureRejected()
     }
 
     // Non-streaming chat
     func postChat(to url: URL, body: ChatRequest, timeout: TimeInterval) async throws -> Data {
+        let request = try encoded(body, for: url)
+        do {
+            return try await sendChat(to: url, body: request, timeout: timeout)
+        } catch is TemperatureRejected {
+            let data = try await sendChat(
+                to: url, body: Self.removingTemperature(from: request), timeout: timeout
+            )
+            // Remembered only once the request without it has worked.
+            ChatTemperatureSupport.markRejected(url: url, model: body.model)
+            return data
+        }
+    }
+
+    private func sendChat(to url: URL, body: Data, timeout: TimeInterval) async throws -> Data {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -193,10 +248,10 @@ struct OpenRouterHTTPClient {
         req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
         req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
         req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
-        let enc = JSONEncoder()
-        req.httpBody = try enc.encode(body)
-        let (data, resp) = try await Self.session.data(for: req)
+        req.httpBody = body
+        let (data, resp) = try await (customSession ?? Self.session).data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            try Self.checkTemperatureRejection(status: http.statusCode, body: data, request: body)
             throw ProviderError.http(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "<no body>")
         }
         return data
@@ -205,38 +260,25 @@ struct OpenRouterHTTPClient {
     /// Streaming chat (server-sent events). Yields each piece of the answer's text as it
     /// arrives. Cancelling the consuming task cancels the request.
     func streamChat(to url: URL, body: ChatRequest, timeout: TimeInterval) -> AsyncThrowingStream<String, Error> {
-        let streamingBody = ChatRequest(
-            model: body.model,
-            messages: body.messages,
-            temperature: body.temperature,
-            provider: body.provider,
-            reasoning: body.reasoning,
-            stream: true
-        )
+        let streamingBody = body.with(temperature: body.temperature, stream: true)
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
-                    req.httpMethod = "POST"
-                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
-                    req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
-                    req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
-                    req.httpBody = try JSONEncoder().encode(streamingBody)
-                    let (bytes, resp) = try await Self.session.bytes(for: req)
-                    if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                        var data = Data()
-                        for try await byte in bytes {
-                            data.append(byte)
-                            if data.count >= 4_096 { break }
-                        }
-                        throw ProviderError.http(
-                            status: http.statusCode,
-                            body: OpenRouterStreamParser.errorMessage(in: data)
+                    let request = try encoded(streamingBody, for: url)
+                    let bytes: URLSession.AsyncBytes
+                    var retried = false
+                    do {
+                        bytes = try await openStream(to: url, body: request, timeout: timeout)
+                    } catch is TemperatureRejected {
+                        // Only the HTTP status is retried, before any text has been yielded.
+                        retried = true
+                        bytes = try await openStream(
+                            to: url, body: Self.removingTemperature(from: request), timeout: timeout
                         )
                     }
                     try await OpenRouterStreamParser.relay(bytes.lines) { continuation.yield($0) }
+                    // Remembered only once the answer without it has finished.
+                    if retried { ChatTemperatureSupport.markRejected(url: url, model: body.model) }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -244,6 +286,36 @@ struct OpenRouterHTTPClient {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// Sends the streaming request and returns its body once the status is a success.
+    private func openStream(
+        to url: URL,
+        body: Data,
+        timeout: TimeInterval
+    ) async throws -> URLSession.AsyncBytes {
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
+        req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
+        req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
+        req.httpBody = body
+        let (bytes, resp) = try await (customSession ?? Self.session).bytes(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            var data = Data()
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count >= 4_096 { break }
+            }
+            try Self.checkTemperatureRejection(status: http.statusCode, body: data, request: body)
+            throw ProviderError.http(
+                status: http.statusCode,
+                body: OpenRouterStreamParser.errorMessage(in: data)
+            )
+        }
+        return bytes
     }
 
     struct TranscriptionRequest: Encodable {

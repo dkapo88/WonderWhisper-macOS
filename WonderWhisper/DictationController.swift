@@ -212,6 +212,9 @@ actor DictationController {
                 if let qwen = transcriber as? QwenASRTranscriptionProvider {
                     Task { await qwen.warmUp() }
                 }
+                if let nano = transcriber as? CohereNanoTranscriptionProvider {
+                    Task { await nano.warmUp() }
+                }
 
                 if let soniox = transcriber as? SonioxStreamingProvider {
                     await soniox.updateSettings(transcriberSettings)
