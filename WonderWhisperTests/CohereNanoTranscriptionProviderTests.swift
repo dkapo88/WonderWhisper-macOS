@@ -197,6 +197,29 @@ struct CohereNanoTranscriptionProviderTests {
     #expect(await !provider.isLoaded)
   }
 
+  @Test func unloadDuringALoadDiscardsTheLoadedModel() async {
+    let recorder = Recorder()
+    let gate = FakeClock()
+    let provider = CohereNanoTranscriptionProvider(
+      directory: Self.scratch,
+      filesPresent: { _ in true },
+      loader: { _ in
+        await recorder.noteLoad()
+        await gate.sleep(0)
+        return CohereNanoEngine { _, _ in "" }
+      },
+      keepResidentSeconds: { nil },
+      idleSleep: { _ in }
+    )
+    let warming = Task { await provider.warmUp() }
+    await waitUntil { await gate.requested.count == 1 }
+    await provider.unload(reason: "deselected")
+    await gate.elapse()
+    await warming.value
+    #expect(await !provider.isLoaded)
+    #expect(await provider.statusSnapshot() == CohereNanoRuntimeSnapshot())
+  }
+
   @Test func statusShowsLoadAndDownloadStates() {
     let resolve = { (present: Bool, nano: CohereNanoRuntimeSnapshot) in
       LocalModelStatus.resolve(

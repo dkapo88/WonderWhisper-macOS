@@ -57,6 +57,8 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
   private var idleUnloadTask: Task<Void, Never>?
   /// Bumped on every restart or cancel of the idle clock, so a stale timer never unloads.
   private var idleToken = 0
+  /// Bumped by `unload`, so a load that was in flight is not kept once it finishes.
+  private var loadGeneration = 0
 
   init(
     directory: URL = CohereNanoTranscriptionProvider.modelDirectory,
@@ -187,9 +189,12 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
     let directory = self.directory
     let task = Task { try await loader(directory) }
     loadTask = task
+    let generation = loadGeneration
     let started = DictationClock.now()
     do {
       let loaded = try await task.value
+      // Unloaded while loading (deselected, memory pressure): serve this caller, keep nothing.
+      guard generation == loadGeneration else { return loaded }
       loadTask = nil
       engine = loaded
       failure = nil
@@ -198,6 +203,7 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
       AppLog.dictation.log("[CohereNano] load done loadMs=\(ms)")
       return loaded
     } catch {
+      guard generation == loadGeneration else { throw error }
       loadTask = nil
       failure = error.localizedDescription
       throw error
@@ -237,6 +243,10 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
   /// Releases the model now (idle timeout, or another engine was chosen).
   func unload(reason: String) {
     cancelIdleUnload()
+    if loadTask != nil {
+      loadGeneration += 1
+      loadTask = nil
+    }
     guard engine != nil else { return }
     engine = nil
     log.notice("[CohereNano] unload reason=\(reason, privacy: .public)")
