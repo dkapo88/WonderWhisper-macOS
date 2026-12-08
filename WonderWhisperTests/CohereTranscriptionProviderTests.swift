@@ -110,6 +110,24 @@ struct CohereTranscriptionProviderTests {
     #expect(badJSON.requestCount == 1)
   }
 
+  @Test func recordingOverTheUploadLimitFailsBeforeAnyRequest() async throws {
+    // 27 MB, as in QA: about 14 minutes at 16 kHz mono 16-bit. A sparse file, so it is cheap.
+    let big = FileManager.default.temporaryDirectory.appendingPathComponent("cohere-\(UUID().uuidString).wav")
+    #expect(FileManager.default.createFile(atPath: big.path, contents: Data()))
+    defer { try? FileManager.default.removeItem(at: big) }
+    let handle = try FileHandle(forWritingTo: big)
+    try handle.truncate(atOffset: 27_000_044)
+    try handle.close()
+
+    let stub = CohereStub([(200, Data(#"{"text":"x"}"#.utf8))])
+    await #expect(throws: CohereTranscriptionError.recordingTooLong(bytes: 27_000_044)) {
+      _ = try await Self.provider(stub: stub).transcribe(fileURL: big, settings: Self.settings())
+    }
+    #expect(stub.requestCount == 0)
+    let message = CohereTranscriptionError.recordingTooLong(bytes: 0).localizedDescription
+    #expect(message.contains("25 MB") && message.contains("13 minutes"))
+  }
+
   // MARK: - Helpers
 
   private static func provider(stub: CohereStub, key: String? = "co-test-key") -> CohereTranscriptionProvider {

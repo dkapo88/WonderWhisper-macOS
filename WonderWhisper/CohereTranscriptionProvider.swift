@@ -1,15 +1,35 @@
 import Foundation
 import OSLog
 
+enum CohereTranscriptionError: LocalizedError, Equatable {
+  case recordingTooLong(bytes: Int)
+
+  var errorDescription: String? {
+    "This recording is too long for Cohere Transcribe, which accepts up to 25 MB (about "
+      + "13 minutes of dictation). It is kept in History: switch engine and reprocess it there."
+  }
+}
+
 /// Batch transcription through Cohere Transcribe 2 (`cohere-transcribe-2.0` and
 /// `cohere-transcribe-2.0-nano`). The API has no streaming, no prompt and no custom
 /// vocabulary, so vocabulary terms are never sent. Only the fields in Cohere's API
 /// reference are sent (`model`, `language`, `file`); the response is `{"text": ...}`.
 final class CohereTranscriptionProvider: TranscriptionProvider {
   private let client: CohereHTTPClient
+  private let maxFileBytes: Int
 
-  init(client: CohereHTTPClient) {
+  /// Cohere's documented limit is 25 MB per request; at 16 kHz mono 16-bit that is about 13 min.
+  static let requestLimitBytes = 25_000_000
+  /// Room for the boundaries, the `model` and `language` parts and the part headers.
+  static let multipartOverheadBytes = 4_096
+
+  init(
+    client: CohereHTTPClient,
+    maxFileBytes: Int = CohereTranscriptionProvider.requestLimitBytes
+      - CohereTranscriptionProvider.multipartOverheadBytes
+  ) {
     self.client = client
+    self.maxFileBytes = maxFileBytes
   }
 
   /// Languages Cohere Transcribe 2 accepts as an ISO-639-1 code. Anything else is sent as
@@ -47,6 +67,13 @@ final class CohereTranscriptionProvider: TranscriptionProvider {
     )
     if let key = cacheKey, let cached = TranscriptionCache.shared.lookup(key) {
       return cached
+    }
+
+    // Fail before reading or uploading anything the API would reject with 413.
+    let bytes = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    guard bytes <= maxFileBytes else {
+      AppLog.dictation.log("Cohere transcription skipped: \(bytes, privacy: .public) bytes over limit")
+      throw CohereTranscriptionError.recordingTooLong(bytes: bytes)
     }
 
     let data = try Data(contentsOf: fileURL)
