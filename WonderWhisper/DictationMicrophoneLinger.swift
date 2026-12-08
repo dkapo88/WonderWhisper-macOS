@@ -49,7 +49,7 @@ final class DictationMicrophoneLinger<Engine: AnyObject> {
   private var held: (engine: Engine, key: Key)?
   private var generation = 0
   private var observers: [(NotificationCenter, NSObjectProtocol)] = []
-  private var settingsSnapshot: [String?] = []
+  private var settingsSnapshot: [NSObject?] = []
 
   init(
     queue: DispatchQueue,
@@ -115,8 +115,9 @@ final class DictationMicrophoneLinger<Engine: AnyObject> {
     observers.removeAll()
   }
 
-  private func snapshot() -> [String?] {
-    Self.settingsKeys.map { key in defaults.object(forKey: key).map { String(describing: $0) } }
+  /// The stored values themselves (priorities are JSON `Data`, compared byte for byte).
+  private func snapshot() -> [NSObject?] {
+    Self.settingsKeys.map { key in defaults.object(forKey: key) as? NSObject }
   }
 
   private func observe() {

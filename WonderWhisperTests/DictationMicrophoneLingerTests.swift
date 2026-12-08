@@ -123,6 +123,15 @@ struct DictationMicrophoneLingerTests {
     #expect(h.stopped.count == 1)
   }
 
+  @Test func reorderedPrioritiesOfTheSameSizeRelease() throws {
+    let h = try Harness()
+    h.defaults.set(Data("[\"test-a\",\"test-b\"]".utf8), forKey: "audio.input.priorities")
+    h.onQueue { h.linger.hold(FakeEngine(), key: Self.headset, seconds: 30) }
+    h.defaults.set(Data("[\"test-b\",\"test-a\"]".utf8), forKey: "audio.input.priorities")
+    h.queue.sync {}
+    #expect(h.stopped.count == 1)
+  }
+
   @Test func releasedEngineStopsOnceAndObserversAreGone() throws {
     let h = try Harness()
     let first = FakeEngine()
