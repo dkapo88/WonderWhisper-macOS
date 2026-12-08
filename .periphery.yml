@@ -25,8 +25,15 @@ retain_objc_annotated: true
 # decoded but never read still has to round-trip, so it is not dead.
 retain_codable_properties: true
 
+# Stored properties of Equatable / Hashable types (cache keys, change stamps) are read by the
+# synthesized == and hash(into:), which the index does not record as reads. Covers Hashable too.
+retain_equatable_properties: true
+
 # SwiftUI previews only run in Xcode's canvas.
 retain_swift_ui_previews: true
+
+# `public` in a single app target is an access-level style question, not dead code.
+disable_redundant_public_analysis: true
 
 relative_results: true
 disable_update_check: true
