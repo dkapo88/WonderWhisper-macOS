@@ -359,6 +359,8 @@ final class MeetingCoordinator: ObservableObject {
 
   /// The user muted the meeting microphone: what it hears is recorded but not transcribed.
   @Published private(set) var isMicrophoneMuted = false
+  /// Shown in the meeting overlay while call audio is not being recorded.
+  @Published private(set) var captureWarning: String?
   private var microphoneMuteRecorder: MeetingMicrophoneMuteRecorder?
 
   private let store: MeetingSessionStore
@@ -684,6 +686,7 @@ final class MeetingCoordinator: ObservableObject {
     seenContextTerms.removeAll()
     liveTranscriptPreviews.removeAll()
     liveAudioLevels.removeAll()
+    captureWarning = nil
     overlayMinimizedSessionID = nil
     await persist(session)
     isStopping = false
@@ -1892,6 +1895,7 @@ final class MeetingCoordinator: ObservableObject {
     automaticCandidate = candidate
     liveTranscriptPreviews.removeAll()
     liveAudioLevels.removeAll()
+    captureWarning = nil
     overlayMinimizedSessionID = nil
     // A mute still on when an earlier run ended (a crash) ends with that run.
     let earlierMutes = resumePlan.map {
@@ -2003,6 +2007,12 @@ final class MeetingCoordinator: ObservableObject {
           Task { @MainActor [weak self] in
             guard let self, self.acceptsRecordingCallback(sessionID, runID: runID) else { return }
             self.handleCaptureError(error)
+          }
+        },
+        onSystemAudioLost: { [weak self] lost in
+          Task { @MainActor [weak self] in
+            guard let self, self.acceptsRecordingCallback(sessionID, runID: runID) else { return }
+            self.handleSystemAudioLost(lost, sessionID: sessionID)
           }
         }
       )
@@ -2506,6 +2516,29 @@ final class MeetingCoordinator: ObservableObject {
     Task { [weak self] in
       await self?.stopMeeting(expectedRunID: runID)
     }
+  }
+
+  /// The call audio tap could not be rebuilt after an output change or wake. The microphone
+  /// keeps recording; the saved meeting notes the gap, and the overlay says so while it lasts.
+  private func handleSystemAudioLost(_ lost: Bool, sessionID: UUID) {
+    guard !isStopping, activeSessionID == sessionID else { return }
+    guard lost else {
+      captureWarning = nil
+      let engine = session(withID: sessionID)?.transcriptionEngine ?? transcriptionEngine
+      statusMessage = "Recording meeting • \(engine.normalized.recordingLabel)"
+      return
+    }
+    captureWarning = "Call audio isn't recording after an audio device change. "
+      + "Your microphone still is."
+    let message = "Call audio was interrupted by an audio device change; "
+      + "that stretch is silent in the recording."
+    if var session = session(withID: sessionID), session.errorMessage == nil {
+      session.errorMessage = message
+      replace(session)
+      schedulePersist(session)
+    }
+    lastError = message
+    statusMessage = "Recording microphone • call audio lost"
   }
 
   private func recordIngestionWarning(_ error: Error, for sessionID: UUID, runID: UUID) {

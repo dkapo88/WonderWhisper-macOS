@@ -513,6 +513,9 @@ private struct MeetingOverlayView: View {
         let previewSources = MeetingAudioSource.allCases.filter {
           !(coordinator.liveTranscriptPreviews[$0] ?? "").isEmpty
         }
+        if let warning = coordinator.captureWarning {
+          MeetingCompanionStatusRow(text: warning)
+        }
         if blocks.isEmpty, previewSources.isEmpty {
           MeetingCompanionStatusRow(text: "Listening…")
         }
