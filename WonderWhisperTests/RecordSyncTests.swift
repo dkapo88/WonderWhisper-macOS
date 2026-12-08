@@ -351,6 +351,37 @@ struct RecordSyncTests {
     #expect(await b.engine.state.published.count >= 200)
   }
 
+  /// The state (tens of MB with meetings) is written, and the lists updated, only on a change.
+  @Test func anUnchangedPassWritesNoStateAndSendsNoImports() async throws {
+    let world = SyncWorld()
+    let a = world.mac("Mac A"), b = world.mac("Mac B")
+    let id = a.create("first")
+    b.create("own")
+    _ = await a.engine.sync()
+    let sends = Locked(0)
+    let pass = { await b.engine.sync { _ in sends.with { $0 += 1 } } }
+    _ = await pass()
+    #expect(sends.get == 1)
+
+    let stateURL = b.directory.appendingPathComponent("state.json")
+    try FileManager.default.removeItem(at: stateURL)
+    _ = await pass()
+    #expect(!FileManager.default.fileExists(atPath: stateURL.path))
+    #expect(sends.get == 1)
+
+    a.edit(id, "edited")
+    _ = await a.engine.sync()
+    _ = await pass()
+    #expect(FileManager.default.fileExists(atPath: stateURL.path))
+    #expect(sends.get == 2)
+
+    await b.engine.resendImports()
+    _ = await pass()
+    #expect(sends.get == 3)
+    b.relaunch()
+    #expect(await b.engine.importedRecords.map(\.record) == [Note(text: "edited")])
+  }
+
   @MainActor
   @Test func meetingsFromAnotherMacAreBrowsableWithNoLocalMeetings() {
     let root = SyncWorld.temporaryDirectory().appendingPathComponent("Meetings")

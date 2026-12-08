@@ -339,14 +339,13 @@ final class MeetingCaptureService: NSObject {
     configuration.queueDepth = 1
     configuration.capturesAudio = false
     configuration.captureMicrophone = true
+    // On System default, a detected call records from the microphone the call app uses, so Me
+    // is the voice the call hears (for example AirPods picked inside Zoom). A chosen device wins.
     let inputSelection = AudioInputSelection.load()
-    Self.applyMicrophone(inputSelection, to: configuration)
-    // As dictation does: a microphone at half input volume is too quiet for the transcriber.
-    // Unlike dictation this does not depend on the voice processing setting: meeting capture
-    // never uses voice processing, so there is no automatic gain control to defer to.
-    DispatchQueue.global(qos: .userInitiated).async {
-      _ = AudioDeviceManager.raiseInputVolumeIfNeeded(for: inputSelection)
-    }
+    let callScope = includedApplicationScope
+    Self.applyMicrophone(inputSelection, callScope: callScope, to: configuration)
+    let usesCallMicrophone = inputSelection == .systemDefault && callScope != nil
+      && configuration.microphoneCaptureDeviceID != nil
 
     prepareRecording(
       directory: directory,
@@ -371,10 +370,13 @@ final class MeetingCaptureService: NSObject {
 
     do {
       var isFirstStream = true
-      try await startStream { [weak self] in
+      let makeStream: () throws -> MeetingCaptureStream = { [weak self] in
         guard let self else { throw CancellationError() }
-        // A replacement looks up the microphone again (a chosen one may have gone).
-        if !isFirstStream { Self.applyMicrophone(AudioInputSelection.load(), to: configuration) }
+        // A replacement looks up the microphone again (a chosen one may have gone), keeping the
+        // call app's microphone when that is what the meeting records.
+        if !isFirstStream {
+          Self.applyMicrophone(AudioInputSelection.load(), callScope: callScope, to: configuration)
+        }
         isFirstStream = false
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         if !self.isSystemTapCapturing {
@@ -387,6 +389,29 @@ final class MeetingCaptureService: NSObject {
           sampleHandlerQueue: self.microphoneQueue
         )
         return stream
+      }
+      let fellBack = try await startStream(
+        using: makeStream,
+        fallBack: usesCallMicrophone ? {
+          // The call app's microphone failed to start: this start uses System default, and a
+          // later restart looks the call app's microphone up again.
+          isFirstStream = true
+          configuration.microphoneCaptureDeviceID = nil
+        } : nil
+      )
+      // As dictation does: a microphone at half input volume is too quiet for the transcriber.
+      // Unlike dictation this does not depend on the voice processing setting: meeting capture
+      // never uses voice processing, so there is no automatic gain control to defer to. Only the
+      // microphone this capture started on is raised, and nothing after a fallback.
+      if !fellBack {
+        let uid = configuration.microphoneCaptureDeviceID
+        DispatchQueue.global(qos: .userInitiated).async {
+          if let uid {
+            _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: uid)
+          } else {
+            _ = AudioDeviceManager.raiseInputVolumeIfNeeded(for: .systemDefault)
+          }
+        }
       }
       if isSystemTapCapturing {
         startSystemTapRouteMonitoring()
@@ -902,15 +927,21 @@ extension MeetingCaptureService: SCStreamDelegate {
 }
 
 extension MeetingCaptureService {
-  /// Uses the chosen microphone, or the next available one in the user's order when it is gone;
-  /// System default leaves the choice to macOS.
+  /// Uses the chosen microphone, or the next available one in the user's order when it is gone.
+  /// On System default it uses the microphone the call app records from, when there is a call
+  /// scope and the app has one; otherwise it leaves the choice to macOS.
   static func applyMicrophone(
     _ selection: AudioInputSelection,
+    callScope: MeetingApplicationScope? = nil,
     to configuration: SCStreamConfiguration
   ) {
     if case .deviceUID = selection,
        let uid = AudioDeviceManager.resolvedInputUID(for: selection) {
       configuration.microphoneCaptureDeviceID = uid
+    } else if selection == .systemDefault, let callScope,
+              let uid = MeetingDetector.callInputDeviceUID(matching: callScope) {
+      configuration.microphoneCaptureDeviceID = uid
+      AppLog.dictation.log("MeetingCapture: microphone matches the call app")
     } else {
       configuration.microphoneCaptureDeviceID = nil
     }
@@ -918,7 +949,36 @@ extension MeetingCaptureService {
 
   /// Creates this meeting's run and starts its first stream. `makeStream` builds a stream with
   /// the meeting's outputs; recovery calls it again for each replacement.
-  func startStream(using makeStream: @escaping () throws -> MeetingCaptureStream) async throws {
+  /// When the first stream fails to start (not permanently) and `fallBack` is given, that run is
+  /// ended and its
+  /// stream stopped, so nothing of it counts, then `fallBack` changes the configuration and a new
+  /// run starts once. Returns whether it fell back.
+  @discardableResult
+  func startStream(
+    using makeStream: @escaping () throws -> MeetingCaptureStream,
+    fallBack: (() -> Void)? = nil
+  ) async throws -> Bool {
+    do {
+      try await startRun(using: makeStream)
+      return false
+    } catch {
+      // A user stop, a permission error or cancellation is not a microphone failure.
+      guard let fallBack, !MeetingStreamRecovery.isPermanent(error),
+            !(error is CancellationError) else { throw error }
+      AppLog.dictation.warning(
+        "MeetingCapture: call app microphone failed (\(error.localizedDescription)); using System default"
+      )
+      for stream in endStreamRun() {
+        try? await stream.stopCapture()
+        if let stream = stream as? SCStream { removeOutputs(from: stream) }
+      }
+      fallBack()
+      try await startRun(using: makeStream)
+      return true
+    }
+  }
+
+  private func startRun(using makeStream: @escaping () throws -> MeetingCaptureStream) async throws {
     let run = MeetingStreamRun(
       makeStream: makeStream,
       retryDelays: streamRetryDelays,
