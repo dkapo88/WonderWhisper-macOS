@@ -235,7 +235,7 @@ struct MCPTailscaleFunnel: Sendable {
         return .failure(Self.failure(of: MCPProcessResult(exitCode: 1, output: output))
           ?? .commandFailed("Tailscale Funnel stopped."))
       }
-      if Date() >= deadline {
+      if Date().isOnOrAfter(deadline) {
         await process.stop()
         return .failure(.commandFailed("Tailscale Funnel didn't start in time."))
       }
