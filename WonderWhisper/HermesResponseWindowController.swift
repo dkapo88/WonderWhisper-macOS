@@ -1079,7 +1079,7 @@ private struct HermesResponsePanelHost: View {
 }
 
 /// Which reply control in the bottom row is the panel's primary action, and therefore the one
-/// drawn `.borderedProminent`. A control that is disabled can never be primary — a prominent
+/// drawn filled (`.primary`). A control that is disabled can never be primary — a prominent
 /// button nobody can click is worse hierarchy than a flat row.
 ///
 /// `textIsDisabled` is the same value the button passes to `.disabled`, not a second copy of it,
@@ -1098,13 +1098,13 @@ enum HermesPanelPrimaryAction: Equatable {
 }
 
 private extension View {
-  /// `.borderedProminent` when this is the panel's primary action, `.bordered` otherwise.
+  /// `.primary` (neutral fill) when this is the panel's primary action, `.bordered` otherwise.
   /// A ternary inside `.buttonStyle` does not type-check — the two styles are different
   /// concrete types — so the branch has to happen at the view level.
   @ViewBuilder
   func replyProminence(isPrimary: Bool) -> some View {
     if isPrimary {
-      buttonStyle(.borderedProminent)
+      buttonStyle(.primary)
     } else {
       buttonStyle(.bordered)
     }
@@ -1176,7 +1176,7 @@ struct HermesResponsePanelView: View {
     }
     .overlay(
       RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
-        .stroke(isForeground ? Color.accentColor.opacity(0.58) : Color.secondary.opacity(0.18), lineWidth: isForeground ? 2 : 1)
+        .stroke(isForeground ? Color.primary.opacity(0.45) : Color.secondary.opacity(0.18), lineWidth: isForeground ? 2 : 1)
     )
   }
 
@@ -1252,12 +1252,13 @@ struct HermesResponsePanelView: View {
         // Telling Dane the rest are in Beeper without a way to get there manufactures the
         // friction this feature exists to remove.
         // `.link` style rendered as an unnamed AX link that no label modifier could name, so
-        // this is a plain button wearing link clothes: accent colour and the link cursor.
+        // this is a plain button wearing link clothes: primary text, underline and the link
+        // cursor (neutral, never the accent colour).
         Button(action: onOpenBeeper) {
-          Text("Open Beeper")
+          Text("Open Beeper").underline()
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(.primary)
         .pointerStyle(.link)
       }
       .font(DesignTokens.Typography.caption)
@@ -1347,12 +1348,12 @@ struct HermesResponsePanelView: View {
   private var recordingIndicator: some View {
     Label("Recording reply", systemImage: "mic.fill")
       .font(DesignTokens.Typography.caption.weight(.semibold))
-      .foregroundColor(.accentColor)
+      .foregroundColor(DesignTokens.Palette.recording)
       .padding(.horizontal, DesignTokens.Spacing.small)
       .padding(.vertical, DesignTokens.Spacing.xxSmall)
       .background(
         Capsule(style: .continuous)
-          .fill(Color.accentColor.opacity(0.14))
+          .fill(DesignTokens.Palette.recording.opacity(0.14))
       )
   }
 
@@ -1378,7 +1379,7 @@ struct HermesResponsePanelView: View {
         )
         .overlay(
           RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-            .stroke(DesignTokens.Palette.separator)
+            .stroke(DesignTokens.Palette.panelSeparator)
         )
 
       HStack(spacing: DesignTokens.Spacing.xSmall) {

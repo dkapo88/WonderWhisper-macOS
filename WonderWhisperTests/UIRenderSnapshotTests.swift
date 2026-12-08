@@ -281,6 +281,26 @@ struct UIRenderSnapshotTests {
     }
   }
 
+  /// A sheet whose default button is the screen's one filled action (the meeting summary prompt
+  /// editor), with made-up text:
+  /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderPrimaryButtonSheet()`.
+  @Test(.enabled(if: outputDirectory != nil))
+  func renderPrimaryButtonSheet() async throws {
+    let directory = try #require(Self.outputDirectory)
+    try FileManager.default.createDirectory(
+      atPath: directory,
+      withIntermediateDirectories: true
+    )
+    let prompt = "Summarise the meeting in three parts: decisions, action items with owners, "
+      + "and open questions. Keep it short."
+    try await render(
+      AnyView(MeetingSummaryPromptEditor(prompt: .constant(prompt), onCancel: {}, onSave: {})),
+      size: CGSize(width: 680, height: 560),
+      to: directory,
+      name: "sheet-summary-prompt"
+    )
+  }
+
   /// The floating overlays (streaming preview, Beeper response panel and its minimised pill) on a plain window background, with made-up text only. Builds the views
   /// directly, never the overlay controllers, so nothing shows on screen and no view model runs:
   /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderOverlays()`.
@@ -498,12 +518,15 @@ struct UIRenderSnapshotTests {
     } else {
       window.contentView = host
     }
-    // A composited capture reads the window server's image, which is the only way materials
-    // such as the vibrant sidebar render. It needs screen capture access already granted (it
-    // never asks) and keeps the window off every display; otherwise the view is drawn directly.
-    let usesWindowServer = composited && CGPreflightScreenCaptureAccess()
-    window.orderFrontRegardless()
-    window.alphaValue = usesWindowServer ? 1 : 0.01
+    // A titled window is never ordered in: AppKit moves a titled window onto a display when it
+    // is ordered front, so it is drawn directly. A borderless window is ordered in far off every
+    // display. A composited capture reads the window server's image (the only way materials
+    // render); it needs screen capture access already granted and never asks.
+    let usesWindowServer = !includeTitlebar && composited && CGPreflightScreenCaptureAccess()
+    if !includeTitlebar {
+      window.orderFrontRegardless()
+      window.alphaValue = usesWindowServer ? 1 : 0.01
+    }
     try await Task.sleep(nanoseconds: includeTitlebar ? 2_500_000_000 : 1_200_000_000)
 
     if usesWindowServer, let image = try? await windowServerImage(of: window) {
