@@ -339,6 +339,26 @@ struct UIRenderSnapshotTests {
     return [booking, roadmap, archived]
   }
 
+  /// A sheet whose default button is the screen's one filled action (the meeting summary prompt
+  /// editor), with made-up text:
+  /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderPrimaryButtonSheet()`.
+  @Test(.enabled(if: outputDirectory != nil))
+  func renderPrimaryButtonSheet() async throws {
+    let directory = try #require(Self.outputDirectory)
+    try FileManager.default.createDirectory(
+      atPath: directory,
+      withIntermediateDirectories: true
+    )
+    let prompt = "Summarise the meeting in three parts: decisions, action items with owners, "
+      + "and open questions. Keep it short."
+    try await render(
+      AnyView(MeetingSummaryPromptEditor(prompt: .constant(prompt), onCancel: {}, onSave: {})),
+      size: CGSize(width: 680, height: 560),
+      to: directory,
+      name: "sheet-summary-prompt"
+    )
+  }
+
   /// The floating overlays (streaming preview, Hermes response panel and its minimised pill) on a plain window background, with made-up text only. Builds the views
   /// directly, never the overlay controllers, so nothing shows on screen and no view model runs:
   /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderOverlays()`.
