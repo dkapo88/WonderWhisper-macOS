@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Assembles the HTTP request for one webhook attempt.
@@ -102,5 +103,25 @@ enum MeetingWebhookRequestBuilder {
       request.setValue(value, forHTTPHeaderField: name)
     }
     return request
+  }
+}
+
+/// HMAC-SHA256 signature over `"<unix timestamp>.<raw body>"`, sent as
+/// `X-WonderWhisper-Signature: sha256=<lowercase hex>`.
+enum MeetingWebhookSigner {
+  static let headerPrefix = "sha256="
+
+  static func signature(secret: String, timestamp: Int, body: Data) -> String {
+    var message = Data("\(timestamp).".utf8)
+    message.append(body)
+    let key = SymmetricKey(data: Data(secret.utf8))
+    let code = HMAC<SHA256>.authenticationCode(for: message, using: key)
+    return headerPrefix + MeetingWebhookFingerprint.hex(code)
+  }
+
+  /// A new random signing secret: 32 random bytes as lowercase hex.
+  static func generateSecret() -> String {
+    let key = SymmetricKey(size: .bits256)
+    return key.withUnsafeBytes { MeetingWebhookFingerprint.hex($0) }
   }
 }

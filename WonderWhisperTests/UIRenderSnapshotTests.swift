@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import ScreenCaptureKit
 import SwiftUI
 import Testing
 @testable import WonderWhisper
@@ -64,9 +63,7 @@ struct UIRenderSnapshotTests {
           height: DesignTokens.Width.settingsWindowHeight
         ),
         to: directory,
-        name: "settings-window-\(tab.rawValue)",
-        includeTitlebar: true,
-        composited: true
+        name: "settings-window-\(tab.rawValue)"
       )
     }
     router.selectedTab = originalTab
@@ -84,21 +81,6 @@ struct UIRenderSnapshotTests {
       )
     }
 
-    let mainSize = CGSize(width: 1100, height: 886)
-    let original = vm.simpleSidebarSelection
-    for item in SimpleSidebarItem.displayOrder {
-      vm.simpleSidebarSelection = item
-      try await render(
-        AnyView(ContentView(vm: vm)),
-        size: mainSize,
-        to: directory,
-        name: "main-\(SimpleSidebarItem.displayOrder.firstIndex(of: item) ?? 0)-\(item.rawValue)",
-        includeTitlebar: true,
-        composited: true
-      )
-    }
-    vm.simpleSidebarSelection = original
-
     // Meetings with made-up data from a scratch store, list and detail (notes, then transcript).
     let meetings = try await sampleMeetingCoordinator()
     for tab in ["notes", "transcript"] {
@@ -106,9 +88,7 @@ struct UIRenderSnapshotTests {
         AnyView(NavigationStack { MeetingView(coordinator: meetings) }),
         size: CGSize(width: 1000, height: 720),
         to: directory,
-        name: "meetings-\(tab)",
-        includeTitlebar: true,
-        composited: true
+        name: "meetings-\(tab)"
       )
       if tab == "notes" {
         // A meeting without notes opens straight on its transcript.
@@ -134,11 +114,19 @@ struct UIRenderSnapshotTests {
       to: directory,
       name: "sheet-model-browser"
     )
+    // The Timeline with a meeting card among the entries (made-up meetings).
+    try await seedSampleHistory(into: vm.history)
     try await render(
-      AnyView(SimpleHistoryView(vm: vm)),
-      size: CGSize(width: 860, height: 700),
+      AnyView(
+        TimelinePage(
+          vm: vm, history: vm.history, meetings: meetings, filter: .all, search: "",
+          onCompare: { _ in }, onOpenMeeting: { _ in }
+        )
+        .background(DesignTokens.Palette.windowBackground)
+      ),
+      size: CGSize(width: 892, height: 900),
       to: directory,
-      name: "content-history"
+      name: "content-timeline"
     )
   }
 
@@ -166,9 +154,7 @@ struct UIRenderSnapshotTests {
         AnyView(page),
         size: CGSize(width: CGFloat(width), height: 552),
         to: directory,
-        name: "meetings-\(width)",
-        includeTitlebar: true,
-        composited: true
+        name: "meetings-\(width)"
       )
     }
   }
@@ -200,15 +186,13 @@ struct UIRenderSnapshotTests {
       ("minimum", CGSize(width: 780, height: 500))
     ]
     for (label, size) in sizes {
-      for item in SimpleSidebarItem.displayOrder {
+      for item in SimpleSidebarItem.displayOrder + [.comparison] {
         vm.simpleSidebarSelection = item
         try await render(
           AnyView(ContentView(vm: vm)),
           size: size,
           to: directory,
-          name: "main-\(label)-\(item.rawValue)",
-          includeTitlebar: true,
-          composited: true
+          name: "main-\(label)-\(item.rawValue)"
         )
       }
     }
@@ -224,15 +208,15 @@ struct UIRenderSnapshotTests {
         height: DesignTokens.Width.settingsWindowHeight
       ),
       to: directory,
-      name: "settings-window-general",
-      includeTitlebar: true,
-      composited: true
+      name: "settings-window-general"
     )
     router.selectedTab = originalTab
   }
 
   /// Writes made-up history entries into the test host's scratch store and reloads it.
   private func seedSampleHistory(into history: HistoryStore) async throws {
+    // Once per test host: a second call would add the same samples again.
+    guard history.displayEntries.isEmpty else { return }
     let entriesDirectory = AppStoragePaths.appSupportRoot()
       .appendingPathComponent("History/entries", isDirectory: true)
     try FileManager.default.createDirectory(
@@ -269,7 +253,8 @@ struct UIRenderSnapshotTests {
         llmSystemMessage: index == 1 ? "Clean up the dictation." : nil,
         llmUserMessage: index == 1 ? sample.2 : nil,
         transcriptionModel: "parakeet-unified", llmModel: index == 1 ? "sample/model" : nil,
-        transcriptionSeconds: 0.4, llmSeconds: index == 1 ? 0.9 : nil, totalSeconds: 1.4
+        transcriptionSeconds: 0.4, llmSeconds: index == 1 ? 0.9 : nil, totalSeconds: 1.4,
+        promptID: index == 2 ? SimplePromptKind.command.promptID : SimplePromptKind.dictation.promptID
       )
       let url = entriesDirectory.appendingPathComponent("\(entry.id).json")
       try JSONEncoder().encode(entry).write(to: url)
@@ -330,8 +315,7 @@ struct UIRenderSnapshotTests {
         },
         size: previewSize,
         to: directory,
-        name: name,
-        composited: true
+        name: name
       )
     }
 
@@ -371,8 +355,7 @@ struct UIRenderSnapshotTests {
         ),
         size: CGSize(width: panelSize.width + 32, height: panelSize.height + 32),
         to: directory,
-        name: name,
-        composited: true
+        name: name
       )
     }
 
@@ -385,8 +368,7 @@ struct UIRenderSnapshotTests {
       ),
       size: CGSize(width: pill.width + 48, height: pill.height + 32),
       to: directory,
-      name: "overlay-beeper-pill",
-      composited: true
+      name: "overlay-beeper-pill"
     )
   }
 
@@ -473,8 +455,6 @@ struct UIRenderSnapshotTests {
     size: CGSize,
     to directory: String,
     name: String,
-    includeTitlebar: Bool = false,
-    composited: Bool = false
   ) async throws {
     for scheme in Self.appearances {
       try await render(
@@ -482,8 +462,6 @@ struct UIRenderSnapshotTests {
         size: size,
         to: directory,
         name: "\(name)-\(scheme == .dark ? "dark" : "light")",
-        includeTitlebar: includeTitlebar,
-        composited: composited,
         scheme: scheme
       )
     }
@@ -494,16 +472,14 @@ struct UIRenderSnapshotTests {
     size: CGSize,
     to directory: String,
     name: String,
-    includeTitlebar: Bool,
-    composited: Bool,
     scheme: ColorScheme
   ) async throws {
-    let styleMask: NSWindow.StyleMask = includeTitlebar
-      ? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-      : [.borderless]
+    // Always borderless, far off every display, never key, and the app never activates. A
+    // titled window is moved back onto a display when it is ordered in or resized by its
+    // hosting controller, so window renders have no title bar and are drawn directly.
     let window = NSWindow(
       contentRect: NSRect(origin: CGPoint(x: -20_000, y: -20_000), size: size),
-      styleMask: styleMask,
+      styleMask: [.borderless],
       backing: .buffered,
       defer: false
     )
@@ -511,36 +487,12 @@ struct UIRenderSnapshotTests {
     window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
     let host = NSHostingView(rootView: view.preferredColorScheme(scheme))
     host.frame = NSRect(origin: .zero, size: size)
-    if includeTitlebar {
-      let controller = NSHostingController(rootView: view.preferredColorScheme(scheme))
-      window.contentViewController = controller
-      window.setContentSize(size)
-    } else {
-      window.contentView = host
-    }
-    // A titled window is never ordered in: AppKit moves a titled window onto a display when it
-    // is ordered front, so it is drawn directly. A borderless window is ordered in far off every
-    // display. A composited capture reads the window server's image (the only way materials
-    // render); it needs screen capture access already granted and never asks.
-    let usesWindowServer = !includeTitlebar && composited && CGPreflightScreenCaptureAccess()
-    if !includeTitlebar {
-      window.orderFrontRegardless()
-      window.alphaValue = usesWindowServer ? 1 : 0.01
-    }
-    try await Task.sleep(nanoseconds: includeTitlebar ? 2_500_000_000 : 1_200_000_000)
+    window.contentView = host
+    window.orderFrontRegardless()
+    window.alphaValue = 0.01
+    try await Task.sleep(nanoseconds: 1_200_000_000)
 
-    if usesWindowServer, let image = try? await windowServerImage(of: window) {
-      window.orderOut(nil)
-      window.close()
-      let rep = NSBitmapImageRep(cgImage: image)
-      let url = URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")
-      try rep.representation(using: .png, properties: [:])?.write(to: url)
-      return
-    }
-
-    guard let target = includeTitlebar ? window.contentView?.superview : window.contentView else {
-      return
-    }
+    guard let target = window.contentView else { return }
     target.layoutSubtreeIfNeeded()
     guard let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) else { return }
     target.cacheDisplay(in: target.bounds, to: rep)
@@ -548,27 +500,6 @@ struct UIRenderSnapshotTests {
     window.close()
     let url = URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")
     try rep.representation(using: .png, properties: [:])?.write(to: url)
-  }
-
-  private func windowServerImage(of window: NSWindow) async throws -> CGImage? {
-    let content = try await SCShareableContent.excludingDesktopWindows(
-      false,
-      onScreenWindowsOnly: false
-    )
-    guard let scWindow = content.windows.first(where: {
-      $0.windowID == CGWindowID(window.windowNumber)
-    }) else { return nil }
-    let filter = SCContentFilter(desktopIndependentWindow: scWindow)
-    let configuration = SCStreamConfiguration()
-    let scale = window.backingScaleFactor
-    configuration.width = Int(scWindow.frame.width * scale)
-    configuration.height = Int(scWindow.frame.height * scale)
-    configuration.showsCursor = false
-    configuration.ignoreShadowsSingleWindow = true
-    return try await SCScreenshotManager.captureImage(
-      contentFilter: filter,
-      configuration: configuration
-    )
   }
 }
 

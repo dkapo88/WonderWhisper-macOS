@@ -26,6 +26,11 @@ struct WonderWhisperApp: App {
         WindowGroup(id: SettingsRouter.mainWindowID) {
             ContentView(vm: appDelegate.vm)
         }
+        // No title bar band: the traffic lights sit over the sidebar and the page header
+        // shares the title bar's height. Dragging any empty background moves the window.
+        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowBackgroundDragBehavior(.enabled)
         // Headless (test host, capture harness): the main window neither opens nor restores.
         .defaultLaunchBehavior(AppConfig.runsHeadless ? .suppressed : .automatic)
         .restorationBehavior(AppConfig.runsHeadless ? .disabled : .automatic)

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Builds webhook payloads from meeting sessions. `note.markdown` is the same document the
@@ -155,5 +156,41 @@ struct MeetingWebhookPayloadBuilder: Sendable {
       - This is a test payload sent from Settings > Meetings > Webhooks.
       """
     )
+  }
+}
+
+/// What one send POSTs, and for a split send the parameters it was cut with.
+struct MeetingWebhookSendPlan: Equatable, Sendable {
+  let payloads: [MeetingWebhookPayload]
+  /// Nil for an unsplit send.
+  let split: MeetingWebhookSplitInfo?
+}
+
+/// How a split send cut its note, stored on every part's delivery record so "Resend Missing
+/// Parts" can rebuild exactly the same parts later, or refuse when it can't. Holds SHA-256
+/// fingerprints, never the Markdown.
+struct MeetingWebhookSplitInfo: Codable, Equatable, Sendable {
+  /// SHA-256 of the whole note Markdown that was split.
+  let contentFingerprint: String
+  let content: MeetingWebhookContent
+  /// The endpoint's max body size at the time of the send.
+  let maxBodyCharacters: Int
+  /// The escaped-byte budget each chunk was cut to.
+  let chunkBudget: Int
+  /// SHA-256 of each part's chunk (without the end marker), in part order.
+  let partFingerprints: [String]
+}
+
+/// SHA-256 content fingerprints for webhook sends. The delivery log stores these (never the
+/// Markdown itself) so a later partial resend can prove the note and its parts are unchanged.
+enum MeetingWebhookFingerprint {
+  /// Lowercase hex SHA-256 of the UTF-8 text.
+  static func of(_ text: String) -> String {
+    hex(SHA256.hash(data: Data(text.utf8)))
+  }
+
+  /// Lowercase hex of `bytes`.
+  static func hex(_ bytes: some Sequence<UInt8>) -> String {
+    bytes.map { String(format: "%02x", $0) }.joined()
   }
 }

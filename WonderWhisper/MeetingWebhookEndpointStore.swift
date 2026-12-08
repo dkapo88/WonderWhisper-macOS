@@ -143,3 +143,95 @@ struct MeetingWebhookEndpointStore: Sendable {
     save(load().filter { $0.id != id })
   }
 }
+
+/// Webhook credentials exist but can't be read (locked or denied Keychain, corrupt item).
+enum MeetingWebhookCredentialsError: LocalizedError, Equatable {
+  case unreadable(String)
+
+  static let userMessage = "Could not read credentials from Keychain"
+
+  var errorDescription: String? {
+    switch self {
+    case let .unreadable(reason):
+      return "\(Self.userMessage): \(reason)"
+    }
+  }
+}
+
+/// The result of reading one webhook secret. `unreadable` (a locked or denied Keychain) must
+/// never be treated as `absent`: that would send unauthenticated requests or wipe secrets.
+enum MeetingWebhookSecretRead: Equatable, Sendable {
+  case value(String)
+  case absent
+  case unreadable(String)
+}
+
+/// Storage for webhook secrets (signing secret, custom header values). The app uses the
+/// Keychain; tests and the unit-test host use an in-memory store so they never touch the
+/// user's login Keychain.
+protocol MeetingWebhookSecretStoring: Sendable {
+  func readSecret(forKey key: String) -> MeetingWebhookSecretRead
+  func setSecret(_ value: String, forKey key: String) throws
+  func deleteSecret(forKey key: String)
+}
+
+/// Keychain-backed webhook secrets, through the app's `KeychainService`.
+struct MeetingWebhookKeychainSecretStore: MeetingWebhookSecretStoring {
+  func readSecret(forKey key: String) -> MeetingWebhookSecretRead {
+    switch KeychainService().readSecret(forKey: key) {
+    case let .found(value):
+      return .value(value)
+    case .notFound:
+      return .absent
+    case let .failed(status):
+      return .unreadable(KeychainServiceError.securityStatus(status).localizedDescription)
+    }
+  }
+
+  func setSecret(_ value: String, forKey key: String) throws {
+    try KeychainService().setSecret(value, forKey: key)
+  }
+
+  func deleteSecret(forKey key: String) {
+    KeychainService().deleteSecret(forKey: key)
+  }
+}
+
+/// Process-local webhook secrets. Used by unit tests and by the app when it runs as the
+/// unit-test host, so neither can read or write the user's login Keychain.
+final class MeetingWebhookInMemorySecretStore: MeetingWebhookSecretStoring, @unchecked Sendable {
+  struct EmptySecretError: LocalizedError {
+    var errorDescription: String? { "The secret is empty." }
+  }
+
+  private let lock = NSLock()
+  private var values: [String: String] = [:]
+
+  init() {}
+
+  func readSecret(forKey key: String) -> MeetingWebhookSecretRead {
+    lock.lock()
+    defer { lock.unlock() }
+    return values[key].map { .value($0) } ?? .absent
+  }
+
+  func setSecret(_ value: String, forKey key: String) throws {
+    let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !normalized.isEmpty else { throw EmptySecretError() }
+    lock.lock()
+    defer { lock.unlock() }
+    values[key] = normalized
+  }
+
+  func deleteSecret(forKey key: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    values.removeValue(forKey: key)
+  }
+
+  var storedKeys: Set<String> {
+    lock.lock()
+    defer { lock.unlock() }
+    return Set(values.keys)
+  }
+}
