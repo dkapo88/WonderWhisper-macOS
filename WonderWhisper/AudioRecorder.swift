@@ -605,38 +605,65 @@ extension AudioRecorder {
         Self.cleanupOldTemporaryFilesIfNeeded()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("dictation_\(UUID().uuidString).\(audioFormatSettings().filename)")
-        let resolvedUID = DictationInputRoute.currentDictationUID(for: AudioInputSelection.load())
-        let uid = Self.uidToBind(
-            resolvedUID: resolvedUID,
-            systemDefaultUID: AudioDeviceManager.currentDefaultInputUID()
-        )
-        let deviceID = uid.flatMap { AudioDeviceManager.deviceID(forUID: $0) }
-        let headset = resolvedUID.flatMap(DictationInputRoute.currentRoute(uid:)) == .bluetooth
-        do {
-            try startCaptureEngine(url: url, deviceID: deviceID, waitsForSignal: headset)
-        } catch where deviceID != nil {
-            AppLog.dictation.error("Capture on the chosen microphone failed (\(error.localizedDescription, privacy: .public)); using the system default")
-            let defaultHeadset = AudioDeviceManager.currentDefaultInputUID()
-                .flatMap(DictationInputRoute.currentRoute(uid:)) == .bluetooth
-            try startCaptureEngine(url: url, deviceID: nil, waitsForSignal: defaultHeadset)
-        }
+        let openedUID = try openDictationMicrophone(url: url)
         captureURL = url
         isRecording = true
         startCaptureLevelUpdates()
 
-        // Raise the recording mic's input gain asynchronously unless voice processing (AGC) is on
-        if !AppConfig.defaults.bool(forKey: "audio.voiceProcessing.enabled"), let resolvedUID {
+        // Raise the gain of the mic actually opened, asynchronously, unless voice processing (AGC) is on
+        if !AppConfig.defaults.bool(forKey: "audio.voiceProcessing.enabled") {
             DispatchQueue.global(qos: .userInitiated).async {
-                _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: resolvedUID)
+                _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: openedUID)
             }
         }
         return url
+    }
+
+    /// Starts capture on the resolved mic and returns its UID. A mic the user chose gets one
+    /// fallback by the same rules; no usable mic fails the start like any unavailable mic.
+    private func openDictationMicrophone(url: URL) throws -> String {
+        let inputs = DictationInputRoute.Inputs.current(for: AudioInputSelection.load())
+        var candidate = inputs.resolved
+        var failedUID: String?
+        while let uid = candidate {
+            do {
+                let bindUID = Self.uidToBind(resolvedUID: uid, systemDefaultUID: inputs.systemDefaultUID)
+                let deviceID = try bindUID.map { bindUID in
+                    guard let id = AudioDeviceManager.deviceID(forUID: bindUID) else {
+                        throw NSError(domain: "AudioRecorder", code: -6, userInfo: [
+                            NSLocalizedDescriptionKey: "The microphone was disconnected"
+                        ])
+                    }
+                    return id
+                }
+                let headset = inputs.devices.first { $0.uid == uid }?.route == .bluetooth
+                try startCaptureEngine(url: url, deviceID: deviceID, waitsForSignal: headset)
+                return uid
+            } catch where failedUID == nil {
+                AppLog.dictation.error("Capture on the resolved microphone failed: \(error.localizedDescription, privacy: .public)")
+                failedUID = uid
+                candidate = inputs.fallback(afterFailureOf: uid)
+                if candidate == nil { throw error }
+            }
+        }
+        throw NSError(domain: "AudioRecorder", code: -7, userInfo: [
+            NSLocalizedDescriptionKey: "No microphone available"
+        ])
     }
 
     /// Builds, binds and starts the engine. Any failure tears everything down before throwing.
     private func startCaptureEngine(url: URL, deviceID: AudioDeviceID?, waitsForSignal: Bool) throws {
         let writer = try DictationCaptureWriter(fileURL: url, fileSettings: audioFormatSettings().settings)
         let engine = AVAudioEngine()
+        // Registered before start: a Bluetooth mic can change format right after it opens, and
+        // the engine stops itself on that change. The handler runs on the audio queue, after this
+        // setup, and ignores an engine that never became the capture engine.
+        let observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self, weak engine] _ in
+            self?.audioQueue.async { self?.restartCaptureAfterRouteChange(engine) }
+        }
+        captureConfigObserver = observer
         try audioQueue.sync {
             do {
                 try Self.guardingObjCExceptions {
@@ -659,6 +686,7 @@ extension AudioRecorder {
                     engine.stop()
                 }
                 _ = writer.finish()
+                NotificationCenter.default.removeObserver(observer)
                 throw error
             }
             if let deviceID, let actual = Self.boundDevice(of: engine.inputNode), actual != deviceID {
@@ -679,12 +707,6 @@ extension AudioRecorder {
             lastLevel = 0
             levelLock.lock(); pendingLevels.removeAll(); levelLock.unlock()
         }
-        // Registered only after start, so the setup phase's own notifications are ignored.
-        captureConfigObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self, weak engine] _ in
-            self?.audioQueue.async { self?.restartCaptureAfterRouteChange(engine) }
-        }
     }
 
     /// ~20 ms taps: stopping drops the tap's undelivered partial buffer, so a short tap keeps the
@@ -699,8 +721,9 @@ extension AudioRecorder {
         }
     }
 
-    private func consumeCaptureBuffer(_ buffer: AVAudioPCMBuffer, capturedAt: TimeInterval?) {
+    private func consumeCaptureBuffer(_ input: AVAudioPCMBuffer, capturedAt: TimeInterval?) {
         guard let writer = captureWriter else { return }
+        let buffer = DictationCaptureWriter.mono(input)
         // One meter level per ~1/30 s of audio, however large a buffer the engine delivered.
         let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
         let levels = Self.meterLevels(of: buffer, slices: max(1, Int((seconds * 30).rounded())))
@@ -713,24 +736,19 @@ extension AudioRecorder {
             if firstAudioGate != nil { observeFirstAudio(rmsDBFS: DictationFirstAudioGate.rmsDBFS(samples)) }
             // Without a capture time the frames cannot be placed against key-up: skip them, and
             // the tail stays fixed.
-            if let capturedAt { appendTailFrames(buffer, capturedAt: capturedAt) }
+            if let capturedAt {
+                appendTailFrames(samples, sampleRate: buffer.format.sampleRate, capturedAt: capturedAt)
+            }
         }
         writer.append(buffer)
     }
 
     /// 20 ms frame levels for the adaptive release tail. A remainder shorter than a frame is
     /// skipped, so delivered audio is never overestimated.
-    /// Each frame takes its loudest channel: the recording mixes every channel, so speech on
-    /// any of them must keep the tail open.
-    private func appendTailFrames(_ buffer: AVAudioPCMBuffer, capturedAt: TimeInterval) {
-        guard let channels = buffer.floatChannelData else { return }
-        let sampleRate = buffer.format.sampleRate
-        let count = Int(buffer.frameLength)
+    private func appendTailFrames(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double, capturedAt: TimeInterval) {
         let frameLength = max(1, Int(sampleRate * DictationReleaseTail.frameSeconds))
-        for start in stride(from: 0, through: count - frameLength, by: frameLength) {
-            let level = (0..<Int(buffer.format.channelCount)).map { channel in
-                DictationFirstAudioGate.rmsDBFS(UnsafeBufferPointer(start: channels[channel] + start, count: frameLength))
-            }.max() ?? -160
+        for start in stride(from: 0, through: samples.count - frameLength, by: frameLength) {
+            let level = DictationFirstAudioGate.rmsDBFS(UnsafeBufferPointer(rebasing: samples[start..<start + frameLength]))
             tailFrames.append(DictationReleaseTail.Frame(start: capturedAt + Double(start) / sampleRate, levelDBFS: level))
         }
     }
@@ -828,7 +846,7 @@ extension AudioRecorder {
     }
 
     private func detachStreamSink() {
-        audioQueue.sync { captureWriter?.streamSink = nil }
+        audioQueue.sync { captureWriter?.detachStream() }
         isStreaming = false
     }
 
@@ -853,7 +871,7 @@ extension AudioRecorder {
         }
     }
 
-    /// Meter levels for consecutive equal slices of a buffer (channel 0), on the dictation curve.
+    /// Meter levels for consecutive equal slices of a mono buffer, on the dictation curve.
     static func meterLevels(of buffer: AVAudioPCMBuffer, slices: Int) -> [Float] {
         let frames = Int(buffer.frameLength)
         guard frames > 0, slices > 0, let channel = buffer.floatChannelData?.pointee else { return [] }

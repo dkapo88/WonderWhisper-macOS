@@ -115,14 +115,18 @@ enum DictationSilenceGate {
     guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
           (try? file.read(into: buffer)) != nil,
           let channels = buffer.floatChannelData else { return nil }
-    // Dictation records mono; for more channels the loudest channel decides.
+    // Dictation records mono; for more channels the loudest channel decides, and the clip is
+    // exact zeros only when every channel is.
     var result: Analysis?
+    var allZero = true
     for channel in 0..<Int(format.channelCount) {
       let samples = UnsafeBufferPointer(start: channels[channel], count: Int(buffer.frameLength))
       let analysis = analyze(samples: samples, sampleRate: format.sampleRate)
+      allZero = allZero && analysis.isDigitalSilence
       if result.map({ analysis.loudestWindowDBFS > $0.loudestWindowDBFS }) ?? true { result = analysis }
     }
     result?.durationSeconds = duration
+    result?.isDigitalSilence = allZero
     return result
   }
 

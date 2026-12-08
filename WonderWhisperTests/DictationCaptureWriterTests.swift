@@ -120,6 +120,73 @@ struct DictationCaptureWriterTests {
     #expect(!analysis.isSilent)
   }
 
+  /// The stop order the controller uses: detach the stream, then finish the file.
+  private static func record(
+    _ buffers: [AVAudioPCMBuffer]
+  ) throws -> (fileFrames: AVAudioFramePosition, streamedFrames: Int, url: URL) {
+    let url = DictationAudioFixtures.temporaryURL()
+    let writer = try DictationCaptureWriter(fileURL: url, fileSettings: Self.wavSettings)
+    var streamedBytes = 0
+    writer.streamSink = { streamedBytes += $0.count }
+    for buffer in buffers { writer.append(buffer) }
+    writer.detachStream()
+    #expect(writer.finish())
+    return (try Self.readFile(url).length, streamedBytes / MemoryLayout<Int16>.size, url)
+  }
+
+  @Test func aSingleLargeTapIsConvertedWhole() throws {
+    // The tap's buffer size is only a request: one 400 ms buffer at 8 kHz.
+    let result = try Self.record(Self.hardwareBuffers(seconds: 0.4, sampleRate: 8_000, bufferSeconds: 0.4))
+    defer { try? FileManager.default.removeItem(at: result.url) }
+    #expect(result.fileFrames == 6_400)
+    #expect(result.streamedFrames == 6_400)
+  }
+
+  @Test(arguments: [8_000.0, 48_000.0])
+  func everyFrameReachesTheFileAndTheStreamAfterStop(sampleRate: Double) throws {
+    let result = try Self.record(Self.hardwareBuffers(seconds: 1.0, sampleRate: sampleRate))
+    defer { try? FileManager.default.removeItem(at: result.url) }
+    #expect(result.fileFrames == 16_000)
+    #expect(result.streamedFrames == 16_000)
+  }
+
+  /// Float32 buffers with the sine on `active` channels only (1-based) and zeros elsewhere.
+  private static func discreteBuffers(channels: AVAudioChannelCount, active: Set<Int>) throws -> [AVAudioPCMBuffer] {
+    let layout = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)))
+    let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channelLayout: layout)
+    return Self.hardwareBuffers(seconds: 0.5, sampleRate: 48_000).compactMap { mono in
+      guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: mono.frameLength),
+            let data = buffer.floatChannelData, let source = mono.floatChannelData?[0] else { return nil }
+      buffer.frameLength = mono.frameLength
+      for channel in 0..<Int(channels) {
+        for index in 0..<Int(mono.frameLength) {
+          data[channel][index] = active.contains(channel + 1) ? source[index] : 0
+        }
+      }
+      return buffer
+    }
+  }
+
+  @Test(arguments: [2, 4, 8])
+  func aMicOnAnyChannelIsRecordedAndMetered(channels: Int) throws {
+    let buffers = try Self.discreteBuffers(channels: AVAudioChannelCount(channels), active: [channels])
+    let result = try Self.record(buffers.map(DictationCaptureWriter.mono))
+    defer { try? FileManager.default.removeItem(at: result.url) }
+    let analysis = try #require(DictationSilenceGate.analyze(fileURL: result.url))
+    #expect(!analysis.isSilent)
+    let mixed = try #require(buffers.first.map(DictationCaptureWriter.mono))
+    #expect(AudioRecorder.meterLevels(of: mixed, slices: 1).allSatisfy { $0 > 0 })
+  }
+
+  @Test func silentChannelsDoNotDiluteTheMix() throws {
+    let buffer = try #require(try Self.discreteBuffers(channels: 4, active: [2, 3]).first)
+    let mixed = DictationCaptureWriter.mono(buffer)
+    #expect(mixed.format.channelCount == 1)
+    let source = try #require(buffer.floatChannelData?[1])
+    let output = try #require(mixed.floatChannelData?[0])
+    #expect((0..<Int(buffer.frameLength)).allSatisfy { output[$0] == source[$0] })
+  }
+
   @Test func aRecordingWithNoAudioStillLeavesAValidEmptyWAV() throws {
     let url = DictationAudioFixtures.temporaryURL()
     defer { try? FileManager.default.removeItem(at: url) }
