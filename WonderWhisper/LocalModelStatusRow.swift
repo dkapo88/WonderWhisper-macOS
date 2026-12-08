@@ -23,6 +23,10 @@ struct LocalModelStatusRow: View {
             status.download(model)
           }
         }
+        if model == .cohereNano, case .loadFailed = current {
+          // Retry only reloads; replacing the files is always the user's choice.
+          Button("Download again") { status.download(model, replacing: true) }
+        }
         Button("Show in Finder") {
           NSWorkspace.shared.selectFile(finderPath, inFileViewerRootedAtPath: "")
         }
@@ -108,7 +112,7 @@ struct LocalModelStatusRow: View {
       }
       return "If you don't download it now, it downloads on your first dictation. Downloaded "
         + "models load when you dictate."
-    case .qwen: return "Downloaded models load when you dictate."
+    case .qwen, .cohereNano: return "Downloaded models load when you dictate."
     }
   }
 
@@ -116,6 +120,8 @@ struct LocalModelStatusRow: View {
     switch model {
     case .parakeet(let kind): return "\(kind.approximateDownloadSize), then fully offline."
     case .qwen: return "About 1 GB from Hugging Face, then fully offline."
+    case .cohereNano:
+      return "\(CohereNanoTranscriptionProvider.approximateDownloadSize) from Hugging Face, then fully offline."
     }
   }
 
@@ -123,6 +129,9 @@ struct LocalModelStatusRow: View {
     switch model {
     case .parakeet(let kind): return ParakeetManager.effectiveModelsDirectory(for: kind).path
     case .qwen: return QwenASRManager.effectiveCacheDirectory().path
+    case .cohereNano:
+      return CohereNanoTranscriptionProvider.modelsPresent()
+        ? CohereNanoTranscriptionProvider.modelDirectory.path : ParakeetManager.modelsDirectory.path
     }
   }
 }
