@@ -371,7 +371,7 @@ private struct PromptTemplateEditorSheet: View {
           onSave(name, rules, footer)
           dismiss()
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.primary)
         .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
     }

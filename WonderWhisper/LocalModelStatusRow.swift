@@ -61,6 +61,7 @@ struct LocalModelStatusRow: View {
           Text("Downloading \(model.displayName)… \(Int((progress * 100).rounded()))%")
             .settingsFootnote()
         }
+        .tint(DesignTokens.Palette.controlTint)
       } else {
         HStack(spacing: DesignTokens.Spacing.xSmall) {
           ProgressView().controlSize(.small)

@@ -653,6 +653,51 @@ final class MeetingDetector {
     }
   }
 
+  /// The microphone the meeting app is recording from right now, when it is a real input the
+  /// user could pick; nil when the app is not recording or uses something else.
+  nonisolated static func callInputDeviceUID(matching scope: MeetingApplicationScope) -> String? {
+    var candidates: [String] = []
+    for objectID in audioProcessObjectIDs() {
+      guard let bundleID = stringProperty(
+        objectID: objectID,
+        selector: kAudioProcessPropertyBundleID
+      ), scope.matches(bundleID: bundleID, executablePath: executablePath(for: objectID)),
+        uintProperty(objectID: objectID, selector: kAudioProcessPropertyIsRunningInput) != 0
+      else { continue }
+      candidates += inputDeviceIDs(of: objectID).compactMap(AudioDeviceManager.deviceUID(from:))
+    }
+    guard !candidates.isEmpty else { return nil }
+    return firstSelectableInputUID(
+      candidates,
+      available: Set(AudioDeviceManager.availableInputDevices().map(\.uid))
+    )
+  }
+
+  /// The first candidate that is a listed, user-selectable microphone.
+  nonisolated static func firstSelectableInputUID(
+    _ candidates: [String],
+    available: Set<String>
+  ) -> String? {
+    candidates.first {
+      available.contains($0) && AudioDeviceManager.isUserSelectableInput(uid: $0)
+    }
+  }
+
+  nonisolated private static func inputDeviceIDs(of processObject: AudioObjectID) -> [AudioObjectID] {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioProcessPropertyDevices,
+      mScope: kAudioObjectPropertyScopeInput,
+      mElement: kAudioObjectPropertyElementMain
+    )
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(processObject, &address, 0, nil, &size) == noErr,
+          size > 0 else { return [] }
+    var devices = Array(repeating: AudioObjectID(0), count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(processObject, &address, 0, nil, &size, &devices) == noErr
+    else { return [] }
+    return devices
+  }
+
   private func activeAudioFamilies(
     processes: [AudioProcessState]
   ) -> [String: AudioFamilyState] {

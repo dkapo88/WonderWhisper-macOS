@@ -3,6 +3,43 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Dark neutral theme (issue #80)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Fixed surface colours per appearance (dark: black sidebar, #0A0A0B window, #121214 cards, #1F1F22 hairlines; light: the neutral light values) | System window and fill colours | The owner chose the darkest of the drawn levels; system colours are grey, not black. Light appearance stays and follows the same rule. |
+| Lists keep native selection (click, arrow keys, VoiceOver) and stop drawing the highlight, and rows draw a lighter tone of their surface | Accent highlight; rows as buttons with no list selection | The accent highlight is blue and its white text is unreadable on a light tone; buttons would lose keyboard selection. |
+| Switches keep the system accent; checkboxes, progress and links take a neutral tint, filled actions use `PrimaryButtonStyle` | A neutral app accent colour | A neutral accent would also grey the switches, and the accent-filled default button puts white text on it. |
+| Focus rings, text selection and native menus keep the system accent | Override them | They are drawn by AppKit from the user's system accent; overriding them means replacing native controls. |
+| Floating panels keep system fills (`panelCardFill`, `panelSeparator`) | The window card colours | They sit on material over other apps, not on the window background. |
+
+## 2026-12-08: Detected meetings record the call app's microphone (issue #97)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| On System default, a detected meeting records from the input the call app is using (`kAudioProcessPropertyDevices`) | Always the system default | Me should be the voice the call hears, for example AirPods picked inside Zoom. |
+| A microphone the user chose always wins | Call app first in every case | An explicit choice is respected; no new setting. |
+| Manual meetings unchanged | Guess which app is the call | Without a detected app there is no reliable call process to ask. |
+| If the call app's microphone fails to start, that run is ended and the meeting starts once on System default, with no gain change; a later stream restart looks the call app's microphone up again; a user stop or permission error never falls back | Leave the failed attempt running; raise the gain of a device the user did not pick | Only the stream that recorded counts, and a fallback should not touch an input's volume. |
+
+## 2026-12-08: Retire the Codex and Hermes integrations (issue #120)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Remove the Codex integration (and Hermes after it); keep Beeper | Keep them behind the Experimental badge | Not used, and both depend on third-party apps whose local interfaces keep changing. The app should be as light as possible. |
+| Leave the retired features' UserDefaults keys, files and Keychain items on disk, unread | Delete them on upgrade | Deleting user data is irreversible and buys nothing; an older build or a downgrade still finds them. |
+| Settings sync lists the retired keys as excluded | Keep syncing them, or strip them from the file | The merger keeps entries it does not sync, so older builds on other Macs still read their values. |
+| Keep the shared floating response window and its `Hermes*` type names for Beeper | Rename it in the same change | Renaming is churn across many files and conflicts with the main-window rebuild; it can follow on its own. |
+
+## 2026-12-08: Meeting microphone stream restarts instead of ending the meeting (issue #97)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Restart only the ScreenCaptureKit stream on a stop that is not the user's or a permission's, 5 tries over about 9 s | Stop the meeting on any stream error | Device and route changes can end the stream while the meeting goes on; the tap, writers and timeline keep running. |
+| The restart budget resets only when the installed stream delivers a microphone buffer | Reset after a successful start, or after some uptime | A stream that starts but never delivers cannot renew its own budget. |
+| One `MeetingStreamRun` per meeting owns its stream, replacement, recovery task, stall timer and failure count behind a four-case state (running, recovering, starting, ended); start creates it, stop ends it, and an ended run ignores everything | A run token plus loose fields on the service; per-case flags | Loose fields let one run corrupt itself (a user stop that still restarted, a failed stream that kept counting, stop skipping the files); a state the run owns makes those impossible. |
+| A microphone stall (6 s without buffers) is recovered like a stream error, and running out of attempts ends the meeting with what was recorded saved | No stall check, or retry forever | Buffers flow even in silence or mute, so five failed restarts mean the microphone is not recording; saying so beats recording nothing. |
+
 ## 2026-12-08: Keep microphone warm, opt-in (issue #112)
 
 | Choice | Rejected | Why |
