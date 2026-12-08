@@ -714,6 +714,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `llm.enabled` | Bool | LLM processing enabled |
 | `llm.model` | String | Active LLM model |
 | `llm.temperature` | Double | LLM temperature (0.0-1.0) |
+| `llm.localServer.baseURL` | String | Local OpenAI-compatible server for `local:` models (default `http://127.0.0.1:11434/v1`; http only for loopback). Per Mac, not synced |
 | `llm.systemPrompt` | String | Last-selected system prompt text |
 | `llm.userMessage` | String | Last-selected user prompt text |
 | `llm.openrouter.routing` | String | OpenRouter routing priority (auto/latency/throughput) |
