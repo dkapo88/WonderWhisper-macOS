@@ -128,6 +128,8 @@ final class RecordSyncService: ObservableObject {
       // Signed out or iCloud Drive gone: other Macs' copies aren't shown (they stay cached).
       history.setImported([])
       meetings.setImportedSessions([])
+      await historyEngine.resendImports()
+      await meetingEngine.resendImports()
     }
     guard isEnabled, isICloudAvailable, !isSyncing else { return }
     isSyncing = true
