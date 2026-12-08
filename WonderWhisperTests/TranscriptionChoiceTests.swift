@@ -27,7 +27,8 @@ struct TranscriptionChoiceTests {
     if let qwen = choices.firstIndex(of: .engine(.qwenLocal)) {
       #expect(qwen == 4, "Qwen sits with the on-device models")
     }
-    #expect(choices.filter { $0.localModel != nil }.count == (QwenASRManager.isRuntimeAvailable ? 5 : 4))
+    #expect(choices.contains(.engine(.cohereNanoLocal)))
+    #expect(choices.filter { $0.localModel != nil }.count == (QwenASRManager.isRuntimeAvailable ? 6 : 5))
   }
 
   @Test func currentChoiceResolvesStoredValuesWithoutWriting() {
