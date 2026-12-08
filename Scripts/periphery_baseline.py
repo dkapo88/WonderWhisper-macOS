@@ -44,8 +44,8 @@ def normalise(results: list[dict], root: str) -> list[dict]:
             "file": path,
             "kind": result.get("kind", ""),
             "name": result.get("name") or "",
-            "hint": ",".join(result.get("hints", [])),
-            "usrs": sorted(set(result.get("ids", []))),
+            "hint": ",".join(result.get("hints") or []),
+            "usrs": sorted(set(result.get("ids") or [])),
             "line": line,
         }
         entries.setdefault(key(entry), entry)

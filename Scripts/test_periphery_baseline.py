@@ -72,6 +72,11 @@ def main() -> int:
         assert "warning: 1 baseline entry is no longer reported" in cleaned.stdout
         assert "legacy()" in cleaned.stdout
 
+        # Null ids or hints (as some Periphery versions emit) do not crash the comparison.
+        nulls = [dict(result("nullable()", "", 2), ids=None, hints=None)]
+        tolerant = run(work, "check", nulls)
+        assert tolerant.returncode == 1 and "nullable() (unused)" in tolerant.stdout, tolerant
+
     print("periphery_baseline: all checks passed")
     return 0
 
