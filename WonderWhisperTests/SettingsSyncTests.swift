@@ -1359,6 +1359,38 @@ struct SettingsSyncTests {
     #expect(plan.incorporated == [0])
   }
 
+  /// An undecodable entry for a key this build no longer syncs (an older build's model
+  /// selection) survives Repair and Replace untouched, and alone needs no replacement backup.
+  @Test(arguments: [SettingsSyncMerger.Mode.normal, .replace])
+  func recoveryLeavesOpaqueEntriesForUnsyncedKeysUntouched(mode: SettingsSyncMerger.Mode) throws {
+    let raw = Data("{\"counter\":-1}".utf8)
+    var remote = SettingsSyncDocument(entries: [
+      "vocab.custom": .init(value: .string("X"), counter: 5, deviceID: "B")
+    ])
+    remote.opaqueEntries["llm.model"] = raw
+    let plan = SettingsSyncTransaction.plan(
+      SettingsSyncTransaction.Input(
+        local: ["vocab.custom": .init(value: .string("Y"), version: SettingsSyncVersion(9, "A"))],
+        deviceID: "A",
+        deviceName: "Mac A",
+        timestamp: Date(timeIntervalSince1970: 0),
+        mode: mode,
+        localVersion: SettingsSyncVersion(9, "A"),
+        reservedVersion: SettingsSyncVersion(10, "A"),
+        repairKeys: ["llm.model"]
+      ),
+      current: .contents(try remote.encoded()),
+      conflicts: []
+    )
+    #expect(!SettingsSyncRegistry.isSynced("llm.model"))
+    #expect(plan.write?.opaqueEntries["llm.model"] == raw)
+    #expect(plan.repairedKeys.isEmpty && plan.blockedKeys.isEmpty)
+    if mode == .replace {
+      #expect(plan.write?.entries["vocab.custom"]?.value == .string("Y"))
+      #expect(plan.replacementBackups.count == 1)
+    }
+  }
+
   /// R4-6: deferred view-model saves triggered by a received reset are suppressed (they carry
   /// remote-apply provenance), so they can't become local edits; a genuine edit made afterwards
   /// is still persisted.
