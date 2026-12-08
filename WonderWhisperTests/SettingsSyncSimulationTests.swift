@@ -21,9 +21,9 @@ import Testing
 ///    resurrected), and every version in the file is in the log (nothing is fabricated).
 struct SettingsSyncSimulationTests {
   static let seedCount: UInt64 = 2_000
-  static let keys = ["vocab.custom", "vocab.spelling", "transcription.language", "llm.model"]
+  static let keys = ["vocab.custom", "vocab.spelling", "transcription.language", "llm.openrouter.routing"]
   /// The key an "older app version" doesn't sync.
-  static let droppableKey = "llm.model"
+  static let droppableKey = "llm.openrouter.routing"
   static let valuePool: [SettingsSyncValue?] = [.string("a"), .string("b"), .string("c"), nil]
 
   @Test func randomHistoriesConvergeOnTheNewestLoggedEdit() throws {

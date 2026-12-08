@@ -52,8 +52,6 @@ enum SettingsSyncRegistry {
   }
 
   private static let reasoningModes = Set(OpenRouterReasoningMode.allCases.map(\.rawValue))
-  private static let voiceEngines = Set(SimpleVoiceEngine.allCases.map(\.rawValue))
-  private static let meetingEngines = Set(MeetingTranscriptionEngine.allCases.map(\.rawValue))
   private static let microphoneGateModes = Set(MeetingMicrophoneGateMode.allCases.map(\.rawValue))
   private static let hotkeys = Set(HotkeyManager.Selection.allCases.map(\.rawValue))
   private static let captureModes = Set(ScreenContextCaptureMode.allCases.map(\.rawValue))
@@ -75,31 +73,21 @@ enum SettingsSyncRegistry {
     Setting("simple.openrouter.favorites", .models, .json(.favoriteModels)),
     Setting("simple.model.custom", .models, .strings),
 
-    // Current LLM selection, routing and reasoning
-    Setting("simple.model.selected", .modelSelection, .string),
-    Setting("llm.model", .modelSelection, .string),
+    // LLM routing, reasoning and on/off (which model is selected stays on each Mac)
     Setting("simple.llm.enabled", .modelSelection, .bool),
     Setting("llm.enabled", .modelSelection, .bool),
     Setting("llm.openrouter.routing", .modelSelection, .string),
     Setting("llm.openrouter.reasoning", .modelSelection, .oneOf(reasoningModes)),
     Setting("llm.temperature", .modelSelection, .double(0...2)),
 
-    // Transcription engine, model and language
-    Setting("simple.voice.engine", .transcription, .oneOf(voiceEngines)),
-    Setting("transcription.model", .transcription, .string),
+    // Transcription language and timeout (engine and model stay on each Mac)
     Setting("transcription.language", .transcription, .string),
-    Setting("transcription.openrouter.model", .transcription, .string),
     Setting("transcription.timeout", .transcription, seconds),
-    // Free-form: values differ across app versions ("unified", "v3", "ultra").
-    Setting("parakeet.version", .transcription, .string),
 
-    // Meetings: engine, summary/context models, prompt, toggles, trigger apps, speakers
-    Setting("meeting.transcription.engine", .meetings, .oneOf(meetingEngines)),
+    // Meetings: prompt, toggles, trigger apps, speakers (engine and models stay on each Mac)
     Setting("meeting.notes.generate", .meetings, .bool),
-    Setting("meeting.notes.model", .meetings, .string),
     Setting("meeting.notes.prompt", .meetings, .string),
     Setting("meeting.context.enabled", .meetings, .bool),
-    Setting("meeting.context.model", .meetings, .string),
     Setting("meeting.overlay.enabled", .meetings, .bool),
     Setting("meeting.obsidian.autoExport", .meetings, .bool),
     Setting("meeting.autoDetection.enabled", .meetings, .bool),
@@ -158,11 +146,22 @@ enum SettingsSyncRegistry {
   /// Keys deliberately kept on each Mac, with the reason. Documentation and a test guard:
   /// nothing here may ever appear in `synced`.
   static let excluded: [String: String] = [
+    // Model selection: which model each Mac uses (added models and prompts still sync)
+    "simple.model.selected": "model selection stays on each Mac",
+    "llm.model": "model selection stays on each Mac",
+    "simple.voice.engine": "model selection stays on each Mac (on-device models differ per Mac)",
+    "transcription.model": "model selection stays on each Mac",
+    "transcription.openrouter.model": "model selection stays on each Mac",
+    "parakeet.version": "model selection stays on each Mac (on-device models differ per Mac)",
+    "meeting.transcription.engine": "model selection stays on each Mac",
+    "meeting.notes.model": "model selection stays on each Mac",
+    "meeting.context.model": "model selection stays on each Mac",
     // Device hardware and audio
     "audio.input.uid": "microphone is per-Mac hardware",
     "audio.input.priorities": "microphone priority is per-Mac hardware",
     "audio.voiceProcessing.enabled": "depends on this Mac's microphone",
     "audio.streaming.rmsGate": "audio tuning for this Mac's microphone",
+    "audio.capture.legacyRecorder": "capture fallback for this Mac's microphone",
     "parakeet.keepInMemory": "memory trade-off for this Mac's RAM",
     // File and folder paths
     "meeting.obsidian.vaultRoot": "local folder path",

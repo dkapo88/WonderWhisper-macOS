@@ -33,10 +33,10 @@ struct ParakeetModelDefaultsTests {
     #expect(outcome == .existingInstall(kept: .unified))
     #expect(selection(defaults) == .unified)
     #expect(ParakeetModelDefaults.isRecommendationPending(defaults: defaults))
-    // The synced key is never written at launch: iCloud sync would count it as a new edit.
+    // The selection key is never written at launch; neither key syncs (selection is per Mac).
     #expect(defaults.string(forKey: ParakeetModelKind.defaultsKey) == nil)
     #expect(!SettingsSyncRegistry.isSynced(ParakeetModelDefaults.pinnedDefaultKey))
-    #expect(SettingsSyncRegistry.isSynced(ParakeetModelKind.defaultsKey))
+    #expect(!SettingsSyncRegistry.isSynced(ParakeetModelKind.defaultsKey))
   }
 
   @Test func aChoiceSyncedInLaterBeatsThePinnedDefault() {

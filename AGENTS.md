@@ -23,13 +23,33 @@ A hotkey dictation is a `DictationSessionMachine` session (starting, recording, 
 hotkey's prompt and ASR/LLM settings are resolved synchronously into a `DictationConfiguration`
 and applied with the recorder start in one controller step; the selected-text check runs while
 recording; a release during startup stops the session once recording; repeated stops finalise
-once. Recording continues 200 ms after release or a toggle stop (`releaseTail`); Escape or cancel
-during that tail stops at once and inserts nothing. In `finalizeTranscript`, after the recording is
+once. Recording continues 200 ms after release or a toggle stop (`releaseTail`); with device-bound
+capture the tail can only extend (`DictationReleaseTail`, 20 ms frame levels from the tap): up
+to 600 ms while the user is still talking, ending on 160 ms of contiguous quiet. Escape or cancel during that tail stops at once and inserts nothing. In `finalizeTranscript`, after the recording is
 complete, `DictationSilenceGate` (30 ms DC-removed RMS windows every 15 ms, loudest below -50 dBFS
-= silent) skips ASR, LLM and insertion for file engines and closes Soniox/xAI streams without a
+= silent unless 12+ windows run at `max(-66, noise floor + 12)` dBFS; exact zeros for 0.4 s or more
+also tell the user the mic sent no sound) skips ASR, LLM and insertion for file engines and closes Soniox/xAI streams without a
 fallback; the backup WAV still goes to history. The file-stable poll runs only when the recorder's
 finish delegate did not report success; the 80 ms insertion settle runs only when the target app
 had to be activated.
+
+Dictation capture (`AudioRecorder`) opens one `AVAudioEngine` per dictation and binds its input
+unit to the chosen microphone (`kAudioOutputUnitProperty_CurrentDevice`), so the macOS default
+input never changes. One ~20 ms tap (short, so stopping loses no release tail) is reduced to one
+mono channel per session (`DictationMonoInput`: normalised to planar Float32, channel 1 unless
+the first buffer with signal is louder on another, then locked) and feeds `DictationCaptureWriter`
+on the audio queue: the 16 kHz mono Int16 backup WAV, the Soniox/xAI PCM16 sink in ~100 ms chunks
+(attached by `startStreamingPCM16`, never a second stream) and the 30 fps meter. Stop is one
+sequence on the queue (remove the tap, drain queued buffers, finish the writer, detach the
+stream last), so the file and stream hold the same frames; it reports success, so the
+file-stable poll is skipped. A route change restarts the tap (at most 3 times, buffers from an
+older tap dropped); if that fails, `onCaptureLost` ends the dictation, keeping what was written.
+The hidden `audio.capture.legacyRecorder` default restores the old `AVAudioRecorder` path.
+`DictationInputRoute` picks the mic: an explicit choice always wins (except a closed MacBook's
+built-in mic, which records silence); following the system default, a Bluetooth headset is passed
+over for the built-in or a wired mic, never a virtual or Continuity input.
+The start chime waits for `AudioRecorder.onFirstAudio` (`DictationFirstAudioGate`: first buffer,
+or for a Bluetooth mic the first at -70 dBFS or louder, capped at 2.5 s); recording never waits.
 
 Dictation reliability invariants (keep them when touching streaming engines): `finalizeTranscript`
 is the single finalize path and falls back to the backup WAV when a stream returns nothing or

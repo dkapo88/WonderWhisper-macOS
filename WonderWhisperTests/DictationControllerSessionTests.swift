@@ -172,6 +172,40 @@ struct DictationControllerSessionTests {
     if let url { try? FileManager.default.removeItem(at: url) }
   }
 
+  /// Messages the controller surfaced to the user.
+  final class Notices: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    var all: [String] { lock.withLock { stored } }
+    func add(_ message: String) { lock.withLock { stored.append(message) } }
+  }
+
+  private func silentClipNotices(_ samples: [Float]) async -> (notices: [String], calls: Int) {
+    let recorder = FakeRecorder(samples: samples)
+    let transcriber = FakeTranscriber()
+    let controller = await makeController(recorder: recorder, transcriber: transcriber, inserter: FakeInserter(), tail: 0)
+    let notices = Notices()
+    await controller.setOnUserFacingError { notices.add($0) }
+    await controller.toggle(userPrompt: "")
+    await controller.finish(userPrompt: "")
+    if let url = recorder.recordingURL { try? FileManager.default.removeItem(at: url) }
+    return (notices.all, await transcriber.calls)
+  }
+
+  @Test func aMicThatSendsOnlyZerosIsReported() async {
+    let result = await silentClipNotices(DictationAudioFixtures.silence(seconds: 1))
+    #expect(result.calls == 0)
+    #expect(result.notices.count == 1)
+    #expect(result.notices.first?.contains("sent no sound") == true)
+  }
+
+  @Test func aQuietRoomOrAShortZeroClipIsNotReported() async {
+    var generator = SeededNoise(seed: 11)
+    let room = (0..<16_000).map { _ in generator.next() * 0.0003 }
+    #expect(await silentClipNotices(room).notices.isEmpty)
+    #expect(await silentClipNotices(DictationAudioFixtures.silence(seconds: 0.2)).notices.isEmpty)
+  }
+
   @Test func recordingTooLongForCohereKeepsTheBackupAndInsertsNothing() async {
     let recorder = FakeRecorder(samples: speech())
     // A tiny limit stands in for 25 MB; no key, so nothing could be sent anyway.

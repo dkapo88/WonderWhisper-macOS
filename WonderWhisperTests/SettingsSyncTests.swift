@@ -250,6 +250,56 @@ struct SettingsSyncTests {
     #expect(defaultsB.string(forKey: "transcription.language") == "fr")
   }
 
+  /// Added models, templates and the prompts in use travel; which model each Mac has selected
+  /// does not, and an older build's selection entries already in the file are left as they are.
+  @Test func addedModelsAndPromptsSyncButModelSelectionStaysOnEachMac() async throws {
+    let harness = try Harness()
+    let defaultsA = try harness.makeDefaults()
+    let defaultsB = try harness.makeDefaults()
+    let selectionKeys = [
+      "simple.model.selected", "llm.model", "simple.voice.engine", "transcription.model",
+      "transcription.openrouter.model", "parakeet.version", "meeting.transcription.engine",
+      "meeting.notes.model", "meeting.context.model"
+    ]
+    for key in selectionKeys {
+      #expect(!SettingsSyncRegistry.isSynced(key))
+      #expect(SettingsSyncRegistry.excluded[key] != nil)
+      defaultsA.set("model-on-A", forKey: key)
+      defaultsB.set("model-on-B", forKey: key)
+    }
+    let templates = [SimplePromptTemplate(name: "Made-up template", rules: "Keep it short.", footer: "")]
+    defaultsA.set(try JSONEncoder().encode(templates), forKey: "simple.dictation.promptTemplates")
+    defaultsA.set(["vendor/made-up-model"], forKey: "simple.model.custom")
+    var dictation = SimpleModeDefaults.settings(for: .dictation)
+    dictation.header = "Made-up header"
+    defaultsA.set(try JSONEncoder().encode(dictation), forKey: "simple.dictation.settings")
+
+    let macA = harness.makeService(defaultsA, name: "Mac A")
+    await macA.setEnabled(true)
+    var older = try harness.readDocument()
+    older.entries["llm.model"] = .init(value: .string("from-older-build"), counter: 50,
+                                       deviceID: "OLD")
+    try older.encoded().write(to: harness.fileURL, options: .atomic)
+    harness.tick()
+    let macB = harness.makeService(defaultsB, name: "Mac B")
+    await macB.setEnabled(true)
+    await macB.resolveFirstEnable(.useCloud)
+    await macA.syncNow()
+
+    #expect(defaultsB.data(forKey: "simple.dictation.promptTemplates")
+      == defaultsA.data(forKey: "simple.dictation.promptTemplates"))
+    #expect(defaultsB.stringArray(forKey: "simple.model.custom") == ["vendor/made-up-model"])
+    #expect(defaultsB.data(forKey: "simple.dictation.settings")
+      == defaultsA.data(forKey: "simple.dictation.settings"))
+    for key in selectionKeys {
+      #expect(defaultsA.string(forKey: key) == "model-on-A")
+      #expect(defaultsB.string(forKey: key) == "model-on-B")
+    }
+    let document = try harness.readDocument()
+    #expect(document.entries["llm.model"]?.value == .string("from-older-build"))
+    #expect(Set(document.entries.keys).intersection(selectionKeys) == ["llm.model"])
+  }
+
   @Test func resetToDefaultPropagatesAsRemoval() async throws {
     let harness = try Harness()
     let defaultsA = try harness.makeDefaults()
@@ -340,14 +390,14 @@ struct SettingsSyncTests {
   @Test func firstEnableUploadsWhenICloudHasNoSettings() async throws {
     let harness = try Harness()
     let defaults = try harness.makeDefaults()
-    defaults.set("parakeet-local", forKey: "simple.voice.engine")
+    defaults.set("fr", forKey: "transcription.language")
     let mac = harness.makeService(defaults, name: "Mac A")
     await mac.setEnabled(true)
     #expect(mac.isEnabled)
     #expect(!mac.isAwaitingFirstEnableChoice)
     let document = try harness.readDocument()
     #expect(document.schemaVersion == SettingsSyncDocument.currentSchemaVersion)
-    #expect(document.entries["simple.voice.engine"]?.value == .string("parakeet-local"))
+    #expect(document.entries["transcription.language"]?.value == .string("fr"))
     #expect(document.devices[mac.deviceID]?.name == "Mac A")
   }
 
@@ -557,7 +607,7 @@ struct SettingsSyncTests {
     // AppConfig.defaults is the wiped scratch suite under the test runner.
     let defaults = AppConfig.defaults
     let keys = [
-      "vocab.custom", "transcription.language", "llm.temperature", "meeting.notes.model",
+      "vocab.custom", "transcription.language", "llm.temperature", "meeting.notes.generate",
       "simple.dictation.settings"
     ]
     defer { keys.forEach { defaults.removeObject(forKey: $0) } }
@@ -569,14 +619,15 @@ struct SettingsSyncTests {
     defaults.set("Luis, Xinyi", forKey: "vocab.custom")
     defaults.set("fr", forKey: "transcription.language")
     defaults.set(0.7, forKey: "llm.temperature")
-    defaults.set("openai/gpt-synced", forKey: "meeting.notes.model")
+    defaults.set(!vm.meetingCoordinator.generateMeetingNotes, forKey: "meeting.notes.generate")
+    let expectedNotes = !vm.meetingCoordinator.generateMeetingNotes
 
     vm.applySyncedSettings(changedKeys: Set(keys))
 
     #expect(vm.vocabCustom == "Luis, Xinyi")
     #expect(vm.transcriptionLanguage == "fr")
     #expect(vm.llmTemperature == 0.7)
-    #expect(vm.meetingCoordinator.noteModel == "openai/gpt-synced")
+    #expect(vm.meetingCoordinator.generateMeetingNotes == expectedNotes)
     #expect(vm.simpleDictation.header == "Synced header")
   }
 
@@ -586,7 +637,7 @@ struct SettingsSyncTests {
   /// cached siblings over the other received values.
   @Test func liveApplyKeepsEveryValueInAReceivedBatch() {
     let defaults = AppConfig.defaults
-    let keys: Set<String> = ["vocab.custom", "vocab.spelling", "llm.model", "screenContext.enabled"]
+    let keys: Set<String> = ["vocab.custom", "vocab.spelling", "llm.openrouter.routing", "screenContext.enabled"]
     defer { keys.forEach { defaults.removeObject(forKey: $0) } }
     let vm = DictationViewModel()
     #expect(vm.vocabSpelling != "Lewis -> Luis")
@@ -594,7 +645,7 @@ struct SettingsSyncTests {
     // Sync writes the whole batch into UserDefaults first, then notifies once.
     defaults.set("Luis, Xinyi", forKey: "vocab.custom")
     defaults.set("Lewis -> Luis", forKey: "vocab.spelling")
-    defaults.set("openai/gpt-synced", forKey: "llm.model")
+    defaults.set("price", forKey: "llm.openrouter.routing")
     defaults.set(!vm.screenContextEnabled, forKey: "screenContext.enabled")
     let expectedScreenContext = !vm.screenContextEnabled
 
@@ -602,10 +653,10 @@ struct SettingsSyncTests {
 
     #expect(vm.vocabCustom == "Luis, Xinyi")
     #expect(vm.vocabSpelling == "Lewis -> Luis")
-    #expect(vm.llmModel == "openai/gpt-synced")
+    #expect(vm.openrouterRouting == "price")
     #expect(vm.screenContextEnabled == expectedScreenContext)
     #expect(defaults.string(forKey: "vocab.spelling") == "Lewis -> Luis")
-    #expect(defaults.string(forKey: "llm.model") == "openai/gpt-synced")
+    #expect(defaults.string(forKey: "llm.openrouter.routing") == "price")
     #expect(defaults.object(forKey: "screenContext.enabled") as? Bool == expectedScreenContext)
   }
 
@@ -896,7 +947,7 @@ struct SettingsSyncTests {
     defaults.set(9, forKey: "pasteShortcut.keyCode")
     defaults.set(goodSettings, forKey: "simple.dictation.settings")
     defaults.set("good vocab", forKey: "vocab.custom")
-    defaults.set("parakeet-local", forKey: "simple.voice.engine")
+    defaults.set("text", forKey: "screenContext.captureMode")
     let mac = harness.makeService(defaults, name: "Mac A")
     await mac.setEnabled(true)
 
@@ -914,8 +965,8 @@ struct SettingsSyncTests {
       deviceID: "X"
     )
     hostile.entries["vocab.custom"] = .init(value: .int(5), counter: later, deviceID: "X")
-    hostile.entries["simple.voice.engine"] = .init(
-      value: .string("no-such-engine"),
+    hostile.entries["screenContext.captureMode"] = .init(
+      value: .string("no-such-mode"),
       counter: later,
       deviceID: "X"
     )
@@ -929,10 +980,10 @@ struct SettingsSyncTests {
     #expect(defaults.integer(forKey: "pasteShortcut.keyCode") == 9)
     #expect(defaults.data(forKey: "simple.dictation.settings") == goodSettings)
     #expect(defaults.string(forKey: "vocab.custom") == "good vocab")
-    #expect(defaults.string(forKey: "simple.voice.engine") == "parakeet-local")
+    #expect(defaults.string(forKey: "screenContext.captureMode") == "text")
     #expect(applied.isEmpty)
     #expect(mac.lastRejectedKeys == [
-      "pasteShortcut.keyCode", "simple.dictation.settings", "vocab.custom", "simple.voice.engine"
+      "pasteShortcut.keyCode", "simple.dictation.settings", "vocab.custom", "screenContext.captureMode"
     ])
     #expect(mac.notice?.contains("Ignored 4 settings") == true)
 
@@ -996,14 +1047,14 @@ struct SettingsSyncTests {
           "counter": 1.7e308, "deviceID": "X"},
         "llm.temperature": {"value": {"type": "double", "value": 0.5},
           "counter": 9007199254740993, "deviceID": "X"},
-        "llm.model": {"value": {"type": "string", "value": "ok"}, "counter": 3,
+        "llm.openrouter.routing": {"value": {"type": "string", "value": "ok"}, "counter": 3,
           "deviceID": "X"}
       },
       "devices": {"X": {"name": "Broken Mac", "lastWriteAt": 1e20}}
     }
     """
     let document = try SettingsSyncDocument.decode(Data(json.utf8))
-    #expect(Set(document.entries.keys) == ["llm.model"])
+    #expect(Set(document.entries.keys) == ["llm.openrouter.routing"])
     #expect(Set(document.opaqueEntries.keys)
       == ["vocab.custom", "vocab.spelling", "transcription.language", "llm.temperature"])
     #expect(document.devices.isEmpty)
@@ -1021,7 +1072,7 @@ struct SettingsSyncTests {
     await mac.setEnabled(true)
     await mac.resolveFirstEnable(.useCloud)
     #expect(mac.isEnabled)
-    #expect(defaults.string(forKey: "llm.model") == "ok")
+    #expect(defaults.string(forKey: "llm.openrouter.routing") == "ok")
     #expect(defaults.string(forKey: "vocab.custom") == "mine")
     #expect(try harness.readDocument().opaqueEntries.count == 4, "malformed entries were lost")
   }
@@ -1198,7 +1249,7 @@ struct SettingsSyncTests {
     let (mac, defaults) = try Self.mac(harness, "ZZZZ")
     defaults.set("mine", forKey: "vocab.custom")
     defaults.set("de", forKey: "transcription.language")
-    defaults.set("local/only", forKey: "llm.model")
+    defaults.set("local/only", forKey: "llm.openrouter.routing")
 
     await mac.setEnabled(true)
     await mac.resolveFirstEnable(.useCloud)
@@ -1209,7 +1260,7 @@ struct SettingsSyncTests {
     #expect(document.entries["vocab.custom"]?.value == .string("from v1"))
     #expect(document.entries["vocab.custom"]?.version == SettingsSyncVersion(0, "OLD"))
     #expect(document.entries["transcription.language"].map { $0.value == nil } == true)
-    #expect(document.entries["llm.model"]?.value == .string("local/only"))
+    #expect(document.entries["llm.openrouter.routing"]?.value == .string("local/only"))
   }
 
   /// R4-3: "Replace iCloud" stamps the whole batch (identical values included) above every
@@ -1308,37 +1359,69 @@ struct SettingsSyncTests {
     #expect(plan.incorporated == [0])
   }
 
+  /// An undecodable entry for a key this build no longer syncs (an older build's model
+  /// selection) survives Repair and Replace untouched, and alone needs no replacement backup.
+  @Test(arguments: [SettingsSyncMerger.Mode.normal, .replace])
+  func recoveryLeavesOpaqueEntriesForUnsyncedKeysUntouched(mode: SettingsSyncMerger.Mode) throws {
+    let raw = Data("{\"counter\":-1}".utf8)
+    var remote = SettingsSyncDocument(entries: [
+      "vocab.custom": .init(value: .string("X"), counter: 5, deviceID: "B")
+    ])
+    remote.opaqueEntries["llm.model"] = raw
+    let plan = SettingsSyncTransaction.plan(
+      SettingsSyncTransaction.Input(
+        local: ["vocab.custom": .init(value: .string("Y"), version: SettingsSyncVersion(9, "A"))],
+        deviceID: "A",
+        deviceName: "Mac A",
+        timestamp: Date(timeIntervalSince1970: 0),
+        mode: mode,
+        localVersion: SettingsSyncVersion(9, "A"),
+        reservedVersion: SettingsSyncVersion(10, "A"),
+        repairKeys: ["llm.model"]
+      ),
+      current: .contents(try remote.encoded()),
+      conflicts: []
+    )
+    #expect(!SettingsSyncRegistry.isSynced("llm.model"))
+    #expect(plan.write?.opaqueEntries["llm.model"] == raw)
+    #expect(plan.repairedKeys.isEmpty && plan.blockedKeys.isEmpty)
+    if mode == .replace {
+      #expect(plan.write?.entries["vocab.custom"]?.value == .string("Y"))
+      #expect(plan.replacementBackups.count == 1)
+    }
+  }
+
   /// R4-6: deferred view-model saves triggered by a received reset are suppressed (they carry
   /// remote-apply provenance), so they can't become local edits; a genuine edit made afterwards
   /// is still persisted.
   @Test func deferredSavesAfterAReceivedResetAreNotLocalEdits() async throws {
     let defaults = AppConfig.defaults
-    let keys: Set<String> = ["simple.model.selected", "simple.dictation.settings"]
+    let keys: Set<String> = ["simple.model.custom", "simple.dictation.settings"]
     defer { keys.forEach { defaults.removeObject(forKey: $0) } }
     let vm = DictationViewModel()
 
     var settings = vm.simpleDictation
     settings.header = "Received header"
     defaults.set(try JSONEncoder().encode(settings), forKey: "simple.dictation.settings")
-    defaults.set("received/model", forKey: "simple.model.selected")
+    defaults.set(["received/model"], forKey: "simple.model.custom")
     vm.applySyncedSettings(changedKeys: keys)
     try await Task.sleep(for: .milliseconds(200))
-    #expect(vm.simpleSelectedModel == "received/model")
+    #expect(vm.simpleCustomModels == ["received/model"])
 
     // A received reset: the view model falls back to defaults and its deferred hops would
     // persist them. With provenance they are dropped.
     keys.forEach { defaults.removeObject(forKey: $0) }
     vm.applySyncedSettings(changedKeys: keys)
     try await Task.sleep(for: .milliseconds(300))
-    #expect(vm.simpleSelectedModel == SimpleModeDefaults.defaultModelID)
+    #expect(vm.simpleCustomModels.isEmpty)
     for key in keys {
       #expect(defaults.object(forKey: key) == nil, "\(key) was re-saved by a deferred hop")
     }
 
     // A genuine edit afterwards is a fresh task without provenance: it is written.
-    vm.simpleSelectedModel = "user/choice"
+    vm.simpleCustomModels = ["user/choice"]
     try await Task.sleep(for: .milliseconds(300))
-    #expect(defaults.string(forKey: "simple.model.selected") == "user/choice")
+    #expect(defaults.stringArray(forKey: "simple.model.custom") == ["user/choice"])
   }
 
   /// R4-6: the provenance-aware store drops writes to synced keys inside an apply (including
