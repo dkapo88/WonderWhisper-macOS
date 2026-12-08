@@ -26,16 +26,20 @@ struct LocalLLMServerTests {
     try await body(server, base)
   }
 
-  private func cleanup(model: String, temperature: Double = 0.2) async throws -> String {
+  private func cleanup(
+    model: String,
+    endpoint: URL = AppConfig.openrouterChatCompletions,
+    key: String? = nil
+  ) async throws -> String {
     let provider = OpenRouterLLMProvider(
-      client: OpenRouterHTTPClient(apiKeyProvider: { nil }), routingPrefProvider: { "latency" }
+      client: OpenRouterHTTPClient(apiKeyProvider: { key }), routingPrefProvider: { "latency" }
     )
     let settings = LLMSettings(
-      endpoint: AppConfig.openrouterChatCompletions,
+      endpoint: endpoint,
       model: model,
       systemPrompt: "Clean the transcript.",
       timeout: 5,
-      temperature: temperature,
+      temperature: 0.2,
       openRouterReasoning: .off
     )
     return try await provider.process(
@@ -57,6 +61,8 @@ struct LocalLLMServerTests {
     #expect(LocalLLMServer.validatedBase("http://models.example.test/v1") == nil)
     #expect(LocalLLMServer.validatedBase("ftp://127.0.0.1/v1") == nil)
     #expect(LocalLLMServer.validatedBase("not a url") == nil)
+    #expect(LocalLLMServer.validatedBase("http://127.0.0.1:11434/v1#tag") == nil)
+    #expect(LocalLLMServer.validatedBase("http://127.0.0.1:65536/v1") == nil)
   }
 
   @Test func routeUsesTheConfiguredServerAndStripsThePrefix() {
@@ -135,6 +141,31 @@ struct LocalLLMServerTests {
       let models = try await LocalLLMServer.fetchModels(base: base)
       #expect(models == ["gemma3:1b", "qwen3:1.7b"])
       #expect(server.httpRequests.first?.head.hasPrefix("GET /v1/models ") == true)
+    }
+  }
+
+  @Test func localRequestsRefuseRedirectsToAnotherOrigin() async throws {
+    let elsewhere = try LocalWireServer(mode: .http(responseBody: reply(Self.answer)))
+    let elsewherePort = try await elsewhere.start()
+    defer { elsewhere.stop() }
+    let target = reply("http://127.0.0.1:\(elsewherePort)/v1/chat/completions")
+    try await withServer([(307, target)]) { _, base in
+      await #expect(throws: (any Error).self) { _ = try await cleanup(model: "local:llama3.2:1b") }
+      await #expect(throws: (any Error).self) { _ = try await LocalLLMServer.fetchModels(base: base) }
+    }
+    #expect(elsewhere.httpRequests.isEmpty)
+  }
+
+  /// A local base equal to a cloud endpoint must not strip the cloud model's key or fields.
+  @Test func cloudModelKeepsKeyAndFieldsWhenTheLocalBaseMatchesItsEndpoint() async throws {
+    try await withServer([(200, reply(Self.answer))]) { server, base in
+      let endpoint = base.appendingPathComponent("chat/completions")
+      let output = try await cleanup(model: "vendor/cloud-model", endpoint: endpoint, key: "test-key")
+      #expect(output == "Clean text.")
+      let request = try #require(server.httpRequests.first)
+      #expect(request.head.lowercased().contains("authorization: bearer test-key"))
+      #expect(request.head.lowercased().contains("x-title:"))
+      #expect(json(request.body)["provider"] != nil)
     }
   }
 

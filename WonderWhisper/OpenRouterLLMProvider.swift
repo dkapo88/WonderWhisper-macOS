@@ -60,7 +60,8 @@ final class OpenRouterLLMProvider {
         let (provider, reasoning) = Self.gatewayRequestOptions(
             endpoint: endpoint,
             routingPref: routingPrefProvider(),
-            reasoningMode: settings.openRouterReasoning
+            reasoningMode: settings.openRouterReasoning,
+            isLocal: isLocal
         )
 
         let req = OpenRouterHTTPClient.ChatRequest(
@@ -98,7 +99,8 @@ final class OpenRouterLLMProvider {
             let aggregated = try await client.postChat(
                 to: endpoint,
                 body: req,
-                timeout: effectiveTimeout
+                timeout: effectiveTimeout,
+                local: isLocal
             )
             let elapsed = Date().timeIntervalSince(startTime)
             os_log("LLM request completed in %.2fs", log: OpenRouterLLMProvider.log, type: .debug, elapsed)
@@ -148,11 +150,12 @@ final class OpenRouterLLMProvider {
     static func gatewayRequestOptions(
         endpoint: URL,
         routingPref: String,
-        reasoningMode: OpenRouterReasoningMode
+        reasoningMode: OpenRouterReasoningMode,
+        isLocal: Bool = false
     ) -> (provider: OpenRouterHTTPClient.ChatRequest.ProviderOptions?,
           reasoning: OpenRouterHTTPClient.ChatRequest.ReasoningOptions?) {
         guard endpoint.host != "ai-gateway.vercel.sh",
-              !LocalLLMServer.isLocalServer(endpoint) else { return (nil, nil) }
+              !isLocal else { return (nil, nil) }
         let provider: OpenRouterHTTPClient.ChatRequest.ProviderOptions?
         switch routingPref.lowercased() {
         case "throughput", "latency":

@@ -8,7 +8,8 @@ final class LocalWireServer: @unchecked Sendable {
   enum Mode {
     case webSocket
     case http(responseBody: Data)
-    /// Answers each request with the next status and body; the last one repeats.
+    /// Answers each request with the next status and body; the last one repeats. A 3xx sends
+    /// its body as the `Location` header.
     case scripted([(status: Int, body: Data)])
   }
 
@@ -136,7 +137,9 @@ final class LocalWireServer: @unchecked Sendable {
           return self.requests.count - 1
         }
         let (status, responseBody) = responses[min(index, responses.count - 1)]
-        let head = "HTTP/1.1 \(status) Status\r\nContent-Type: application/json\r\n"
+        let location = (300..<400).contains(status)
+          ? "Location: \(String(decoding: responseBody, as: UTF8.self))\r\n" : ""
+        let head = "HTTP/1.1 \(status) Status\r\n\(location)Content-Type: application/json\r\n"
           + "Content-Length: \(responseBody.count)\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(head.utf8) + responseBody, completion: .contentProcessed { _ in
           connection.cancel()

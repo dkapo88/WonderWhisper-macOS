@@ -25,7 +25,8 @@ enum LocalLLMServer {
     var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     while trimmed.hasSuffix("/") { trimmed.removeLast() }
     guard let url = URL(string: trimmed), let host = url.host, !host.isEmpty,
-          url.query == nil, url.user == nil else { return nil }
+          url.query == nil, url.fragment == nil, url.user == nil,
+          (1...65_535).contains(url.port ?? 1) else { return nil }
     switch url.scheme?.lowercased() {
     case "https": return url
     case "http": return isLoopback(host: host) ? url : nil
@@ -46,10 +47,17 @@ enum LocalLLMServer {
     baseURL(defaults: defaults).appendingPathComponent("chat/completions")
   }
 
-  /// True for a request to the configured local server: no key or app headers are sent there.
-  static func isLocalServer(_ url: URL, defaults: UserDefaults = AppConfig.defaults) -> Bool {
-    url.absoluteString.hasPrefix(baseURL(defaults: defaults).absoluteString + "/")
+  /// Local requests never follow a redirect: a 307 or 308 would resend the transcript elsewhere.
+  final class RedirectRefuser: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask,
+      willPerformHTTPRedirection response: HTTPURLResponse,
+      newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+      completionHandler(nil)
+    }
   }
+  static let refuseRedirects = RedirectRefuser()
 
   private struct ModelList: Decodable {
     struct Entry: Decodable { let id: String }
@@ -63,7 +71,7 @@ enum LocalLLMServer {
                          cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
     req.setValue("application/json", forHTTPHeaderField: "Accept")
     do {
-      let (data, resp) = try await session.data(for: req)
+      let (data, resp) = try await session.data(for: req, delegate: refuseRedirects)
       if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
         throw ProviderError.http(status: http.statusCode,
                                  body: OpenRouterStreamParser.errorMessage(in: data))

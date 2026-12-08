@@ -113,6 +113,10 @@ struct ModelsSettingsPane: View {
             .monospaced()
             .frame(width: 240)
             .onSubmit { Task { await findLocalModels() } }
+            .onChange(of: localURL) {
+              localModels = []
+              localError = nil
+            }
           Menu {
             ForEach(LocalLLMServer.suggestions, id: \.url) { suggestion in
               Button(suggestion.name) {
@@ -164,10 +168,17 @@ struct ModelsSettingsPane: View {
     AppConfig.defaults.set(base.absoluteString, forKey: LocalLLMServer.baseURLKey)
     isFindingLocalModels = true
     defer { isFindingLocalModels = false }
-    do {
-      localModels = try await LocalLLMServer.fetchModels(base: base)
-      localError = localModels.isEmpty ? "The server has no models yet." : nil
-    } catch {
+    let result: Result<[String], Error>
+    do { result = .success(try await LocalLLMServer.fetchModels(base: base)) } catch {
+      result = .failure(error)
+    }
+    // A slower answer for a URL the user has since changed is dropped.
+    guard LocalLLMServer.validatedBase(localURL) == base else { return }
+    switch result {
+    case .success(let models):
+      localModels = models
+      localError = models.isEmpty ? "The server has no models yet." : nil
+    case .failure(let error):
       localModels = []
       localError = error.localizedDescription
     }
