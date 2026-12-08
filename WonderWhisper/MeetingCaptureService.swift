@@ -158,6 +158,42 @@ enum MeetingStreamRecovery {
   ) -> TimeInterval? {
     failures < delays.count ? delays[failures] : nil
   }
+
+  /// The backoff wait. Cancelling it (the run ended) returns at once.
+  static func sleep(_ delay: TimeInterval) async {
+    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+  }
+}
+
+/// Counts stream recoveries still in progress, so tests can wait for them to finish.
+final class MeetingStreamRecoveryActivity: @unchecked Sendable {
+  private let lock = NSLock()
+  private var running = 0
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func begin() { lock.withLock { running += 1 } }
+
+  func end() {
+    let ready = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+      running -= 1
+      guard running == 0 else { return [] }
+      defer { waiters = [] }
+      return waiters
+    }
+    ready.forEach { $0.resume() }
+  }
+
+  /// Returns once no recovery is running.
+  func idle() async {
+    await withCheckedContinuation { continuation in
+      let now = lock.withLock { () -> Bool in
+        if running == 0 { return true }
+        waiters.append(continuation)
+        return false
+      }
+      if now { continuation.resume() }
+    }
+  }
 }
 
 /// A ScreenCaptureKit stream as recovery sees it, so tests can use a fake one.
@@ -222,6 +258,8 @@ final class MeetingCaptureService: NSObject {
   private var streamRun: MeetingStreamRun?
   private let streamRetryDelays: [TimeInterval]
   private let microphoneStallTimeout: TimeInterval
+  private let streamRetrySleep: (TimeInterval) async -> Void
+  private let streamRecoveries = MeetingStreamRecoveryActivity()
   private var systemWriter: MeetingAudioSegmentWriter?
   private var microphoneWriter: MeetingAudioSegmentWriter?
   /// Capture time where the saved microphone audio ends; pauses are padded with silence so the
@@ -261,12 +299,14 @@ final class MeetingCaptureService: NSObject {
     systemTap: MeetingSystemAudioTapping = HWSystemAudioTapCapture(),
     systemTapRetryDelays: [TimeInterval] = MeetingSystemTapRecovery.retryDelays,
     streamRetryDelays: [TimeInterval] = MeetingStreamRecovery.retryDelays,
-    microphoneStallTimeout: TimeInterval = MeetingStreamRecovery.microphoneStallTimeout
+    microphoneStallTimeout: TimeInterval = MeetingStreamRecovery.microphoneStallTimeout,
+    streamRetrySleep: @escaping (TimeInterval) async -> Void = MeetingStreamRecovery.sleep
   ) {
     self.systemTap = systemTap
     self.systemTapRetryDelays = systemTapRetryDelays
     self.streamRetryDelays = streamRetryDelays
     self.microphoneStallTimeout = microphoneStallTimeout
+    self.streamRetrySleep = streamRetrySleep
     super.init()
   }
 
@@ -275,6 +315,12 @@ final class MeetingCaptureService: NSObject {
   private var currentRun: MeetingStreamRun? { streamRunLock.withLock { streamRun } }
 
   var currentStream: MeetingCaptureStream? { currentRun?.installedStream }
+
+  /// Whether the current run is watching its stream for a microphone stall.
+  var isWatchingForStreamStall: Bool { currentRun?.isWatchingForStall ?? false }
+
+  /// Returns once every stream recovery this service began, in any meeting, has finished.
+  func streamRecoveriesFinished() async { await streamRecoveries.idle() }
 
   func start(
     directory: URL,
@@ -982,6 +1028,8 @@ extension MeetingCaptureService {
     let run = MeetingStreamRun(
       makeStream: makeStream,
       retryDelays: streamRetryDelays,
+      sleep: streamRetrySleep,
+      recoveries: streamRecoveries,
       stallTimeout: microphoneStallTimeout,
       stallQueue: microphoneQueue,
       onGap: { [weak self] in self?.markStreamGap() },

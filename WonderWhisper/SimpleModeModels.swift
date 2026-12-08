@@ -35,8 +35,6 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
   case vocabulary
   /// Reachable from the header's More menu, not the sidebar.
   case comparison
-  /// Retired with issue #120; reachable from the More menu until it is removed.
-  case hermes
 
   /// Sidebar groups, in display order: the Timeline filters, then the pages that set up each
   /// mode. Configuration lives in the Settings window (Cmd+,).
@@ -76,7 +74,6 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
     case .command: return "Command"
     case .vocabulary: return "Vocabulary"
     case .comparison: return "Compare Models"
-    case .hermes: return "Hermes"
     }
   }
 
@@ -95,7 +92,6 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
     case .command: return "apple.terminal"
     case .vocabulary: return "doc.text"
     case .comparison: return "square.split.2x1"
-    case .hermes: return "sparkles"
     }
   }
 
@@ -106,13 +102,9 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
     case .dictations: return .dictations
     case .commands: return .commands
     case .meetings: return .meetings
-    case .dictation, .command, .vocabulary, .comparison, .hermes: return nil
+    case .dictation, .command, .vocabulary, .comparison: return nil
     }
   }
-}
-
-enum HermesAgentHotkey {
-  static let promptID = UUID(uuidString: "0A613210-344E-4B5C-9515-F0E9CA54A5D2")!
 }
 
 enum BeeperHotkey {

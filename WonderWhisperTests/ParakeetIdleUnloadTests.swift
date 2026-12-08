@@ -141,7 +141,7 @@ struct ParakeetIdleUnloadTests {
     let clock = FakeClock()
     let recorder = Recorder()
     let provider = await makeProvider(keep: 120, clock: clock, recorder: recorder)
-    // A Hermes reply has set the startup flag and is still in its 100 ms pause, so the
+    // A recording start has set the startup flag and is still in its pause, so the
     // controller is idle.
     await provider.setBusyCheck(DictationViewModel.idleUnloadBusyCheck(
       startupInProgress: { true },

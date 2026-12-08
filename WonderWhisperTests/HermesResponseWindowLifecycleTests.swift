@@ -29,7 +29,7 @@ struct HermesResponseWindowLifecycleTests {
   @Test func responseSourcesUseExactLabelsAndSupportedDistinctGlyphs() {
     let sources = HermesResponseSource.allCases
 
-    #expect(sources.map(\.label) == ["Beeper", "Hermes"])
+    #expect(sources.map(\.label) == ["Beeper"])
     #expect(Set(sources.map(\.symbolName)).count == sources.count)
     for source in sources {
       #expect(!source.label.isEmpty)
@@ -38,18 +38,8 @@ struct HermesResponseWindowLifecycleTests {
     }
   }
 
-  @Test func responseSourceDoesNotDependOnTheWindowTitle() {
-    let states = [
-      HermesResponseWindowState(source: .beeper, title: "Hermes", text: "One"),
-      HermesResponseWindowState(source: .hermes, title: "Beeper - Sam", text: "Two")
-    ]
-
-    #expect(states.map { $0.source.label } == ["Beeper", "Hermes"])
-    #expect(states.map { $0.source.symbolName } == HermesResponseSource.allCases.map(\.symbolName))
-  }
-
   @Test func responsePillStateUsesRealStateWithDeterministicPrecedence() {
-    var state = HermesResponseWindowState(source: .hermes, title: "Hermes", text: "Done")
+    var state = HermesResponseWindowState(source: .beeper, title: "Beeper", text: "Done")
     #expect(state.pillStatus == .normal)
 
     state.isSendingReply = true
@@ -60,64 +50,6 @@ struct HermesResponseWindowLifecycleTests {
 
     state.isError = true
     #expect(state.pillStatus == .error)
-  }
-
-  @Test func lifecycleTransformsPreserveExplicitSourceIdentity() {
-    let target = HermesResponseWindowState(source: .beeper, title: "Hermes", text: "Target")
-    let other = HermesResponseWindowState(source: .hermes, title: "Beeper", text: "Other")
-
-    let recording = HermesResponseWindowLifecycle.replyRecordingStarted(
-      [target, other], sessionID: target.id
-    )
-    #expect(recording[0].source == .beeper)
-    #expect(recording[1].source == .hermes)
-    #expect(
-      HermesResponseWindowLifecycle.replyRecordingCancelled(recording[0])?.source == .beeper
-    )
-    #expect(
-      HermesResponseWindowLifecycle.replyRecordingCancelled(recording, sessionID: target.id)[0]
-        .source == .beeper
-    )
-    #expect(
-      HermesResponseWindowLifecycle.replyRecordingFinished(recording, sessionID: target.id)[0]
-        .source == .hermes
-    )
-
-    let sending = HermesResponseWindowLifecycle.replySendStarted(
-      [target], sessionID: target.id
-    )
-    #expect(sending[0].source == .beeper)
-    #expect(
-      HermesResponseWindowLifecycle.replySendFinished(sending, sessionID: target.id)[0].source
-        == .beeper
-    )
-    let failed = HermesResponseWindowLifecycle.replySendFailed(
-      sending,
-      sessionID: target.id,
-      failure: HermesReplyFailureCopy.beeperSendFailed
-    )
-    #expect(failed[0].source == .beeper)
-    #expect(
-      HermesResponseWindowLifecycle.replyFailureCleared(failed, sessionID: target.id)[0].source
-        == .beeper
-    )
-    #expect(
-      HermesResponseWindowLifecycle.replyRepresented(
-        sending[0],
-        failure: HermesReplyFailureCopy.beeperSendFailed,
-        preservedText: "Draft"
-      ).source == .beeper
-    )
-    #expect(
-      HermesResponseWindowLifecycle.burstCoalesced(
-        [target],
-        sessionID: target.id,
-        title: "Hermes",
-        text: "Updated",
-        isHTML: false,
-        newerCount: 0
-      )[0].source == .beeper
-    )
   }
 
   @Test func escapeDismissesSingleResponseWindow() {
@@ -196,8 +128,8 @@ struct HermesResponseWindowLifecycleTests {
   @Test func replyRecordingCancelKeepsResponseVisibleAndClearsRecordingState() {
     let response = HermesResponseWindowState(
       id: UUID(uuidString: "00000000-0000-0000-0000-000000000124")!,
-      source: .hermes,
-      title: "Hermes",
+      source: .beeper,
+      title: "Beeper",
       text: "Use this response as context while replying.",
       isRecordingReply: true
     )
@@ -210,14 +142,14 @@ struct HermesResponseWindowLifecycleTests {
   @Test func replyRecordingOnlyDismissesTheTargetResponseWindowWhenFinished() {
     let target = HermesResponseWindowState(
       id: UUID(uuidString: "00000000-0000-0000-0000-000000000701")!,
-      source: .hermes,
-      title: "Hermes",
+      source: .beeper,
+      title: "Beeper",
       text: "Target response"
     )
     let other = HermesResponseWindowState(
       id: UUID(uuidString: "00000000-0000-0000-0000-000000000702")!,
-      source: .hermes,
-      title: "Hermes",
+      source: .beeper,
+      title: "Beeper",
       text: "Other response"
     )
     let states = [target, other]
@@ -244,53 +176,41 @@ struct HermesResponseWindowLifecycleTests {
   // MARK: - Bottom-row prominence
 
   private func panel(
-    voice: Bool,
     text: Bool,
     isError: Bool = false,
     isRecordingReply: Bool = false
   ) -> HermesResponseWindowState {
     HermesResponseWindowState(
-      source: .hermes,
+      source: .beeper,
       title: "Sam",
       text: "hi",
       isError: isError,
       isRecordingReply: isRecordingReply,
-      supportsReply: voice || text,
-      supportsVoiceReply: voice,
+      supportsReply: false,
       supportsTextReply: text
     )
   }
 
   @Test func textReplyIsPrimaryOnAnOrdinaryPanel() {
-    // Beeper: text only. Hermes: both, and text still outranks an idle mic.
-    #expect(HermesPanelPrimaryAction.resolve(panel(voice: false, text: true)) == .text)
-    #expect(HermesPanelPrimaryAction.resolve(panel(voice: true, text: true)) == .text)
+    #expect(HermesPanelPrimaryAction.resolve(panel(text: true)) == .text)
   }
 
-  @Test func recordingHandsProminenceToSend() {
-    // The voice button reads "Send" mid-recording and is what the next click is for.
-    let recording = panel(voice: true, text: true, isRecordingReply: true)
-    #expect(HermesPanelPrimaryAction.resolve(recording) == .voice)
+  @Test func recordingAVoiceReplyDisablesTextReply() {
+    let recording = panel(text: true, isRecordingReply: true)
+    #expect(HermesPanelPrimaryAction.resolve(recording) == .none)
     #expect(HermesPanelPrimaryAction.textIsDisabled(recording))
   }
 
-  @Test func voiceIsPrimaryWhenThereIsNoTextReply() {
-    #expect(HermesPanelPrimaryAction.resolve(panel(voice: true, text: false)) == .voice)
-  }
-
   @Test func aDisabledControlIsNeverProminent() {
-    // The regression this guards: an error panel disables both reply controls, so drawing
-    // either one prominent points the eye at something that cannot be clicked.
-    for voice in [true, false] {
-      for text in [true, false] {
-        let errored = panel(voice: voice, text: text, isError: true)
-        #expect(HermesPanelPrimaryAction.resolve(errored) == .none)
-      }
+    // The regression this guards: an error panel disables the reply control, so drawing it
+    // prominent points the eye at something that cannot be clicked.
+    for text in [true, false] {
+      #expect(HermesPanelPrimaryAction.resolve(panel(text: text, isError: true)) == .none)
     }
   }
 
   @Test func aPanelWithNoReplyControlsHasNoPrimary() {
-    #expect(HermesPanelPrimaryAction.resolve(panel(voice: false, text: false)) == .none)
+    #expect(HermesPanelPrimaryAction.resolve(panel(text: false)) == .none)
   }
 
   // MARK: - Text reply send lifecycle (§4A)
@@ -378,7 +298,7 @@ struct HermesResponseWindowLifecycleTests {
     let target = replyState("16")
     let other = replyState("17")
     var failed = target
-    failed.replyFailure = HermesReplyFailureCopy.hermesDisabled
+    failed.replyFailure = HermesReplyFailureCopy.beeperDisabled
 
     let cleared = HermesResponseWindowLifecycle.replyFailureCleared(
       [failed, other],

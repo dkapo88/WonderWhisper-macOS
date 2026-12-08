@@ -319,7 +319,7 @@ private final class RecordedStrings: @unchecked Sendable {
   func append(_ value: String) { lock.withLock { items.append(value) } }
 }
 
-private final class SonioxScriptedWebSocketServer: @unchecked Sendable {
+final class SonioxScriptedWebSocketServer: @unchecked Sendable {
   enum Frame: Equatable {
     case text(String)
     case binary(Int)

@@ -52,7 +52,7 @@ struct RecordingBarStateMapper {
     } else if status == "Idle", isLive {
       state = inserted ? .done : .hidden
     } else if isLive {
-      // An agent hand-off ("Waiting for Hermes" and the like): dictation's part is done.
+      // An integration hand-off ("Sending to Beeper" and the like): dictation's part is done.
       state = sawLiveStatus ? .done : .hidden
     }
     return state

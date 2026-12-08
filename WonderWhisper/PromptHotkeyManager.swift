@@ -173,8 +173,9 @@ final class PromptHotkeyManager {
             let manager = Unmanaged<PromptHotkeyManager>.fromOpaque(userInfo).takeUnretainedValue()
             // The OS disables an event tap if a callback runs too long or on user input; it must
             // be explicitly re-enabled or prompt hotkeys silently stop working.
-            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if EventTapRecovery.reenableIfDisabled(type, reenable: {
                 manager.reenableSelectionTap(disabledBy: type)
+            }) {
                 return Unmanaged.passUnretained(event)
             }
             var shouldSuppress = false

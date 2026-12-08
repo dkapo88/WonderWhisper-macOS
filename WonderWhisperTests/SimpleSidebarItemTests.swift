@@ -18,7 +18,6 @@ struct SimpleSidebarItemTests {
     ])
     #expect(SimpleSidebarItem.Group.allCases.map(\.title) == [nil, "Set up"])
     // Retired or moved pages stay reachable from the header's More menu, not the sidebar.
-    #expect(!SimpleSidebarItem.displayOrder.contains(.hermes))
     #expect(!SimpleSidebarItem.displayOrder.contains(.comparison))
   }
 
@@ -33,7 +32,7 @@ struct SimpleSidebarItemTests {
   @Test func removedSidebarItemsNoLongerDecode() {
     // Persisted selections for pages that moved into the Settings window fall back to the
     // default instead of crashing or showing an empty detail.
-    for raw in ["settings", "codex", "beeper", "microphone", "permissions"] {
+    for raw in ["settings", "codex", "hermes", "beeper", "microphone", "permissions"] {
       #expect(SimpleSidebarItem(rawValue: raw) == nil)
     }
   }

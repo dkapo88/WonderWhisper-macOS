@@ -143,7 +143,7 @@ view model caches it, re-read it in `SettingsSyncLiveApply.swift`. Tests use tem
 Under the test runner (`AppConfig.isTestRun`), `AppConfig.defaults` is a wiped scratch suite and
 `AppStoragePaths.appSupportRoot()` resolves to a process-specific scratch directory
 (`$TMPDIR/WonderWhisperTests-<pid>/Application Support/HermesWhisper`), so tests that build real
-stores (history, Hermes chat, meetings) never touch the user's data. Preference helpers default
+stores (history, meetings) never touch the user's data. Preference helpers default
 to `AppConfig.defaults`, never `.standard`. `TestIsolationTests` guards this; keep new storage
 under `appSupportRoot()`. Parakeet providers built by the view model and the meeting recovery
 transcriber get an empty scratch models folder (`AppConfig.testScratchParakeetModels`) instead of
@@ -175,12 +175,11 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
 
 ## Feature Scope & Providers
 - The main window sidebar holds the Timeline filters (All, Dictations, Commands, Meetings) and
-  "Set up" (Dictation, Command, Vocabulary). Compare Models and Hermes are in the header's
+  "Set up" (Dictation, Command, Vocabulary). Compare Models is in the header's
   More menu; a meeting or Compare opened from the Timeline shows a Back link.
   Configuration lives in a native Settings window (Cmd+, / menu bar "Settings…") with a
   sidebar of pages (`SettingsTab.sidebarGroups`): General; Transcription, Models, Audio;
-  Meetings, Shortcuts; Integrations (Beeper,
-  Hermes connection, MCP server) and Permissions. Settings
+  Meetings, Shortcuts; Integrations (Beeper, MCP server) and Permissions. Settings
   surfaces use `SettingsPage` (grouped `Form`) and the shared components (`SettingsRow`,
   `SettingsToggleRow`, `InfoButton`, `StatusBadge`, `APIKeyRow`, `NumberStepperRow`,
   `ModelPickerRow`, `FolderPickerRow`); other surfaces use `CardSurface`, `SectionHeader`,
@@ -462,6 +461,17 @@ This repository includes Cursor-specific rules in `.cursor/rules/` covering proj
 - 2026-12-08: Main window redesign (issue #80): dark neutral theme, a black sidebar of
   Timeline filters, one header with Start Meeting, the Timeline replacing History, and meeting
   and Compare pages opened from it with a Back link.
+- 2026-12-08: Meeting stream recovery tests wait on signals, not clocks (issue #134).
+  `MeetingCaptureService` takes an injectable `streamRetrySleep` for the backoff and exposes
+  `streamRecoveriesFinished()` (every recovery it began has returned); the tests' fakes signal
+  when streams are made and started. Their 30 s deadline failed on busy CI runners.
+- 2026-12-08: Retired the Hermes integration (issue #120): the Agents › Hermes page, its
+  Settings pane and Shortcuts row, the Hermes API client, chat session stores, the menu bar
+  pending-response count and the Hermes source and Voice Reply button of the floating response
+  window are gone. The response window (`HermesResponseWindowController`, `HermesMarkdownView`,
+  `HermesClipboardContextPolicy`) stays for Beeper and Meetings under its old names. Stored
+  `hermes.*` defaults, chat files under `HermesWhisper/` and the `HERMES_API_SERVER_KEY` Keychain
+  item stay in place unread; settings sync lists the keys as excluded.
 - 2026-12-08: Retired the Codex integration (issue #120): its Settings pane, Shortcuts row,
   App Server and Desktop IPC clients, task monitor and the Codex response-window source are gone.
   Stored `codex.*` defaults stay on disk unread; settings sync lists them as excluded, so an older
