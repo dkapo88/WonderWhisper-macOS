@@ -7,12 +7,23 @@ struct MeetingView: View {
   @State private var sessionPendingDeletion: MeetingSession?
 
   var body: some View {
-    HSplitView {
-      sidebar
-        .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
+    Group {
+      if showsOnlyEmptyState {
+        // One empty state for the page, not one for the list and another for the detail.
+        EmptyStateView(
+          "No meetings yet",
+          systemImage: "person.2",
+          message: "Start one from the toolbar."
+        )
+      } else {
+        HSplitView {
+          sidebar
+            .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
 
-      detail
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+          detail
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+      }
     }
     .toolbar { toolbarContent }
     .alert(
@@ -101,6 +112,11 @@ struct MeetingView: View {
       || coordinator.activeSessionID != nil
       || coordinator.lastError != nil
       || !Self.idleStatusMessages.contains(coordinator.statusMessage)
+  }
+
+  /// No meetings and nothing to report (no recording, error or loading).
+  private var showsOnlyEmptyState: Bool {
+    coordinator.sessions.isEmpty && !coordinator.isLoadingSessions && !showsStatusRow
   }
 
   private var sidebar: some View {
@@ -932,9 +948,9 @@ private struct ChipFlowLayout: Layout {
   }
 }
 
-private extension View {
+extension View {
   /// Shows only the label's icon when `iconOnly` is true; the title stays as the accessibility
-  /// label.
+  /// label. Pair with `ViewThatFits` so a row of actions drops to icons instead of clipping.
   @ViewBuilder func iconOnlyLabel(_ iconOnly: Bool) -> some View {
     if iconOnly {
       labelStyle(.iconOnly)

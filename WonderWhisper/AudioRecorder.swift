@@ -42,6 +42,10 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     /// Called once per recording, on the audio queue, when the mic is really delivering audio
     /// (`DictationFirstAudioGate`). The start chime waits for it; recording does not.
     var onFirstAudio: (() -> Void)?
+    /// True once the recording in progress has delivered first audio; reset at start and stop.
+    var hasDeliveredFirstAudio: Bool { firstAudioLock.withLock { deliveredFirstAudio } }
+    private let firstAudioLock = NSLock()
+    private var deliveredFirstAudio = false
     private var previousDefaultInputUID: String?
     private var finishContinuation: CheckedContinuation<DictationCaptureStop, Never>?
 
@@ -137,6 +141,7 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     }
 
     func startRecording() throws -> URL {
+        setDeliveredFirstAudio(false)
         usesLegacyCapture = AppConfig.defaults.bool(forKey: Self.legacyCaptureKey)
         guard usesLegacyCapture else { return try startDeviceBoundRecording() }
         return try startLegacyRecording()
@@ -172,6 +177,7 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
         shouldRestoreInputOverride = false
         recorder?.record()
         isRecording = true
+        setDeliveredFirstAudio(true)
         onFirstAudio?()
         startLevelUpdates()
 
@@ -730,7 +736,14 @@ extension AudioRecorder {
         guard var gate = firstAudioGate else { return }
         let opened = gate.observe(rmsDBFS: rmsDBFS, secondsSinceStart: DictationClock.now() - captureStartUptime)
         firstAudioGate = gate.isOpen ? nil : gate
-        if opened { onFirstAudio?() }
+        if opened {
+            setDeliveredFirstAudio(true)
+            onFirstAudio?()
+        }
+    }
+
+    private func setDeliveredFirstAudio(_ value: Bool) {
+        firstAudioLock.withLock { deliveredFirstAudio = value }
     }
 
     /// A route change (AirPods switching profile, a mic unplugged) stops the engine. Restart on
@@ -783,6 +796,7 @@ extension AudioRecorder {
             }
             captureEngine = nil
             firstAudioGate = nil
+            setDeliveredFirstAudio(false)
             finished = captureWriter?.finish() ?? false
             captureWriter = nil
         }
