@@ -5,6 +5,34 @@
     <description>Most recent updates to WonderWhisper</description>
     <language>en</language>
     <item>
+      <title>2026-12-08.3</title>
+      <pubDate>Tue, 08 Dec 2026 05:11:11 +0000</pubDate>
+      <sparkle:version>2026120803</sparkle:version>
+      <sparkle:shortVersionString>2026-12-08.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <description><![CDATA[<h2>WonderWhisper 2026-12-08.3</h2>
+<h2>What's new</h2>
+<ul>
+<li>Dictation now records straight from the chosen microphone without changing the Mac's default input.</li>
+<li>With Bluetooth headphones as the system input, dictation uses the built-in or a wired microphone by default so music stays in full quality; put the headset first in the preferred order to use its microphone. With the lid closed, the built-in microphone is skipped.</li>
+<li>The start chime plays when the microphone is really delivering audio.</li>
+</ul>
+<h2>Fixes and improvements</h2>
+<ul>
+<li>Quiet speech in a quiet room is transcribed more reliably, and a microphone that sends only silence is reported.</li>
+<li>The recording keeps going slightly longer after key release while you are still speaking (200 to 600 ms).</li>
+<li>The fallback Cmd+V paste works on non-QWERTY keyboard layouts.</li>
+<li>Settings sync keeps model selection on each Mac; added models, prompt templates and prompts still sync.</li>
+</ul>
+<h2>Notes</h2>
+<ul>
+<li>Existing recordings, history, settings, permissions and Keychain credentials remain compatible.</li>
+<li>If dictation recording misbehaves, switch back to the previous recorder by running this in Terminal, then quit and reopen WonderWhisper:</li>
+</ul>
+<p>defaults write com.danekapoor.hermeswhisper audio.capture.legacyRecorder -bool true</p>]]></description>
+      <enclosure url="https://github.com/dkapo88/WonderWhisper-macOS/releases/download/2026-12-08.3/WonderWhisper-2026-12-08.3.dmg" sparkle:edSignature="HWHEWEWCQ1CLnbdw30A4ZFQcBja1BXTifjGAW5D5m3MxNCT3zG/t2PdNRvMcmTNmxJaorJ23PxzOk/dAXXeGCA==" length="29344538" type="application/octet-stream" />
+    </item>
+    <item>
       <title>2026-12-08.2</title>
       <pubDate>Tue, 08 Dec 2026 04:20:44 +0000</pubDate>
       <sparkle:version>2026120802</sparkle:version>

@@ -32,6 +32,59 @@ in [spec.md](spec.md).
 | One do-not-answer line and a question example in the default dictation footer; an unedited saved default upgrades once, an edited footer never | A new rule for every prompt | Only users on the default prompt change; anyone who edited the footer keeps exactly what they wrote. |
 | In dictation cleanup only, strip leading think blocks under one closed rule: the sent text has no think tag, the answer starts with one or more `<think>…</think>` blocks containing no "<", and what follows is non-empty with no think tag | Parse tags case by case, or strip for every caller | Case-by-case parsing kept missing shapes; one check either holds or leaves the answer untouched. Command, meeting notes and Ask can legitimately show a think block, and text the user dictated is never removed. |
 
+## 2026-12-08: Adaptive release tail (issue #91)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Never shorter than 200 ms, compared in whole nanoseconds rounded down | Finish early after quiet around the release; a float comparison with slack | A user who resumes after a pause would lose the start of the word the fixed tail keeps. |
+| Keep recording past 200 ms while speech is still running (5+ speech frames, gaps up to 40 ms), until the last 160 ms of audio time is covered by quiet frames with strictly increasing timestamps no more than 25 ms apart, or 600 ms | A fixed 200 ms; counting quiet frames | A user who releases mid-word lost the end of it. Equal, backwards or overlapping timestamps proved 20 ms of quiet as 160 ms, so they never count. |
+| Noise floor = the clip's quietest frame with signal, a dead band between quiet (floor + 6) and speech (floor + 10) | A percentile floor, one threshold | A percentile rose onto a soft trailing "s" in tests and would have cut it; the minimum only errs towards keeping audio. |
+| Frames stamped with the tap's host time; the tail is measured from when the stop reaches the controller | Arrival time, the physical key-up | Arrival is a tap late; measuring from the stop keeps the standard path never shorter than before, even behind a chord guard. |
+| Fixed 200 ms on the legacy fallback, a custom tail, or without frame levels | Adapt everywhere | Unchanged behaviour wherever the rule has no data. |
+
+## 2026-12-08: Quiet-speech silence rescue and digital-silence notice (issue #91)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Below -50 dBFS, still transcribe when 12+ windows (180 ms) run at `max(-66, noise floor + 12)` dBFS, one quiet window bridged | Lower the fixed threshold | Soft speech on a low-gain mic in a quiet room sits at -51 to -60 dBFS; a lower fixed line would let room noise through on louder mics. The contrast and length rules keep clicks and hum out. |
+| Tell the user when a clip of 0.4 s or more is exact zeros | Drop it silently like any silent clip | A real mic always carries noise; exact zeros mean the mic sent nothing (muted, lid closed, stuck), and the user would otherwise retry into the same dead mic. |
+| No sample-rate renegotiation on digital silence | Switch the device's nominal rate and back to unstick it | It changes a system-wide device setting under any call or app using that mic, and its benefit is unproven now that each dictation opens a fresh engine. |
+
+## 2026-12-08: Start chime waits for real audio (issue #91)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Play the start chime when the mic delivers its first buffer; a Bluetooth headset's first buffer at -70 dBFS or louder, capped at 2.5 s | Chime the moment recording is requested | A headset streams silence while it switches to call mode; a chime before that invites the user to talk into nothing. |
+| Recording starts exactly as before; only the chime moves | Hold the recording until the mic is live | Holding would lose audio and add latency; the backup WAV already captures everything. |
+| No late chime after a cancel or stop | Play it anyway | A chime after the user gave up is noise. |
+| Leave the chime player as is | Rework `SoundFeedback` (long-lived engine, idle release, output route listeners) | It works today; a rework is a separate change with its own risk. |
+| Legacy capture fallback chimes at start as before | Gate it too | The fallback is the old behaviour on purpose. |
+
+## 2026-12-08: Bluetooth and closed-lid microphone routing (issue #91)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Following the system default, dictation passes over a Bluetooth headset for the built-in or a wired mic | Record from the headset | Opening a headset's mic switches it to low-quality call audio, cutting music to mono for the length of the dictation. |
+| No Settings toggle; choosing the headset in Preferred order is the way to use it | A "Use Mac microphone instead of Bluetooth" switch | Same outcome with no new setting; an explicit choice always wins. |
+| A closed lid skips the built-in mic, explicit or default; when it is the only real input the start fails as an unavailable mic | Record from it anyway | A MacBook disconnects its mic with the lid closed, so it records silence. |
+| A stand-in that fails to open fails the start; only a mic the user chose falls back, by the same rules | Retry on the system default | The default may be the headset or closed-lid mic the rules passed over. Gain is only raised on the mic actually opened. |
+| Virtual and Continuity inputs never stand in | Treat them like wired mics | They are often aggregates or a phone that is not at hand. |
+| Route at each dictation start (and when Settings opens) | IOKit lid and Core Audio device listeners | Each dictation already resolves its mic; listeners would only refresh an open Settings pane. |
+| Only the device-bound capture path routes | Route the legacy fallback too | The fallback is the old behaviour, unchanged on purpose. |
+
+## 2026-12-08: Device-bound dictation capture (issue #91)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| One `AVAudioEngine` per dictation, bound to the chosen mic through `kAudioOutputUnitProperty_CurrentDevice` | Keep `AVAudioRecorder` and switch the macOS default input | Switching the default took up to 1 s at start and again at stop, and moved every other app's microphone. |
+| One tap feeds the backup WAV, the streaming sink and the meter | `AVAudioRecorder` plus a second engine for Soniox/xAI | Two input streams on one device for streaming engines; one pass is lighter and keeps file and stream identical. |
+| Backup WAV written incrementally on the audio queue | Keep samples in memory and hand them to the silence gate and local models | Real timing logs show audio prep at 0-1 ms; a memory path would add a second API to every engine for no measurable gain. |
+| `AVAudioEngine` on the input unit | A raw Core Audio HAL IOProc stack | The HAL route needs its own format, ring-buffer and route recovery code; the engine already handles them. |
+| Route change mid-recording: restart the tap on the new format (at most 3 times, older taps' buffers dropped); if that fails, end the dictation and keep what was recorded | Stop on any change; or leave the dictation running with no input | Opening a Bluetooth mic can change its format right after start; stopping would end those dictations, and a silent running dictation hides the failure. |
+| Stop is one sequence on the audio queue; the stream is detached only after the file is closed | Detach the stream, then stop the file | A buffer queued between the two steps reached the file but not the stream. |
+| Hidden `audio.capture.legacyRecorder` fallback for one release | A Settings row, or no fallback | Real hardware varies; this gives a way back without adding UI. |
+| Multichannel input: one channel per session (channel 1, or the louder one in the first buffer with signal, then locked), after `AVAudioConverter` normalises any layout to planar Float32; the file, stream, meter and gates all use it | The converter's downmix; averaging the channels that carry signal | The downmix wrote silence for discrete layouts; averaging cancelled opposite-polarity channels and stepped in level when a channel woke up. |
+
 ## 2026-12-08: Cohere Transcribe 2 Nano on device (issue #82)
 
 | Choice | Rejected | Why |
