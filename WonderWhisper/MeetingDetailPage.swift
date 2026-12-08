@@ -10,7 +10,9 @@ struct MeetingDetailPage: View {
   let backTitle: String
   var onBack: () -> Void
   @State private var sessionPendingDeletion: MeetingSession?
-  @State private var deleteError: String?
+  /// Why an action on this meeting failed (an export, a delete): the Timeline's status line
+  /// is covered while this page is open.
+  @State private var actionError: String?
 
   /// This Mac's meeting, or a read-only one from another Mac.
   private var session: MeetingSession? {
@@ -33,6 +35,9 @@ struct MeetingDetailPage: View {
       }
     }
     .onAppear { coordinator.selectedSessionID = sessionID }
+    .onChange(of: coordinator.lastError) { _, error in
+      if let error { actionError = error }
+    }
     .alert(
       "Delete meeting?",
       isPresented: Binding(
@@ -49,7 +54,7 @@ struct MeetingDetailPage: View {
           if self.session == nil {
             onBack()
           } else {
-            deleteError = coordinator.lastError ?? "The meeting could not be deleted."
+            actionError = coordinator.lastError ?? "The meeting could not be deleted."
           }
         }
       }
@@ -60,12 +65,12 @@ struct MeetingDetailPage: View {
       Text("This removes \(session.title), its transcript, and its locally stored audio.")
     }
     .alert(
-      "Couldn’t delete the meeting",
-      isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })
+      "Something went wrong",
+      isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })
     ) {
-      Button("OK", role: .cancel) { deleteError = nil }
+      Button("OK", role: .cancel) { actionError = nil }
     } message: {
-      Text(deleteError ?? "")
+      Text(actionError ?? "")
     }
   }
 
