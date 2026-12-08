@@ -34,14 +34,6 @@ struct ContentView: View {
         }
     } detail: {
       VStack(spacing: 0) {
-        MainHeader(
-          page: vm.simpleSidebarSelection,
-          meetings: vm.meetingCoordinator,
-          search: $search,
-          isSearching: $isSearching,
-          coversTimeline: coversTimeline,
-          onSelect: { vm.simpleSidebarSelection = $0 }
-        )
         if !missingPermissions.isEmpty {
           PermissionsBanner(missing: missingPermissions) {
             SettingsRouter.shared.show(.permissions)
@@ -50,6 +42,18 @@ struct ContentView: View {
         detail
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
+      // A page's scroll view grows up into the title bar area, so the header is a bar above
+      // it (or it takes the header's clicks) and the page scrolls under it.
+      .modifier(HeaderBar {
+        MainHeader(
+          page: vm.simpleSidebarSelection,
+          meetings: vm.meetingCoordinator,
+          search: $search,
+          isSearching: $isSearching,
+          coversTimeline: coversTimeline,
+          onSelect: { vm.simpleSidebarSelection = $0 }
+        )
+      })
       .background(DesignTokens.Palette.windowBackground)
       .ignoresSafeArea(.container, edges: .top)
       .navigationTitle(vm.simpleSidebarSelection.pageTitle)
@@ -181,6 +185,25 @@ struct ContentView: View {
   enum Layout {
     /// Paper: the sidebar column is 208 wide.
     static let sidebar: CGFloat = 208
+  }
+}
+
+/// Puts the header above the page as a top bar: the page scrolls under it, blurred by the
+/// system scroll edge effect on macOS 26 and later, and hidden by the page surface before.
+private struct HeaderBar<Header: View>: ViewModifier {
+  @ViewBuilder var header: Header
+
+  func body(content: Content) -> some View {
+    if #available(macOS 26, *) {
+      content
+        .safeAreaBar(edge: .top, spacing: 0) { header }
+        // A blur under the header, with no line: Paper's header has no divider.
+        .scrollEdgeEffectStyle(.soft, for: .top)
+    } else {
+      content.safeAreaInset(edge: .top, spacing: 0) {
+        header.background(DesignTokens.Palette.windowBackground)
+      }
+    }
   }
 }
 
