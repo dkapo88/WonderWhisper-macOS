@@ -85,7 +85,6 @@ struct PromptConfiguration: Identifiable, Codable, Hashable {
     case triggerOnSelectedText
     case conversationModeEnabled
     case conversationContextMessages
-    case legacyOrganizeOverride = "organizeScreenContextOverride"
   }
 
   init(from decoder: Decoder) throws {
