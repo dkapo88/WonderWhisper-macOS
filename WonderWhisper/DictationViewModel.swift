@@ -1661,9 +1661,12 @@ final class DictationViewModel: ObservableObject {
                 userInfo: refcon
             ) else { return false }
 
+            guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+                CFMachPortInvalidate(tap)
+                return false
+            }
             eventTap = tap
-            runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-            guard let source = runLoopSource else { return false }
+            runLoopSource = source
 
             CFRunLoopAddSource(CFRunLoopGetMain(), source, CFRunLoopMode.commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
