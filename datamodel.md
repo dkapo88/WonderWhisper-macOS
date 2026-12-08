@@ -751,6 +751,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `qwen.injectVocabulary` | Bool | Inject Vocabulary-tab terms into Qwen decoder context (default true). Post-decode spelling correction still runs when this is off. |
 | `audio.input.uid` | String | Preferred microphone UID; absent means follow the macOS system default |
 | `audio.input.priorities` | Data | JSON-encoded ordered `AudioDeviceInfo[]` with stable UIDs and last-known names; the first available device is used before falling back to the system default |
+| `audio.capture.legacyRecorder` | Bool | Per-Mac, not synced, hidden (no Settings row). `true` restores the old dictation capture (AVAudioRecorder, which switches the macOS default input to the chosen microphone). Unset or `false` uses device-bound capture. Kept for one release as a fallback. |
 | `pasteShortcut.keyCode` | Int | Paste shortcut key code |
 | `pasteShortcut.modifiers` | Int | Paste shortcut modifiers |
 | `insertion.useAX` | Bool | Use accessibility API for insertion |

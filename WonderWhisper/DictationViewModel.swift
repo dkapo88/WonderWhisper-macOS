@@ -90,15 +90,47 @@ final class DictationViewModel: ObservableObject {
     @Published var isRecording: Bool = false {
         didSet {
             refreshEscapeMonitor()
-            // Play chime sounds for recording start/stop
+            // Chimes for recording start/stop. The start chime waits until the mic is really
+            // delivering audio (`AudioRecorder.onFirstAudio`); recording itself never waits.
+            // With auto-mute on it plays at once, as before: output is muted before the mic
+            // starts, so a chime after first audio could not be heard.
             if isRecording {
-                SoundFeedback.playStart()
+                if autoMuteEnabled || dictationRecorder?.hasDeliveredFirstAudio == true {
+                    SoundFeedback.playStart()
+                } else {
+                    startChimePending = true
+                }
             } else if oldValue {
                 // Only play stop sound if we were previously recording
+                startChimePending = false
                 SoundFeedback.playStop()
             }
         }
     }
+    private var startChimePending = false
+    /// The dictation recorder; its first-audio state belongs to the capture in progress.
+    private var dictationRecorder: AudioRecorder?
+
+    /// The recorder heard real audio: play the start chime if this recording is waiting for it.
+    /// When the state catches up later, `isRecording` reads the recorder instead; audio arriving
+    /// after the stop (during the release tail) is ignored and never arms the next recording.
+    private func recorderDeliveredFirstAudio() {
+        guard isRecording, startChimePending else { return }
+        startChimePending = false
+        SoundFeedback.playStart()
+    }
+
+    /// The mic stopped delivering and capture could not restart: end the dictation as if the
+    /// user had stopped it, so the audio recorded so far is still transcribed. While a toggle is
+    /// still in flight (a start finishing), its re-entry guard would drop the stop, so the loss
+    /// is remembered and replayed when that toggle completes.
+    private func recorderLostCapture() {
+        guard isRecording else { return }
+        dictationError = "The microphone stopped responding, so the dictation ended early."
+        guard !toggleInFlight else { captureLostDuringToggle = true; return }
+        toggle()
+    }
+    private var captureLostDuringToggle = false
     @Published var audioLevel: Float = 0
     @Published var sonioxPreviewText: String = ""  // Live transcript preview for Soniox streaming
     /// Last user-facing dictation failure. The live preview overlay hides on stop, so without
@@ -941,6 +973,13 @@ final class DictationViewModel: ObservableObject {
             guard let self = self else { return }
             Task { @MainActor in self.audioLevel = level }
         }
+        dictationRecorder = recorder
+        recorder.onFirstAudio = { [weak self] in
+            Task { @MainActor in self?.recorderDeliveredFirstAudio() }
+        }
+        recorder.onCaptureLost = { [weak self] in
+            Task { @MainActor in self?.recorderLostCapture() }
+        }
         Task {
             await hermesClipboardMonitor.setMonitoringEnabled(integrationClipboardContextNeeded)
             await controller.updateLLMEnabled(activeLLMEnabled)
@@ -1113,7 +1152,15 @@ final class DictationViewModel: ObservableObject {
                 AppLog.dictation.log("toggle() ignored: a toggle transition is already in flight")
                 return
             }
-            defer { Task { @MainActor in self.toggleInFlight = false } }
+            defer {
+                Task { @MainActor in
+                    self.toggleInFlight = false
+                    if self.captureLostDuringToggle {
+                        self.captureLostDuringToggle = false
+                        self.recorderLostCapture()
+                    }
+                }
+            }
 
             let currentState = await controller.currentState()
             if case .recording = currentState,
