@@ -665,6 +665,9 @@ extension MeetingCaptureService: SCStreamOutput {
     didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
     of outputType: SCStreamOutputType
   ) {
+    // Only the installed stream writes: a replacement still starting, or one left from a
+    // stopped meeting, must not feed this capture's files.
+    guard currentStream === stream else { return }
     switch outputType {
     case .audio:
       handle(sampleBuffer, source: .systemAudio)
