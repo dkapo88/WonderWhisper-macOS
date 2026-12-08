@@ -32,37 +32,11 @@ struct DictationReleaseTailTests {
     }
   }
 
-  @Test func alreadyQuietBeforeReleaseFinishesAfterFortyMilliseconds() {
-    // 1 s of speech, then 200 ms of room before release, room after.
-    let all = frames(repeated(speech, 50) + repeated(room, 10) + repeated(room, 40), secondsBeforeRelease: 1.2)
-    // 40 ms tail + the frame's delivery delay.
-    #expect(abs(finishTime(all) - 0.06) < 0.011)
-  }
-
-  @Test func sixtyMillisecondsOfQuietShortensTheTailTo140() {
-    // Quiet 60 ms before + 140 ms after = the same 200 ms of quiet the fixed tail ends on.
-    let all = frames(repeated(speech, 50) + repeated(room, 3) + repeated(room, 40), secondsBeforeRelease: 1.06)
-    #expect(abs(finishTime(all) - 0.16) < 0.011)
-  }
-
-  @Test func lessThanSixtyMillisecondsOfQuietKeepsTheFixedTail() {
-    // 40 ms of quiet is a syllable gap, not the end of speech.
-    let all = frames(repeated(speech, 50) + repeated(room, 2) + repeated(room, 40), secondsBeforeRelease: 1.04)
-    #expect(abs(finishTime(all) - 0.2) < 0.011)
-  }
-
-  @Test func aWordAfterReleaseCancelsTheEarlyFinish() {
-    // Quiet before release, then a short word 20-100 ms after it, inside the 40 ms shortened
-    // window: the tail must not stop early.
-    let after = repeated(room, 1) + repeated(speech, 4) + repeated(room, 40)
-    let all = frames(repeated(speech, 50) + repeated(room, 10) + after, secondsBeforeRelease: 1.2)
-    #expect(finishTime(all) >= 0.199)
-  }
-
-  @Test func aSoftTrailingSoundIsNeverTreatedAsQuiet() {
-    // A soft "s" at -62 dBFS straddling release: louder than the room by 8 dB, so not quiet.
-    let tail = repeated(-62, 15) + repeated(room, 40)
-    let all = frames(repeated(speech, 50) + repeated(room, 5) + tail, secondsBeforeRelease: 1.2)
+  @Test func aWordAfterAPauseIsKept() {
+    // 240 ms of quiet before release, then a word starting 100 ms after it: the tail never
+    // ends before the fixed 200 ms, so the start of the word is recorded.
+    let after = repeated(room, 5) + repeated(speech, 4) + repeated(room, 40)
+    let all = frames(repeated(speech, 50) + repeated(room, 12) + after, secondsBeforeRelease: 1.24)
     #expect(finishTime(all) >= 0.199)
   }
 
@@ -92,18 +66,13 @@ struct DictationReleaseTailTests {
     #expect(abs(finishTime(all) - 0.2) < 0.011)
   }
 
-  @Test func aStreamThatSkippedAudioNeverFinishesEarly() {
-    var all = frames(repeated(speech, 50) + repeated(room, 10) + repeated(room, 40), secondsBeforeRelease: 1.2)
-    all.remove(atOffsets: IndexSet(integersIn: 52..<57))
-    #expect(abs(finishTime(all) - 0.2) < 0.011)
-  }
-
-  @Test func evenOneSkippedFrameBreaksTheQuietRun() {
-    // Quiet at -100, -80 and -20 ms with 40 ms missing between them: only 160 ms of quiet is
-    // proven, so no early finish.
-    var all = frames(repeated(speech, 50) + repeated(room, 10) + repeated(room, 40), secondsBeforeRelease: 1.2)
-    all.remove(atOffsets: IndexSet(integersIn: 57..<59))
-    #expect(finishTime(all) >= 0.199)
+  @Test func aGapInTheQuietRunDoesNotEndTheExtension() {
+    // Speech past the 200 ms mark, then 4 quiet frames, 80 ms of undelivered audio and more
+    // quiet: the missing audio cannot prove quiet, so 8 quiet frames are counted after the gap.
+    var all = frames(repeated(room, 20) + repeated(speech, 50) + repeated(speech, 12) + repeated(room, 40),
+                     secondsBeforeRelease: 1.4)
+    all.removeSubrange(86..<90)
+    #expect(abs(finishTime(all) - 0.58) < 0.011)
   }
 
   @Test func noFramesMeansTheFixedTailAndAStalledStreamCannotHang() {
@@ -115,39 +84,22 @@ struct DictationReleaseTailTests {
     #expect(Tail.decide(frames: stalled, releasedAt: release, now: release + 0.6) == .finish)
   }
 
-  @Test func anEarlyFinishAlwaysFollowsTwoHundredMillisecondsOfQuiet() {
-    // Seeded random speech/quiet patterns: whenever the tail stops before 200 ms, the delivered
-    // audio ends with at least 200 ms of frames classified quiet.
+  @Test func theTailNeverEndsBeforeTwoHundredMilliseconds() {
+    // Seeded random speech/quiet patterns around release: adaptive logic only ever extends.
     var state: UInt64 = 42
     func next() -> UInt64 {
       state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
       return state >> 33
     }
     let levels: [Float] = [speech, -35, -55, -62, room, room, room]
-    var earlyFinishes = 0
     for _ in 0..<300 {
       var pattern: [Float] = repeated(speech, 20)
       while pattern.count < 120 {
         pattern += repeated(levels[Int(next() % UInt64(levels.count))], 1 + Int(next() % 8))
       }
-      let all = frames(pattern, secondsBeforeRelease: 1.4)
-      var now = release
-      // Strictly before the standard 200 ms finish (10 ms clock steps carry rounding).
-      while now < release + 0.195 {
-        let delivered = all.filter { $0.start + Tail.frameSeconds + 0.02 <= now }
-        if Tail.decide(frames: delivered, releasedAt: release, now: now) == .finish {
-          earlyFinishes += 1
-          let classifier = try? #require(Tail.Classifier(delivered))
-          let end = (delivered.last?.start ?? 0) + Tail.frameSeconds
-          let lastQuietSpan = delivered.filter { $0.start >= end - 0.2 - 0.0001 }
-          #expect(lastQuietSpan.count >= 10)
-          #expect(lastQuietSpan.allSatisfy { classifier?.isQuiet($0) == true })
-          break
-        }
-        now += 0.01
-      }
+      let finished = finishTime(frames(pattern, secondsBeforeRelease: 1.4))
+      #expect(finished >= 0.199 && finished <= 0.601)
     }
-    #expect(earlyFinishes > 0)
   }
 
   @Test func captureHostTimeSharesTheDictationClock() {

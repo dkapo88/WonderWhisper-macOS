@@ -7,8 +7,8 @@ in [spec.md](spec.md).
 
 | Choice | Rejected | Why |
 |---|---|---|
-| Finish early only after 200 ms of continuous quiet around the release (at least 60 ms before it, at least 40 ms after) | Finish as soon as the mic goes quiet | The fixed tail's safety comes from those 200 ms of quiet; keeping the same window means a pause inside a word can never end the recording. |
-| Keep recording past 200 ms while speech is still running (5+ speech frames, gaps up to 40 ms), until 160 ms of quiet or 600 ms | A fixed 200 ms | A user who releases mid-word lost the end of it. |
+| Never shorter than 200 ms | Finish early after quiet around the release | A user who resumes after a pause would lose the start of the word the fixed tail keeps. |
+| Keep recording past 200 ms while speech is still running (5+ speech frames, gaps up to 40 ms), until 160 ms of contiguous quiet or 600 ms | A fixed 200 ms | A user who releases mid-word lost the end of it. Missing audio between frames never counts as quiet. |
 | Noise floor = the clip's quietest frame with signal, a dead band between quiet (floor + 6) and speech (floor + 10) | A percentile floor, one threshold | A percentile rose onto a soft trailing "s" in tests and would have cut it; the minimum only errs towards keeping audio. |
 | Frames stamped with the tap's host time; the tail is measured from when the stop reaches the controller | Arrival time, the physical key-up | Arrival is a tap late; measuring from the stop keeps the standard path never shorter than before, even behind a chord guard. |
 | Fixed 200 ms on the legacy fallback, a custom tail, or without frame levels | Adapt everywhere | Unchanged behaviour wherever the rule has no data. |

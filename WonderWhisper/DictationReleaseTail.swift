@@ -2,15 +2,10 @@ import Foundation
 
 /// How long to keep recording after the user releases the hotkey, decided from 20 ms frame levels.
 ///
-/// The default is the fixed 200 ms tail. Two exceptions, both conservative:
-/// - Finish early when the user had already stopped talking: speech was heard, at least 60 ms of
-///   quiet came right before release, and every frame since is quiet. The tail is shortened to
-///   `max(40 ms, 200 ms - quiet before release)`, so at least 200 ms of continuous quiet is always
-///   heard before stopping, the same quiet window the fixed tail ends on.
-/// - Keep going when the user is still talking at the 200 ms mark (5+ speech frames, gaps of up to
-///   2 frames): stop after 8 quiet frames (160 ms) in a row, or at 600 ms.
-/// "Quiet" and "speech" are relative to the clip's noise floor with a dead band between them, so
-/// a soft trailing sound is neither quiet (blocks the early finish) nor speech.
+/// The tail is never shorter than the fixed 200 ms. It only extends, when the user is still
+/// talking at the 200 ms mark (5+ speech frames, gaps of up to 2 frames): it then stops after 8
+/// contiguous quiet frames (160 ms), or at 600 ms. "Quiet" and "speech" are relative to the
+/// clip's noise floor with a dead band between them, so a soft trailing sound is neither.
 enum DictationReleaseTail {
   struct Frame: Equatable {
     /// Uptime (`DictationClock`) at which the frame's audio was captured.
@@ -25,9 +20,7 @@ enum DictationReleaseTail {
 
   static let frameSeconds: TimeInterval = 0.02
   static let standardTail: TimeInterval = 0.2
-  static let minimumTail: TimeInterval = 0.04
   static let maximumTail: TimeInterval = 0.6
-  static let quietBeforeReleaseFrames = 3
   static let extensionSpeechFrames = 5
   static let extensionGapFrames = 2
   static let extensionEndQuietFrames = 8
@@ -41,7 +34,7 @@ enum DictationReleaseTail {
 
   /// Classifies frame levels against the clip's noise floor: its quietest frame with any signal.
   /// A percentile would rise onto soft speech in a clip with little room noise; the minimum only
-  /// errs low, which makes "quiet" stricter (the early finish happens less) and never cuts audio.
+  /// errs low, which makes "quiet" stricter (the extension ends later) and never cuts audio.
   struct Classifier {
     let floorDBFS: Float
 
@@ -66,32 +59,16 @@ enum DictationReleaseTail {
     // A microsecond of slack so 200 ms of clock arithmetic is 200 ms.
     let elapsed = now - release + 0.000_001
     if elapsed >= maximumTail { return .finish }
-    guard let classifier = Classifier(frames) else {
-      return elapsed >= standardTail ? .finish : .keepRecording
-    }
-    if canFinishEarly(frames, release: release, classifier: classifier) { return .finish }
     guard elapsed >= standardTail else { return .keepRecording }
-    guard stillTalking(frames, at: release + standardTail, classifier: classifier) else { return .finish }
+    guard let classifier = Classifier(frames),
+          stillTalking(frames, at: release + standardTail, classifier: classifier) else { return .finish }
     let recent = frames.suffix(extensionEndQuietFrames)
+    // Contiguous quiet only: undelivered audio between frames could have held speech.
     let quietEnding = recent.count == extensionEndQuietFrames
       && recent.allSatisfy(classifier.isQuiet)
+      && !hasGap(Array(recent))
       && (recent.first?.start ?? 0) >= release + standardTail - frameSeconds
     return quietEnding ? .finish : .keepRecording
-  }
-
-  private static func canFinishEarly(_ frames: [Frame], release: TimeInterval, classifier: Classifier) -> Bool {
-    guard !hasGap(frames) else { return false }
-    let before = frames.filter { $0.start + frameSeconds <= release }
-    let after = frames.filter { $0.start + frameSeconds > release }
-    // Speech clearly above the room: without that contrast the floor may itself be speech.
-    guard before.contains(where: { classifier.isSpeech($0) && $0.levelDBFS >= classifier.floorDBFS + 20 }) else {
-      return false
-    }
-    let quietBefore = before.reversed().prefix(while: classifier.isQuiet).count
-    guard quietBefore >= quietBeforeReleaseFrames else { return false }
-    let tail = max(minimumTail, standardTail - Double(min(quietBefore, 10)) * frameSeconds)
-    guard let last = after.last, last.start + frameSeconds + 0.000_001 >= release + tail else { return false }
-    return after.allSatisfy(classifier.isQuiet)
   }
 
   /// Sustained speech running up to `mark`: counted back from the last frame before it, allowing
