@@ -82,7 +82,8 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   page has a title, chips, attendees and speakers, then Notes / Transcript for finished
   meetings with notes.
 - **Floating overlays:** the streaming preview draws from `OverlayPalette` (a dark surface that
-  sits over any app). The dictation recording bar is being replaced separately (#68). The Hermes response panel and the live meeting panel
+  sits over any app). The dictation recording bar (`WonderWhisper/RecordingBar/`) keeps its own
+  light and dark palette in `RecordingBarPalette` over system blur. The Hermes response panel and the live meeting panel
   are system material on `Radius.panel` with token type and spacing. The live meeting header
   keeps the title on the controls row when it fits and gives it its own row otherwise, so the
   meeting name is whole at the 300 pt minimum.

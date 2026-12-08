@@ -434,6 +434,15 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-08: Replaced the dictation overlay's equaliser with the handwriting recording bar
+  (issue #68, `WonderWhisper/RecordingBar/`): a pen whose strokes follow the voice level, set
+  into type while transcribing, then a tick, an error with a short reason, or a wipe on cancel.
+  `RecordingBarOverlayController` keeps the old panel's place, Spaces and screen behaviour;
+  `RecordingBarStateMapper` maps `isRecording`, the polled `status` and
+  `DictationViewModel.dictationCancelled` to the bar. Cancel and Finish appear on hover; the
+  panel is click-through outside recording. Elapsed time and a no-audio hint are built in;
+  Reduce Motion and Reduce Transparency are honoured. The display link runs at up to 60 Hz and
+  stops in silence and when hidden.
 - 2026-12-08: Added "Keep model in memory" (Always, 10 minutes, 2 minutes; default 10 minutes) to
   Settings → Transcription (issue #74): after that long without dictation the selected Parakeet
   model is released (about 600 MB of Neural Engine memory) and the key-down warm-up loads it again.

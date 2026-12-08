@@ -94,6 +94,8 @@ actor DictationController {
     /// recovery is indistinguishable from silence: the preview overlay hides on stop and
     /// nothing else reports the error.
     private var onUserFacingError: (@Sendable (String) async -> Void)?
+    /// Told once a dictation's text has been pasted, before the state returns to idle.
+    private var onInserted: (@Sendable () async -> Void)?
 
     /// Stage timeline of the dictation in progress, logged as one `[Timing]` line when it ends.
     private var stageTimings: DictationStageTimings?
@@ -138,6 +140,10 @@ actor DictationController {
 
     func setOnUserFacingError(_ callback: @escaping @Sendable (String) async -> Void) {
         onUserFacingError = callback
+    }
+
+    func setOnInserted(_ callback: @escaping @Sendable () async -> Void) {
+        onInserted = callback
     }
 
     private func reportRecoveryFailure(_ message: String) async {
@@ -695,6 +701,10 @@ actor DictationController {
             stageTimings?.pasteIssue = DictationClock.now() - pasteStart
             stageTimings?.outcome = "pasteIssued"
             os_signpost(.end, log: spLog, name: "HW.insert.total", signpostID: pipeId)
+            // Not awaited: Idle reaches the bar only via a later status poll, so this lands first.
+            if let onInserted, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Task { @MainActor in await onInserted() }
+            }
 
             state = .idle
 

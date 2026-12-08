@@ -8,7 +8,7 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
   private(set) lazy var vm = DictationViewModel()
   private var menuBar: MenuBarController?
-  private var waveformOverlay: WaveformOverlayController?
+  private var recordingBarOverlay: RecordingBarOverlayController?
   private var streamingTranscriptOverlay: StreamingTranscriptOverlay?
   private var hermesResponseWindow: HermesResponseWindowController?
   private var meetingOverlay: MeetingOverlayWindowController?
@@ -16,7 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ notification: Notification) {
     SettingsRouter.shared.viewModel = vm
     menuBar = MenuBarController(viewModel: vm)
-    waveformOverlay = WaveformOverlayController(viewModel: vm)
+    recordingBarOverlay = RecordingBarOverlayController(viewModel: vm)
     // Live transcript overlay for Soniox/xAI streaming. It self-subscribes to the view model
     // (show/hide/updateText), so it works whether or not a window is open.
     streamingTranscriptOverlay = StreamingTranscriptOverlay(viewModel: vm)
