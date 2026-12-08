@@ -274,7 +274,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     // capture.
     /// - Parameter requestedAt: when the dictation that wants this warm-up started (uptime). A
     ///   warm-up requested before the latest unload is stale and does nothing.
-    func warmUp(requestedAt: TimeInterval? = nil) async {
+    func warmUp(requestedAt: TimeInterval? = nil, settings: TranscriptionSettings? = nil) async {
         // A dictation engine that is no longer selected (a warm-up queued before an engine
         // switch) never loads in the background; a real transcription still can.
         if residency == .whileSelected, !isSelected { return }
@@ -285,7 +285,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         memoryPressureHold = false
         let generation = residencyGeneration
         do {
-            let kind = effectiveKind(for: nil)
+            let kind = effectiveKind(for: settings) // the dictation's model, not the global one
             let wasResident = loadedKind == kind && isLoaded(kind)
             try await ensureModelsLoaded(kind: kind)
             // Deselected or under memory pressure while this load ran: never keep the engine.
@@ -422,6 +422,11 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         }
         guard isInstalled(kind) else {
             AppLog.dictation.log("[Parakeet] background load skipped: \(kind.rawValue, privacy: .public) not installed")
+            return
+        }
+        // A live dictation holds its decoder: replacing or adding a backend waits for it to end.
+        guard liveTask == nil else {
+            AppLog.dictation.log("[Parakeet] background load deferred: live dictation running")
             return
         }
         let wasResident = loadedKind == kind && isLoaded(kind)
@@ -797,6 +802,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         liveAudio.withLock { $0?.finish(); $0 = nil }
         guard let task = liveTask else { return "" }
         liveTask = nil
+        defer { ensureResidentInBackground() } // a load deferred during the session runs now
         let text = try await task.value
         lastInferenceAt = DictationClock.now()
         scheduleIdleUnload()
@@ -806,8 +812,10 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     /// Drops a live dictation (silent clip, cancel, failed start) and its text.
     func abortLiveStream() {
         liveAudio.withLock { $0?.finish(); $0 = nil }
-        liveTask?.cancel()
+        guard let task = liveTask else { return }
+        task.cancel()
         liveTask = nil
+        ensureResidentInBackground()
     }
 
     private func runLiveSession(audio: AsyncStream<Data>) async throws -> String {

@@ -47,6 +47,24 @@ struct ParakeetUnifiedLiveTests {
     func add(_ text: String) { lock.withLock { texts.append(text) } }
   }
 
+  /// Thread-safe recorder of values (backend loads, live-flag changes) and a settable selection.
+  final class Box<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [T] = []
+    var all: [T] { lock.withLock { items } }
+    func add(_ item: T) { lock.withLock { items.append(item) } }
+  }
+
+  final class Selection: @unchecked Sendable {
+    private let lock = NSLock()
+    private var kind: ParakeetModelKind
+    init(_ kind: ParakeetModelKind) { self.kind = kind }
+    var current: ParakeetModelKind {
+      get { lock.withLock { kind } }
+      set { lock.withLock { kind = newValue } }
+    }
+  }
+
   struct StreamFailed: Error {}
 
   private let settings = TranscriptionSettings(
@@ -56,14 +74,36 @@ struct ParakeetUnifiedLiveTests {
   private func makeProvider(
     _ stream: FakeLiveStream,
     selected: ParakeetModelKind = .unifiedLive,
-    installed: Bool = true
+    installed: Bool = true,
+    loads: Box<ParakeetModelKind>? = nil
   ) -> ParakeetTranscriptionProvider {
     ParakeetTranscriptionProvider(
       boostingEnabled: { false },
       vocabularyTerms: { [] },
       isInstalled: { _ in installed },
       selectedModel: { selected },
-      backendLoader: { _ in .streaming(stream) }
+      backendLoader: { kind in
+        loads?.add(kind)
+        return .streaming(stream)
+      }
+    )
+  }
+
+  /// A dictation provider that stays resident while selected, with a selection that can change.
+  private func makeResidentProvider(
+    _ stream: FakeLiveStream, selection: Selection, loads: Box<ParakeetModelKind>
+  ) -> ParakeetTranscriptionProvider {
+    ParakeetTranscriptionProvider(
+      residency: .whileSelected,
+      boostingEnabled: { false },
+      vocabularyTerms: { [] },
+      isInstalled: { _ in true },
+      selectedModel: { selection.current },
+      backendLoader: { kind in
+        loads.add(kind)
+        return kind == .unifiedLive ? .streaming(stream) : .tdt(AsrManager())
+      },
+      prewarmRunner: { _ in }
     )
   }
 
@@ -88,14 +128,6 @@ struct ParakeetUnifiedLiveTests {
     #expect(live.contains(ModelNames.ParakeetUnified.decoderFile))
     #expect(ParakeetModelKind.unifiedLive.folderName == ParakeetModelKind.unified.folderName)
     #expect(!ParakeetModelKind.unifiedLive.usesUnifiedBackend)
-  }
-
-  @Test func onlyUnifiedLiveShowsTheLiveOverlayForParakeet() {
-    #expect(SimpleVoiceEngine.parakeetLocal.showsLiveTranscript(parakeetModel: .unifiedLive))
-    #expect(!SimpleVoiceEngine.parakeetLocal.showsLiveTranscript(parakeetModel: .unified))
-    #expect(!SimpleVoiceEngine.parakeetLocal.showsLiveTranscript(parakeetModel: .barkClean))
-    #expect(!SimpleVoiceEngine.qwenLocal.showsLiveTranscript(parakeetModel: .unifiedLive))
-    #expect(SimpleVoiceEngine.sonioxStreaming.showsLiveTranscript(parakeetModel: .barkClean))
   }
 
   // MARK: - Provider
@@ -145,16 +177,52 @@ struct ParakeetUnifiedLiveTests {
     #expect(await stream.samples == 8_000)
   }
 
+  @Test func aBackendSwitchWaitsForTheLiveDictationToEnd() async throws {
+    let stream = FakeLiveStream()
+    let selection = Selection(.unifiedLive)
+    let loads = Box<ParakeetModelKind>()
+    let provider = makeResidentProvider(stream, selection: selection, loads: loads)
+    await provider.setSelected(true)
+    await provider.waitForBackgroundWorkForTesting()
+
+    #expect(await provider.beginLiveStream(settings: settings))
+    provider.enqueuePCM16(Self.pcm16(samples: 1_600))
+    selection.current = .barkClean
+    await provider.setSelected(true)
+    await provider.waitForBackgroundWorkForTesting()
+    #expect(loads.all == [.unifiedLive])
+
+    #expect(try await provider.endLiveStream() == "live text")
+    await provider.waitForBackgroundWorkForTesting()
+    #expect(loads.all == [.unifiedLive, .barkClean])
+  }
+
+  @Test func keyDownWarmUpLoadsTheDictationsModelNotTheGlobalOne() async {
+    let loads = Box<ParakeetModelKind>()
+    let provider = makeProvider(FakeLiveStream(), selected: .barkClean, loads: loads)
+    let live = TranscriptionSettings(
+      endpoint: URL(string: "https://localhost")!, model: "parakeet-unified-live"
+    )
+    await provider.warmUp(requestedAt: nil, settings: live)
+    #expect(loads.all == [.unifiedLive])
+  }
+
   // MARK: - Controller
 
-  private func runDictation(with stream: FakeLiveStream) async -> [String] {
+  private func runDictation(
+    with stream: FakeLiveStream,
+    transcriber: TranscriptionProvider? = nil,
+    liveFlags: Box<Bool>? = nil,
+    loads: Box<ParakeetModelKind>? = nil,
+    duringRecording: (DictationController) async -> Void = { _ in }
+  ) async -> [String] {
     let recorder = DictationControllerSessionTests.FakeRecorder(
       samples: DictationAudioFixtures.sine(seconds: 0.5, rmsDBFS: -25)
     )
     let inserter = DictationControllerSessionTests.FakeInserter()
     let controller = DictationController(
       recorder: recorder,
-      transcriber: makeProvider(stream),
+      transcriber: transcriber ?? makeProvider(stream, loads: loads),
       transcriberSettings: settings,
       llm: OpenRouterLLMProvider(client: OpenRouterHTTPClient(apiKeyProvider: { nil })),
       llmSettings: LLMSettings(endpoint: AppConfig.openrouterChatCompletions, model: "test"),
@@ -166,7 +234,9 @@ struct ParakeetUnifiedLiveTests {
     await controller.updateClipboardContextEnabled(false)
     await controller.updateSelectedTextEnabled(false)
     await controller.updateActiveTextFieldEnabled(false)
+    if let liveFlags { await controller.setOnLiveTranscriptChange { liveFlags.add($0) } }
     await controller.toggle(userPrompt: "")
+    await duringRecording(controller)
     await controller.finish(userPrompt: "")
     if let url = recorder.recordingURL { try? FileManager.default.removeItem(at: url) }
     return inserter.inserted
@@ -182,5 +252,45 @@ struct ParakeetUnifiedLiveTests {
     let stream = FakeLiveStream(results: ["", "recovered"])
     #expect(await runDictation(with: stream) == ["recovered "])
     #expect(await stream.finishes == 2)
+  }
+
+  @Test func theLiveFlagFollowsTheCapturedSessionOnly() async {
+    let flags = Box<Bool>()
+    _ = await runDictation(with: FakeLiveStream(), liveFlags: flags)
+    #expect(flags.all == [true, false])
+
+    let batchFlags = Box<Bool>()
+    let batch = DictationControllerConfigurationTests.NamedTranscriber("batch")
+    #expect(await runDictation(with: FakeLiveStream(), transcriber: batch, liveFlags: batchFlags)
+      == ["batch "])
+    #expect(batchFlags.all.isEmpty)
+  }
+
+  @Test func aStopTimeVoiceOverrideLeavesTheLiveDictationAlone() async {
+    let stream = FakeLiveStream(results: ["", "recovered"])
+    let loads = Box<ParakeetModelKind>()
+    let other = DictationControllerConfigurationTests.NamedTranscriber("other")
+    let override = DictationConfiguration(
+      transcriber: other,
+      transcriberSettings: TranscriptionSettings(
+        endpoint: URL(string: "https://localhost")!, model: "parakeet-bark-clean", language: "fr"
+      ),
+      llm: OpenRouterLLMProvider(client: OpenRouterHTTPClient(apiKeyProvider: { nil })),
+      llmSettings: LLMSettings(endpoint: AppConfig.openrouterChatCompletions, model: "test"),
+      llmEnabled: false,
+      screenContextEnabled: false,
+      screenContextCaptureMode: .text,
+      clipboardContextEnabled: false,
+      selectedTextEnabled: false,
+      activeTextFieldEnabled: false,
+      screenImageEnabled: false,
+      autoMuteEnabled: false
+    )
+    let inserted = await runDictation(with: stream, loads: loads) { controller in
+      await controller.applySessionOverride(override, replacingTranscriber: true, languageOverride: "fr")
+    }
+    #expect(inserted == ["recovered "])
+    #expect(loads.all == [.unifiedLive])
+    #expect(await other.models.isEmpty)
   }
 }

@@ -133,6 +133,8 @@ final class DictationViewModel: ObservableObject {
     private var captureLostDuringToggle = false
     @Published var audioLevel: Float = 0
     @Published var sonioxPreviewText: String = ""  // Live transcript preview for Soniox streaming
+    /// Whether the current dictation streams live text (from the controller's session capture).
+    @Published var liveTranscriptActive = false
     /// Last user-facing dictation failure. The live preview overlay hides on stop, so without
     /// this a dead stream or failed recovery would be indistinguishable from silence.
     @Published var dictationError: String?
@@ -989,6 +991,9 @@ final class DictationViewModel: ObservableObject {
             await controller.updateActiveTextFieldEnabled(resolvedActiveTextField(for: nil))
             await controller.setOnUserFacingError { [weak self] message in
                 await MainActor.run { self?.dictationError = message }
+            }
+            await controller.setOnLiveTranscriptChange { [weak self] live in
+                Task { @MainActor in self?.liveTranscriptActive = live }
             }
             await controller.setOnInserted { [weak self] in
                 await MainActor.run { self?.dictationInserted.send() }

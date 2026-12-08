@@ -180,12 +180,6 @@ enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
     }
   }
 
-  /// Whether a recording shows the live transcript overlay: the streaming cloud engines, and
-  /// Parakeet when its selected model is Unified Live.
-  func showsLiveTranscript(parakeetModel: @autoclosure () -> ParakeetModelKind) -> Bool {
-    showsLiveTranscript || (self == .parakeetLocal && parakeetModel() == .unifiedLive)
-  }
-
   var isAvailable: Bool {
     switch self {
     case .qwenLocal: return QwenASRManager.isRuntimeAvailable

@@ -84,7 +84,15 @@ actor DictationController {
     /// The streaming provider instance captured at session start. Finalizing this exact
     /// instance (instead of re-reading `transcriber`) prevents a mid-session provider swap
     /// from finalizing the wrong object and discarding the audio.
-    private var activeStreamingProvider: TranscriptionProvider?
+    private var activeStreamingProvider: TranscriptionProvider? {
+        didSet {
+            let live = activeStreamingProvider != nil
+            if live != (oldValue != nil) { onLiveTranscriptChange?(live) }
+        }
+    }
+    /// Told when the session's captured streaming provider starts or stops, so the live
+    /// transcript overlay follows what this dictation streams, not the current settings.
+    private var onLiveTranscriptChange: (@Sendable (Bool) -> Void)?
     /// File-capable transcriber used to recover an empty streaming result. Soniox cannot
     /// transcribe files, so without this an empty Soniox stream silently drops the whole
     /// utterance even though a backup recording exists. Typically a Groq provider.
@@ -142,6 +150,10 @@ actor DictationController {
 
     func setOnUserFacingError(_ callback: @escaping @Sendable (String) async -> Void) {
         onUserFacingError = callback
+    }
+
+    func setOnLiveTranscriptChange(_ callback: @escaping @Sendable (Bool) -> Void) {
+        onLiveTranscriptChange = callback
     }
 
     func setOnInserted(_ callback: @escaping @Sendable () async -> Void) {
@@ -206,7 +218,7 @@ actor DictationController {
                     Task {
                         let resident = await pk.isResident(for: settingsAtStart)
                         await self.noteModelWarmAtStart(resident, epoch: epoch)
-                        await pk.warmUp(requestedAt: requestedAt)
+                        await pk.warmUp(requestedAt: requestedAt, settings: settingsAtStart)
                     }
                 }
                 if let qwen = transcriber as? QwenASRTranscriptionProvider {
@@ -940,7 +952,12 @@ actor DictationController {
         // so the session keeps the transcriber that has.
         let startsUnheardStream = override.transcriber is SonioxStreamingProvider
             || override.transcriber is XAIStreamingTranscriptionProvider
-        if !replacingTranscriber || startsUnheardStream {
+        if activeStreamingProvider is ParakeetTranscriptionProvider {
+            // Unified Live started with the recording owns this dictation: a stop-time override
+            // changes neither the provider nor the settings its result and WAV fallback use.
+            override.transcriber = nil
+            override.transcriberSettings = transcriberSettings
+        } else if !replacingTranscriber || startsUnheardStream {
             if replacingTranscriber {
                 AppLog.dictation.log("Prompt override names a streaming engine; keeping this session's transcriber")
             }
