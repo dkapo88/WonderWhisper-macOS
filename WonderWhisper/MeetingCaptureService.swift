@@ -193,6 +193,8 @@ final class MeetingCaptureService: NSObject {
   private var streamStartedUptime: TimeInterval = 0
   private var streamFailures = 0
   private var isRecoveringStream = false
+  /// A stream that failed while a recovery was running (its own replacement starting).
+  private var failedDuringRecovery: SCStream?
   // Microphone stall watch, only touched on microphoneQueue.
   private var lastMicrophoneBufferUptime: TimeInterval?
   private var microphoneStallTimer: DispatchSourceTimer?
@@ -704,19 +706,29 @@ extension MeetingCaptureService {
   /// timeline keep running; the outage is padded in the saved microphone file and stays visible
   /// in chunk times. When attempts run out, a real error stops the meeting as before.
   private func recoverStream(
-    _ failed: SCStream,
+    _ firstFailed: SCStream,
     after error: Error,
     stopsMeetingWhenExhausted: Bool
   ) async {
     let claimed = streamLock.withLock {
-      guard stream === failed, !isRecoveringStream else { return false }
+      guard !isRecoveringStream else {
+        failedDuringRecovery = firstFailed
+        return false
+      }
+      guard stream === firstFailed else { return false }
       isRecoveringStream = true
       return true
     }
     guard claimed, let filter = streamFilter, let configuration = streamConfiguration else {
       return
     }
-    defer { streamLock.withLock { isRecoveringStream = false } }
+    defer {
+      streamLock.withLock {
+        isRecoveringStream = false
+        failedDuringRecovery = nil
+      }
+    }
+    let failed = firstFailed
     let uptime = ProcessInfo.processInfo.systemUptime - streamStartedUptime
     var failures = MeetingStreamRecovery.failuresBefore(previous: streamFailures, uptime: uptime)
     let capturesSystemAudio = isSystemStreamOutputInstalled
@@ -757,10 +769,33 @@ extension MeetingCaptureService {
       }
       streamFailures = failures
       streamStartedUptime = ProcessInfo.processInfo.systemUptime
-      microphoneQueue.async { self.lastMicrophoneBufferUptime = nil }
+      // Released together with the check, so a stop from here on takes the normal path.
+      let failedEarly = streamLock.withLock {
+        let early = failedDuringRecovery === replacement
+        isRecoveringStream = false
+        failedDuringRecovery = nil
+        return early
+      }
+      if failedEarly {
+        // It stopped as soon as it started: carry on with the same bounded attempts.
+        Task {
+          await self.recoverStream(
+            replacement,
+            after: error,
+            stopsMeetingWhenExhausted: stopsMeetingWhenExhausted
+          )
+        }
+        return
+      }
+      // Armed now, so a replacement that never delivers is caught as a stall.
+      microphoneQueue.async {
+        self.lastMicrophoneBufferUptime = ProcessInfo.processInfo.systemUptime
+      }
       AppLog.dictation.log("MeetingCapture: stream restarted after \(failures) attempt(s)")
       return
     }
+    // A recovery left over from a stopped meeting must not end the next one.
+    guard currentStream === failed else { return }
     if stopsMeetingWhenExhausted {
       reportFatalError(error)
     } else {
@@ -807,7 +842,7 @@ extension MeetingCaptureService {
       }
     }
     microphoneQueue.sync {
-      lastMicrophoneBufferUptime = nil
+      lastMicrophoneBufferUptime = ProcessInfo.processInfo.systemUptime
       microphoneStallTimer = timer
     }
     timer.resume()
