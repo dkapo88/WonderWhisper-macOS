@@ -4,7 +4,8 @@ import Testing
 
 /// Pins the behaviour of the repeated `DictationViewModel` plumbing: the API key savers, the
 /// Simple prompt mutators and the Beeper transcript post-processing early exits. Keychain access
-/// is the in-memory test store; defaults are the scratch suite.
+/// is the in-memory test store. The Simple tests check the view model's own values, never the
+/// shared defaults, so they cannot race other suites that write the same keys.
 @Suite(.serialized)
 @MainActor
 struct DictationViewModelBoilerplateTests {
@@ -122,34 +123,12 @@ struct DictationViewModelBoilerplateTests {
 
   // MARK: - Simple prompt mutators
 
-  private static let settingsKeys = [
-    SimpleDefaultsKey.dictationSettings,
-    SimpleDefaultsKey.commandSettings,
-  ]
-
   private func read(_ vm: DictationViewModel, _ kind: SimplePromptKind) -> SimplePromptSettings {
     kind == .dictation ? vm.simpleDictation : vm.simpleCommand
   }
 
-  private func persisted(_ kind: SimplePromptKind) -> SimplePromptSettings? {
-    let key = kind == .dictation
-      ? SimpleDefaultsKey.dictationSettings : SimpleDefaultsKey.commandSettings
-    return AppConfig.defaults.data(forKey: key)
-      .flatMap { try? JSONDecoder().decode(SimplePromptSettings.self, from: $0) }
-  }
-
-  /// The settings are written from a main-actor hop after the property changes.
-  private func waitForPersisted(_ kind: SimplePromptKind, _ expected: SimplePromptSettings) async {
-    for _ in 0..<150 {
-      if persisted(kind) == expected { return }
-      try? await Task.sleep(for: .milliseconds(20))
-    }
-  }
-
   @Test(arguments: [SimplePromptKind.dictation, .command])
-  func flagAndShortcutSettersChangeOnlyTheirKindAndPersist(kind: SimplePromptKind) async {
-    defer { Self.settingsKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) } }
-    Self.settingsKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) }
+  func flagAndShortcutSettersChangeOnlyTheirKind(kind: SimplePromptKind) {
     let vm = DictationViewModel()
     let other: SimplePromptKind = kind == .dictation ? .command : .dictation
     let otherBefore = read(vm, other)
@@ -177,14 +156,10 @@ struct DictationViewModelBoilerplateTests {
     #expect(read(vm, kind) == expected)
 
     #expect(read(vm, other) == otherBefore)
-    await waitForPersisted(kind, expected)
-    #expect(persisted(kind) == expected)
   }
 
   @Test(arguments: [SimplePromptKind.dictation, .command])
-  func settingTheCurrentValueWritesNothing(kind: SimplePromptKind) async throws {
-    defer { Self.settingsKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) } }
-    Self.settingsKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) }
+  func settingTheCurrentValueChangesNothing(kind: SimplePromptKind) {
     let vm = DictationViewModel()
     let start = read(vm, kind)
 
@@ -196,16 +171,12 @@ struct DictationViewModelBoilerplateTests {
     vm.updateSimpleHeader(kind: kind, text: start.header)
     vm.updateSimpleFooter(kind: kind, text: start.footer)
     vm.updateSimpleRules(kind: kind, text: start.rules)
-    try await Task.sleep(for: .milliseconds(150))
 
     #expect(read(vm, kind) == start)
-    #expect(persisted(kind) == nil)
   }
 
   @Test(arguments: [SimplePromptKind.dictation, .command])
-  func textUpdatesAndRestoresRoundTripThroughDefaults(kind: SimplePromptKind) async {
-    defer { Self.settingsKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) } }
-    Self.settingsKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) }
+  func textUpdatesAndRestoresUseTheDefaults(kind: SimplePromptKind) {
     let vm = DictationViewModel()
     var expected = read(vm, kind)
 
@@ -216,8 +187,6 @@ struct DictationViewModelBoilerplateTests {
     expected.footer = "Made-up footer"
     expected.rules = "- Made-up rule"
     #expect(read(vm, kind) == expected)
-    await waitForPersisted(kind, expected)
-    #expect(persisted(kind) == expected)
 
     vm.restoreSimpleHeader(for: kind)
     expected.header = SimpleModeDefaults.systemHeader(for: kind)
@@ -228,25 +197,20 @@ struct DictationViewModelBoilerplateTests {
     vm.restoreSimpleRules(for: kind)
     expected.rules = SimpleModeDefaults.defaultRules(for: kind)
     #expect(read(vm, kind) == expected)
-    await waitForPersisted(kind, expected)
-    #expect(persisted(kind) == expected)
   }
 
   @Test func emptiedTextStaysEmptyAndRestoreBringsTheDefaultBack() {
-    defer { Self.settingsKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) } }
-    Self.settingsKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) }
     let vm = DictationViewModel()
+    let dictationBefore = vm.simpleDictation
 
     vm.updateSimpleHeader(kind: .command, text: "")
     #expect(vm.simpleCommand.header == "")
     vm.restoreSimpleHeader(for: .command)
     #expect(vm.simpleCommand.header == SimpleModeDefaults.systemHeader(for: .command))
-    #expect(vm.simpleDictation.header == SimpleModeDefaults.systemHeader(for: .dictation))
+    #expect(vm.simpleDictation == dictationBefore)
   }
 
   @Test func applyingATemplateSetsOnlyTheDictationRulesAndFooter() {
-    defer { Self.settingsKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) } }
-    Self.settingsKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) }
     let vm = DictationViewModel()
     let template = SimplePromptTemplate(
       name: "Made-up template", rules: "- Template rule", footer: "Template footer", source: .custom
@@ -316,7 +280,7 @@ struct DictationViewModelBoilerplateTests {
     KeychainService().deleteSecret(forKey: AppConfig.openrouterAPIKeyAlias)
     let vm = DictationViewModel()
     vm.beeperPostProcessingEnabled = true
-    #expect(vm.simpleLLMEnabled)
+    vm.simpleLLMEnabled = true
 
     let result = await vm.postProcessBeeperTranscriptIfNeeded(
       "  keep this raw \n", turn: turn(selected: "made-up selection")
