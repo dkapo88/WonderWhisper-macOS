@@ -55,7 +55,8 @@ actor QwenASRRuntime {
   private let inference: QwenInferenceQueue
   private let modelDirectory: @Sendable () -> URL?
   private let canaryProvider: @Sendable () -> QwenCanary?
-  private let idleSeconds: TimeInterval
+  /// "Keep model in memory": idle seconds before unloading, or nil to never unload when idle.
+  private let idleSeconds: @Sendable () -> TimeInterval?
   private let unhealthyRetryCooldown: TimeInterval
 
   private var engine: EngineBox?
@@ -65,6 +66,9 @@ actor QwenASRRuntime {
   private var idleUnloadTask: Task<Void, Never>?
   private var idleToken = 0
   private var inFlight = 0
+  /// The app's busy check (recording starting or running, controller busy, meeting): the idle
+  /// unload waits another period while it says busy, as the dictation Parakeet model does.
+  private var busyCheck: (@Sendable () async -> Bool)?
   private var lastFailureAt: Date?
   private var cachedCanary: QwenCanary??
   private(set) var health: QwenASRHealth = .unknown
@@ -75,7 +79,7 @@ actor QwenASRRuntime {
     loader: QwenASREngineLoader = QwenASRRuntime.defaultLoader(),
     modelDirectory: @escaping @Sendable () -> URL? = { QwenASRManager.installedModelDirectory() },
     canary: @escaping @Sendable () -> QwenCanary? = { QwenASRRuntime.bundledCanary() },
-    idleSeconds: TimeInterval = 300,
+    idleSeconds: @escaping @Sendable () -> TimeInterval? = { ParakeetKeepInMemory.current().idleSeconds },
     unhealthyRetryCooldown: TimeInterval = 60,
     inference: QwenInferenceQueue = QwenInferenceQueue()
   ) {
@@ -329,12 +333,23 @@ actor QwenASRRuntime {
     idleToken += 1
   }
 
+  func setBusyCheck(_ check: @escaping @Sendable () async -> Bool) {
+    busyCheck = check
+  }
+
+  /// "Keep model in memory" changed: restart the idle clock under the new value.
+  func keepInMemoryDidChange() {
+    guard engine != nil else { return }
+    scheduleIdleUnloadIfIdle()
+  }
+
   private func scheduleIdleUnloadIfIdle() {
     guard inFlight == 0 else { return }
     idleUnloadTask?.cancel()
+    idleUnloadTask = nil
     idleToken += 1
     let token = idleToken
-    let delay = idleSeconds
+    guard let delay = idleSeconds() else { return }
     idleUnloadTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
       guard !Task.isCancelled else { return }
@@ -345,6 +360,13 @@ actor QwenASRRuntime {
   /// The in-flight check and the engine hand-off happen in one actor turn, so
   /// a decode that has started (inFlight > 0) can never lose its engine here.
   private func unloadIfIdle(token: Int) async {
+    guard token == idleToken, inFlight == 0, loadTask == nil, engine != nil else { return }
+    if let busyCheck, await busyCheck() {
+      // A long recording, a meeting or controller work: try again after another idle period.
+      if token == idleToken { scheduleIdleUnloadIfIdle() }
+      return
+    }
+    // Re-check after the await: a decode, load or warm-up may have started meanwhile.
     guard token == idleToken, inFlight == 0, loadTask == nil, let box = engine else { return }
     engine = nil
     record("idle timeout — unloading load#\(box.generation)")

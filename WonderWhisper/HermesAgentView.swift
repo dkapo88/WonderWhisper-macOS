@@ -19,8 +19,7 @@ struct HermesAgentView: View {
   @State private var textReplyDrafts: [UUID: String] = [:]
 
   private let chatBottomID = HermesChatScrollBehavior.bottomAnchorID
-  private let sessionListWidth: CGFloat = 280
-  private let messageSideInset: CGFloat = 64
+  private let messageSideInset: CGFloat = DesignTokens.Spacing.xLarge
 
   var body: some View {
     chatSection
@@ -34,6 +33,7 @@ struct HermesAgentView: View {
             vm.startNewHermesSessionRecording()
           } label: {
             Label("New Session", systemImage: "plus")
+              .labelStyle(.titleAndIcon)
           }
           .disabled(!vm.hermesAgentEnabled)
           .help(vm.hermesAgentEnabled
@@ -101,17 +101,14 @@ struct HermesAgentView: View {
       if vm.hermesSessions.isEmpty {
         emptyChatView
       } else {
-        HStack(alignment: .top, spacing: 0) {
+        HSplitView {
           sessionListView
-            .frame(width: sessionListWidth)
+            .frame(minWidth: 200, idealWidth: 260, maxWidth: 320)
             .frame(maxHeight: .infinity)
-            .padding(DesignTokens.Spacing.small)
-
-          Divider()
 
           selectedSessionView
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(DesignTokens.Spacing.medium)
+            .padding(DesignTokens.Spacing.large)
             .layoutPriority(1)
         }
       }
@@ -120,18 +117,15 @@ struct HermesAgentView: View {
   }
 
   private var emptyChatView: some View {
-    ContentUnavailableView {
-      Label("No Hermes sessions yet", systemImage: "bubble.left.and.bubble.right")
-    } description: {
-      Text(vm.hermesAgentEnabled
+    EmptyStateView(
+      "No Hermes sessions yet",
+      systemImage: "bubble.left.and.bubble.right",
+      message: vm.hermesAgentEnabled
         ? "Use the Hermes shortcut or New Session to start talking."
-        : "Turn on Hermes in Settings to start a session.")
-    } actions: {
-      if !vm.hermesAgentEnabled {
-        Button("Open Hermes Settings") {
-          SettingsRouter.shared.show(.integrations, integration: .hermes)
-        }
-      }
+        : "Turn on Hermes in Settings to start a session.",
+      actionTitle: vm.hermesAgentEnabled ? nil : "Open Hermes Settings"
+    ) {
+      SettingsRouter.shared.show(.integrations, integration: .hermes)
     }
   }
 
@@ -145,10 +139,10 @@ struct HermesAgentView: View {
       .pickerStyle(.segmented)
       .labelsHidden()
       .accessibilityLabel("Session list")
+      .padding([.horizontal, .top], DesignTokens.Spacing.small)
 
       if displayedSessions.isEmpty {
         emptySessionListView
-        Spacer()
       } else {
         List(selection: Binding(
           get: { vm.selectedHermesSessionID },
@@ -175,17 +169,13 @@ struct HermesAgentView: View {
   }
 
   private var emptySessionListView: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(sessionListScope == .active ? "No active sessions." : "No archived sessions.")
-        .font(.callout.weight(.medium))
-      Text(sessionListScope == .active
-           ? "Archived sessions are available in Archive."
-           : "Archived sessions will appear here.")
-        .font(.callout)
-        .foregroundStyle(.secondary)
-    }
-    .padding(DesignTokens.Spacing.xSmall)
-    .frame(maxWidth: .infinity, alignment: .leading)
+    EmptyStateView(
+      sessionListScope == .active ? "No active sessions" : "No archived sessions",
+      systemImage: sessionListScope == .active ? "bubble.left" : "archivebox",
+      message: sessionListScope == .active
+        ? "Archived sessions are available in Archive."
+        : "Archived sessions will appear here."
+    )
   }
 
   private var selectedSessionView: some View {
@@ -197,6 +187,14 @@ struct HermesAgentView: View {
           .layoutPriority(1)
 
         textReplyComposer(for: session)
+
+        // A disabled field needs its reason in view, whatever is typed in it.
+        if !vm.canUseHermesTextReply(for: session) {
+          Text(Self.replyUnavailable)
+            .font(DesignTokens.Typography.caption)
+            .foregroundStyle(.secondary)
+            .layoutPriority(1)
+        }
       } else {
         EmptyStateView("No session selected", systemImage: "bubble.left.and.bubble.right")
       }
@@ -204,70 +202,65 @@ struct HermesAgentView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 
+  /// The title, then the time and last message on one muted line; the symbol carries status.
   private func sessionRow(_ session: HermesChatSession) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      HStack(spacing: 6) {
-        Image(systemName: statusIcon(for: session.status))
-          .foregroundStyle(statusColor(for: session.status))
-          .frame(width: 16)
-          .accessibilityLabel(statusTitle(for: session.status))
-
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
+      Image(systemName: statusIcon(for: session.status))
+        .foregroundStyle(statusColor(for: session.status))
+        .frame(width: 16)
+        .accessibilityLabel(statusTitle(for: session.status))
+      VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall / 2) {
         Text(session.title)
-          .font(.callout.weight(.semibold))
           .lineLimit(1)
-
-        Spacer(minLength: DesignTokens.Spacing.xxSmall)
-
-        Text(Self.relativeFormatter.localizedString(for: session.updatedAt, relativeTo: Date()))
-          .font(.footnote)
+        Text(Self.relativeFormatter.localizedString(for: session.updatedAt, relativeTo: Date())
+          + " · " + session.lastMessagePreview.replacingOccurrences(of: "\n", with: " "))
+          .font(DesignTokens.Typography.caption)
           .foregroundStyle(.secondary)
-      }
-
-      if !session.lastMessagePreview.isEmpty {
-        Text(session.lastMessagePreview)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .lineLimit(2)
-          .padding(.leading, 22)
+          .lineLimit(1)
       }
     }
-    .padding(.vertical, DesignTokens.Spacing.xxSmall)
+    .padding(.vertical, DesignTokens.Spacing.xxSmall / 2)
     .accessibilityElement(children: .combine)
   }
 
   private func selectedSessionHeader(_ session: HermesChatSession) -> some View {
-    HStack(alignment: .center, spacing: 10) {
-      VStack(alignment: .leading, spacing: 4) {
+    HStack(alignment: .center, spacing: DesignTokens.Spacing.small) {
+      VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall) {
         Text(session.title)
-          .font(.headline)
+          .font(DesignTokens.Typography.pageTitle)
           .lineLimit(1)
-
-        Label(statusTitle(for: session.status), systemImage: statusIcon(for: session.status))
-          .font(.footnote)
-          .foregroundColor(statusColor(for: session.status))
+        StatusBadge(statusBadgeKind(for: session.status), statusTitle(for: session.status))
       }
+      .layoutPriority(1)
 
-      Spacer()
+      Spacer(minLength: DesignTokens.Spacing.xSmall)
 
       if vm.isHermesSessionActivelyWaiting(session) {
         ProgressView()
           .controlSize(.small)
       }
 
-      Button(action: { vm.showHermesResponseWindow(for: session.id) }) {
-        Label("Window", systemImage: "macwindow")
+      // Full labels when they fit; icons (titles kept for VoiceOver) when the pane is narrow.
+      ViewThatFits(in: .horizontal) {
+        sessionActions(session, iconOnly: false)
+        sessionActions(session, iconOnly: true)
       }
-      .disabled(session.latestAssistantMessage == nil)
+    }
+  }
 
+  private func sessionActions(_ session: HermesChatSession, iconOnly: Bool) -> some View {
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
       if session.isArchived {
         Button(action: { vm.restoreHermesSession(session.id); sessionListScope = .active }) {
           Label("Restore", systemImage: "arrow.uturn.backward.circle")
         }
+        .iconOnlyLabel(iconOnly)
       } else {
         if vm.canInterruptHermesSession(session) {
           Button(action: { vm.interruptHermesSession(session.id) }) {
             Label("Interrupt", systemImage: "stop.circle")
           }
+          .iconOnlyLabel(iconOnly)
         }
 
         Button(action: { vm.startHermesReply(to: session.id) }) {
@@ -276,26 +269,43 @@ struct HermesAgentView: View {
             systemImage: vm.isHermesRecordingReply(to: session.id) ? "paperplane.fill" : "mic.fill"
           )
         }
+        .iconOnlyLabel(iconOnly)
         .disabled(!vm.hermesAgentEnabled || !vm.canUseHermesReplyButton(for: session))
+      }
 
-        Button(action: { vm.archiveHermesSession(session.id) }) {
-          Label("Archive", systemImage: "archivebox")
+      Menu {
+        Button("Show in Window", systemImage: "macwindow") {
+          vm.showHermesResponseWindow(for: session.id)
         }
-      }
+        .disabled(session.latestAssistantMessage == nil)
 
-      Button(role: .destructive, action: { pendingDeleteSession = session }) {
-        Label("Delete", systemImage: "trash")
+        if !session.isArchived {
+          Button("Archive", systemImage: "archivebox") {
+            vm.archiveHermesSession(session.id)
+          }
+        }
+
+        Divider()
+
+        Button("Delete…", systemImage: "trash", role: .destructive) {
+          pendingDeleteSession = session
+        }
+      } label: {
+        Image(systemName: "ellipsis.circle")
       }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("More actions")
+      .accessibilityLabel("More session actions")
     }
+    .fixedSize()
   }
 
   private func chatTranscript(for session: HermesChatSession) -> some View {
     Group {
       if session.messages.isEmpty {
-        Text("No messages in this session yet.")
-          .font(.callout)
-          .foregroundColor(.secondary)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyStateView("No messages yet", systemImage: "bubble.left")
       } else {
         chatMessagesView(
           messages: session.messages,
@@ -307,42 +317,40 @@ struct HermesAgentView: View {
 
   private func textReplyComposer(for session: HermesChatSession) -> some View {
     let draft = textReplyDraftBinding(for: session.id)
-    let canSend = vm.canUseHermesTextReply(for: session)
+    let canReply = vm.canUseHermesTextReply(for: session)
+    let canSend = canReply
       && !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-    return VStack(alignment: .leading, spacing: 8) {
-      Divider()
-
-      HStack(alignment: .bottom, spacing: 10) {
+    return HStack(alignment: .bottom, spacing: DesignTokens.Spacing.xSmall) {
+      ZStack(alignment: .topLeading) {
         TextEditor(text: draft)
-          .font(.body)
+          .font(DesignTokens.Typography.body)
           .scrollContentBackground(.hidden)
           .frame(minHeight: 46, idealHeight: 64, maxHeight: 110)
-          .padding(6)
-          .background(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-              .fill(Color(nsColor: .textBackgroundColor).opacity(0.92))
-          )
-          .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-              .stroke(Color.secondary.opacity(0.18))
-          )
-          .disabled(!vm.canUseHermesTextReply(for: session))
+          .disabled(!canReply)
+          .accessibilityLabel("Reply to Hermes")
+          .accessibilityValue(draft.wrappedValue)
+          .accessibilityHint(canReply ? "Press Command-Return to send." : Self.replyUnavailable)
 
-        Button {
-          sendTextReply(for: session)
-        } label: {
-          Label("Send", systemImage: "paperplane.fill")
+        if canReply, draft.wrappedValue.isEmpty {
+          // Visual only: the label and hint say the same to VoiceOver.
+          Text("Reply to Hermes. Press Command-Return to send.")
+            .foregroundStyle(.tertiary)
+            .padding(.leading, 5)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
-        .keyboardShortcut(.return, modifiers: [.command])
-        .disabled(!canSend)
       }
+      .cardSurface(padding: DesignTokens.Spacing.xSmall)
 
-      Text(vm.canUseHermesTextReply(for: session)
-           ? "Type a reply to this Hermes session. Press Command-Return to send."
-           : "Text replies are unavailable while this session is archived, waiting, or recording.")
-        .font(.footnote)
-        .foregroundColor(.secondary)
+      Button {
+        sendTextReply(for: session)
+      } label: {
+        Label("Send", systemImage: "paperplane.fill")
+      }
+      .keyboardShortcut(.return, modifiers: [.command])
+      .disabled(!canSend)
+      .help("Send (⌘↩)")
     }
   }
 
@@ -397,12 +405,13 @@ struct HermesAgentView: View {
       }
 
       VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
-        HStack(spacing: 6) {
+        HStack(spacing: DesignTokens.Spacing.xxSmall) {
           Text(roleTitle(for: message.role))
-            .font(.footnote.weight(.semibold))
+            .font(DesignTokens.Typography.caption.weight(.semibold))
           Text(Self.timeFormatter.string(from: message.createdAt))
-            .font(.footnote)
-            .foregroundColor(.secondary)
+            .font(DesignTokens.Typography.caption)
+            .foregroundStyle(.secondary)
+          copyMenu(for: message.text)
         }
 
         chatBubble(message)
@@ -432,71 +441,74 @@ struct HermesAgentView: View {
       color = .accentColor
     case .assistant:
       systemName = "sparkles"
-      color = .blue
+      color = .secondary
     case .error:
       systemName = "exclamationmark.triangle.fill"
-      color = .red
+      color = DesignTokens.Palette.error
     }
 
     return Image(systemName: systemName)
-      .font(.callout.weight(.semibold))
-      .foregroundColor(color)
-      .frame(width: 30, height: 30)
-      .background(
-        Circle()
-          .fill(color.opacity(0.12))
-      )
+      .font(DesignTokens.Typography.secondary.weight(.semibold))
+      .foregroundStyle(color)
+      .frame(width: 28, height: 28)
+      .background(DesignTokens.Palette.cardFill, in: Circle())
+      .accessibilityHidden(true)
   }
 
   private func chatBubble(_ message: HermesChatMessage) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    Group {
       switch message.role {
       case .assistant:
         HermesMarkdownView(text: message.text)
       case .user, .error:
         Text(message.text)
-          .font(.body)
+          .font(DesignTokens.Typography.body)
           .lineSpacing(3)
           .textSelection(.enabled)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
-
-      copyButtons(for: message.text)
     }
-    .padding(10)
+    .padding(DesignTokens.Spacing.small)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(
-      RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-        .fill(chatBubbleColor(for: message.role))
+      chatBubbleColor(for: message.role),
+      in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
     )
     .overlay(
       RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-        .stroke(chatBubbleStroke(for: message.role), lineWidth: 1)
+        .strokeBorder(DesignTokens.Palette.separator, lineWidth: 0.5)
     )
+    .contextMenu { copyButtons(for: message.text) }
   }
 
-  private func copyButtons(for text: String) -> some View {
-    HStack(spacing: 8) {
-      Spacer(minLength: 0)
-
-      Button {
-        HermesResponseClipboard.copyRaw(text)
-      } label: {
-        Label("Copy Raw", systemImage: "doc.on.doc")
-      }
-      .buttonStyle(.borderless)
-      .font(.footnote)
-      .help("Copy Markdown text")
-
-      Button {
-        HermesResponseClipboard.copyFormatted(text)
-      } label: {
-        Label("Copy Formatted", systemImage: "doc.richtext")
-      }
-      .buttonStyle(.borderless)
-      .font(.footnote)
-      .help("Copy formatted rich text")
+  /// One click copies the formatted message; the arrow beside it also offers Copy Raw.
+  private func copyMenu(for text: String) -> some View {
+    Menu {
+      copyButtons(for: text)
+    } label: {
+      Image(systemName: "doc.on.doc")
+    } primaryAction: {
+      HermesResponseClipboard.copyFormatted(text)
     }
+    .menuStyle(.borderlessButton)
+    .fixedSize()
+    .controlSize(.small)
+    .foregroundStyle(.secondary)
+    .help("Copy formatted message")
+    .accessibilityLabel("Copy formatted message")
+  }
+
+  @ViewBuilder
+  private func copyButtons(for text: String) -> some View {
+    Button("Copy Raw", systemImage: "doc.on.doc") {
+      HermesResponseClipboard.copyRaw(text)
+    }
+    .help("Copy Markdown text")
+
+    Button("Copy Formatted", systemImage: "doc.richtext") {
+      HermesResponseClipboard.copyFormatted(text)
+    }
+    .help("Copy formatted rich text")
   }
 
   private func contextLabelsView(_ message: HermesChatMessage) -> some View {
@@ -509,19 +521,15 @@ struct HermesAgentView: View {
   private var waitingRow: some View {
     HStack(alignment: .top, spacing: 10) {
       chatAvatar(for: .assistant)
-      HStack(spacing: 8) {
+      HStack(spacing: DesignTokens.Spacing.xSmall) {
         ProgressView()
           .controlSize(.small)
-        Text("Waiting for Hermes...")
-          .font(.callout)
-          .foregroundColor(.secondary)
+        Text("Waiting for Hermes…")
+          .foregroundStyle(.secondary)
       }
-      .padding(10)
-      .background(
-        RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-          .fill(Color(nsColor: .controlBackgroundColor))
-      )
-      Spacer(minLength: 64)
+      .fixedSize()
+      .cardSurface(padding: DesignTokens.Spacing.small)
+      Spacer(minLength: DesignTokens.Spacing.xLarge)
     }
   }
 
@@ -552,25 +560,25 @@ struct HermesAgentView: View {
     }
   }
 
+  /// Neutral cards; your messages carry a light accent and errors a light red.
   private func chatBubbleColor(for role: HermesChatMessage.Role) -> Color {
     switch role {
     case .user:
-      return Color.accentColor.opacity(0.14)
+      return Color.accentColor.opacity(0.12)
     case .assistant:
-      return Color(nsColor: .controlBackgroundColor)
+      return DesignTokens.Palette.cardFill
     case .error:
-      return Color.red.opacity(0.10)
+      return DesignTokens.Palette.error.opacity(0.10)
     }
   }
 
-  private func chatBubbleStroke(for role: HermesChatMessage.Role) -> Color {
-    switch role {
-    case .user:
-      return Color.accentColor.opacity(0.18)
-    case .assistant:
-      return Color.secondary.opacity(0.14)
-    case .error:
-      return Color.red.opacity(0.20)
+  private func statusBadgeKind(for status: HermesChatSession.Status) -> StatusBadge.Kind {
+    switch status {
+    case .responded: return .ok
+    case .waiting: return .info
+    case .error: return .error
+    case .interrupted: return .warning
+    case .open, .archived, .closed: return .neutral
     }
   }
 
@@ -635,6 +643,9 @@ struct HermesAgentView: View {
     }
   }
 
+  private static let replyUnavailable =
+    "Text replies are unavailable while this session is archived, waiting, or recording."
+
   private static let timeFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.dateStyle = .none
@@ -656,49 +667,24 @@ private struct HermesContextLabelsView: View {
   @State private var isClipboardPreviewPresented = false
 
   var body: some View {
-    HStack(spacing: 6) {
+    HStack(spacing: DesignTokens.Spacing.xxSmall) {
       ForEach(labels, id: \.self) { label in
         if isClipboardLabel(label), let clipboardText {
-          Button {
+          PillChip(label, systemImage: "eye") {
             isClipboardPreviewPresented.toggle()
-          } label: {
-            contextLabel(label, isInteractive: true)
           }
-          .buttonStyle(.plain)
           .help("Preview copied text sent with this message")
           .popover(isPresented: $isClipboardPreviewPresented, arrowEdge: .bottom) {
             clipboardPreview(clipboardText)
           }
         } else if isClipboardLabel(label) {
-          contextLabel(label, isInteractive: false)
+          PillChip(label)
             .help("Clipboard preview is unavailable for older messages")
         } else {
-          contextLabel(label, isInteractive: false)
+          PillChip(label)
         }
       }
     }
-  }
-
-  private func contextLabel(_ label: String, isInteractive: Bool) -> some View {
-    HStack(spacing: 4) {
-      Text(label)
-      if isInteractive {
-        Image(systemName: "eye")
-          .imageScale(.small)
-      }
-    }
-    .font(.footnote.weight(.semibold))
-    .foregroundColor(isInteractive ? .accentColor : .secondary)
-    .padding(.horizontal, 7)
-    .padding(.vertical, 3)
-    .background(
-      Capsule()
-        .fill(
-          isInteractive
-            ? Color.accentColor.opacity(0.12)
-            : Color.secondary.opacity(0.10)
-        )
-    )
   }
 
   private func clipboardPreview(_ text: String) -> some View {
