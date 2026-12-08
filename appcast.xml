@@ -5,6 +5,32 @@
     <description>Most recent updates to WonderWhisper</description>
     <language>en</language>
     <item>
+      <title>2026-12-08.2</title>
+      <pubDate>Tue, 08 Dec 2026 04:20:44 +0000</pubDate>
+      <sparkle:version>2026120802</sparkle:version>
+      <sparkle:shortVersionString>2026-12-08.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <description><![CDATA[<h2>WonderWhisper 2026-12-08.2</h2>
+<h2>What's new</h2>
+<ul>
+<li>The main window has the new design: History is grouped by day, with tidier actions.</li>
+<li>Cohere Transcribe 2 and Cohere Transcribe 2 Nano are available as cloud dictation engines (needs a Cohere API key).</li>
+<li>Cohere Transcribe 2 Nano can also run on your Mac, with no internet needed after a one-off download of about 530 MB.</li>
+<li>More Keep model in memory choices: Always, 1 hour, 30 minutes, 10 minutes and 2 minutes. Every on-device model now follows this setting.</li>
+</ul>
+<h2>Fixes and improvements</h2>
+<ul>
+<li>Hotkey reliability fix: the prompt hotkey and Escape shortcut now clean up fully when they stop listening.</li>
+<li>A chat model that does not accept a temperature setting is retried once without it, instead of failing.</li>
+<li>Cleanup no longer answers or replies to what you dictated, and no longer leaves the model's internal thinking in the text.</li>
+</ul>
+<h2>Notes</h2>
+<ul>
+<li>Existing recordings, history, settings, permissions and Keychain credentials remain compatible.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/dkapo88/WonderWhisper-macOS/releases/download/2026-12-08.2/WonderWhisper-2026-12-08.2.dmg" sparkle:edSignature="mo15jDKwaYTtd6Szkqojf2MANl9vQjLzHF9R+wLV681tZQ15SQPwksDSbjxoc+vgPPpQa6ISFlo9nmMXUDw8Dg==" length="29353304" type="application/octet-stream" />
+    </item>
+    <item>
       <title>2026-12-08.1</title>
       <pubDate>Tue, 08 Dec 2026 01:08:51 +0000</pubDate>
       <sparkle:version>2026120801</sparkle:version>
