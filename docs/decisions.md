@@ -3,6 +3,17 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Bluetooth and closed-lid microphone routing (issue #91)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Following the system default, dictation passes over a Bluetooth headset for the built-in or a wired mic | Record from the headset | Opening a headset's mic switches it to low-quality call audio, cutting music to mono for the length of the dictation. |
+| No Settings toggle; choosing the headset in Preferred order is the way to use it | A "Use Mac microphone instead of Bluetooth" switch | Same outcome with no new setting; an explicit choice always wins. |
+| A closed lid skips the built-in mic, explicit or default | Record from it anyway | A MacBook disconnects its mic with the lid closed, so it records silence. |
+| Virtual and Continuity inputs never stand in | Treat them like wired mics | They are often aggregates or a phone that is not at hand. |
+| Route at each dictation start (and when Settings opens) | IOKit lid and Core Audio device listeners | Each dictation already resolves its mic; listeners would only refresh an open Settings pane. |
+| Only the device-bound capture path routes | Route the legacy fallback too | The fallback is the old behaviour, unchanged on purpose. |
+
 ## 2026-12-08: Device-bound dictation capture (issue #91)
 
 | Choice | Rejected | Why |

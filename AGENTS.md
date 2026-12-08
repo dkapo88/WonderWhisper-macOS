@@ -39,6 +39,9 @@ PCM16 sink in ~100 ms chunks (attached by `startStreamingPCM16`, never a second 
 30 fps meter. Stop closes the WAV and reports success, so the file-stable
 poll is skipped. A route change mid-recording restarts the tap once, else keeps what was written.
 The hidden `audio.capture.legacyRecorder` default restores the old `AVAudioRecorder` path.
+`DictationInputRoute` picks the mic: an explicit choice always wins (except a closed MacBook's
+built-in mic, which records silence); following the system default, a Bluetooth headset is passed
+over for the built-in or a wired mic, never a virtual or Continuity input.
 
 Dictation reliability invariants (keep them when touching streaming engines): `finalizeTranscript`
 is the single finalize path and falls back to the backup WAV when a stream returns nothing or

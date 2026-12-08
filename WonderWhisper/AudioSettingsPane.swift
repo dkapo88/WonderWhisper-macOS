@@ -6,6 +6,8 @@ struct AudioSettingsPane: View {
   @State private var availableDevices: [AudioDeviceInfo] = []
   @State private var priorityDevices: [AudioDeviceInfo] = []
   @State private var systemDefaultUID: String?
+  @State private var routedDevices: [DictationInputRoute.Device] = []
+  @State private var lidClosed = false
 
   private enum InputMode: Hashable {
     case systemDefault
@@ -57,9 +59,11 @@ struct AudioSettingsPane: View {
       } label: {
         SettingsRowLabel(
           title: "Microphone",
-          subtitle: activeDeviceName.map { "Using \($0)" } ?? "No microphone found",
-          info: "System default follows the input chosen in macOS Sound settings. Preferred "
-            + "order uses the first available microphone in your list, then the system default."
+          subtitle: microphoneSubtitle,
+          info: "System default follows the input chosen in macOS Sound settings, but uses the "
+            + "Mac's own or a wired microphone instead of a Bluetooth headset, which keeps headphones "
+            + "in high-quality sound. Preferred order uses the first available microphone in your "
+            + "list, then the system default. The built-in microphone is skipped while the lid is closed."
         )
       }
       .pickerStyle(.segmented)
@@ -187,13 +191,24 @@ struct AudioSettingsPane: View {
     vm.audioInputSelection == .systemDefault
   }
 
+  /// The microphone dictation records from, with the same routing as a real dictation.
   private var resolvedUID: String? {
-    if isSystemDefaultSelected { return systemDefaultUID }
-    return AudioDeviceManager.preferredInputUID(
-      priorityUIDs: priorityDevices.map(\.uid),
-      availableUIDs: availableUIDs,
-      systemDefaultUID: systemDefaultUID
+    DictationInputRoute.resolve(
+      priorityUIDs: isSystemDefaultSelected ? [] : priorityDevices.map(\.uid),
+      devices: routedDevices,
+      systemDefaultUID: systemDefaultUID,
+      lidClosed: lidClosed
     )
+  }
+
+  /// "Using X", plus what it stands in for when dictation passes over the system default.
+  private var microphoneSubtitle: String {
+    guard let active = activeDeviceName else { return "No microphone found" }
+    guard isSystemDefaultSelected, let systemDefaultUID, resolvedUID != systemDefaultUID,
+          let skipped = availableDevices.first(where: { $0.uid == systemDefaultUID })?.name else {
+      return "Using \(active)"
+    }
+    return "Using \(active) instead of \(skipped)"
   }
 
   private var activeDeviceName: String? {
@@ -205,7 +220,10 @@ struct AudioSettingsPane: View {
   private func refreshDevices() async {
     async let devices = Task.detached { AudioDeviceManager.availableInputDevices() }.value
     async let defaultUID = Task.detached { AudioDeviceManager.currentDefaultInputUID() }.value
-    let (available, systemUID) = await (devices, defaultUID)
+    async let lid = Task.detached { DictationInputRoute.isLidClosed() }.value
+    let (available, systemUID, closed) = await (devices, defaultUID, lid)
+    routedDevices = await Task.detached { DictationInputRoute.currentDevices(available) }.value
+    lidClosed = closed
     let merged = AudioDeviceManager.mergedInputPriorities(
       stored: AudioDeviceManager.inputPriorities(),
       available: available,

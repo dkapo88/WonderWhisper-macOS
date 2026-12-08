@@ -197,6 +197,11 @@ enum AudioDeviceManager {
             effectiveUID = resolvedInputUID(for: selection)
         }
         guard let uid = effectiveUID else { return false }
+        return raiseInputVolumeIfNeeded(uid: uid)
+    }
+
+    @discardableResult
+    static func raiseInputVolumeIfNeeded(uid: String) -> Bool {
         if let current = inputVolume(uid: uid) {
             if current < 0.99 {
                 return setInputVolume(uid: uid, volume: 1.0)

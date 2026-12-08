@@ -582,8 +582,9 @@ extension AudioRecorder {
         Self.cleanupOldTemporaryFilesIfNeeded()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("dictation_\(UUID().uuidString).\(audioFormatSettings().filename)")
+        let resolvedUID = DictationInputRoute.currentDictationUID(for: AudioInputSelection.load())
         let uid = Self.uidToBind(
-            resolvedUID: AudioDeviceManager.resolvedInputUID(for: AudioInputSelection.load()),
+            resolvedUID: resolvedUID,
             systemDefaultUID: AudioDeviceManager.currentDefaultInputUID()
         )
         let deviceID = uid.flatMap { AudioDeviceManager.deviceID(forUID: $0) }
@@ -597,10 +598,10 @@ extension AudioRecorder {
         isRecording = true
         startCaptureLevelUpdates()
 
-        // Raise input gain asynchronously unless voice processing (AGC) is enabled
-        if !AppConfig.defaults.bool(forKey: "audio.voiceProcessing.enabled") {
+        // Raise the recording mic's input gain asynchronously unless voice processing (AGC) is on
+        if !AppConfig.defaults.bool(forKey: "audio.voiceProcessing.enabled"), let resolvedUID {
             DispatchQueue.global(qos: .userInitiated).async {
-                _ = AudioDeviceManager.raiseInputVolumeIfNeeded(for: AudioInputSelection.load())
+                _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: resolvedUID)
             }
         }
         return url
