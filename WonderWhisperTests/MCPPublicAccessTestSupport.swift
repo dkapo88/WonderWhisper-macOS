@@ -1,9 +1,9 @@
 import Foundation
 @testable import WonderWhisper
 
-/// A made-up `tailscale` CLI. It answers `status --json`, `funnel status --json` and the
-/// app's Funnel on/off commands from its own state, and records every call. Nothing runs and
-/// no network settings change.
+/// A made-up `tailscale` CLI. It answers `status --json`, `funnel status --json`, the off
+/// command for persistent routes, and starts made-up foreground Funnels, all from its own
+/// state, and records every call. Nothing runs and no network settings change.
 final class FakeTailscale: MCPProcessRunning, @unchecked Sendable {
   static let hostname = "my-mac.tail1234.ts.net"
   static let path = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -11,6 +11,7 @@ final class FakeTailscale: MCPProcessRunning, @unchecked Sendable {
   private let lock = NSLock()
   private var _calls: [[String]] = []
   private var _funnelPort: Int?
+  private var _process: FakeFunnelProcess?
   var installed = true
   var backendRunning = true
   var dnsName: String? = hostname + "."
@@ -18,18 +19,24 @@ final class FakeTailscale: MCPProcessRunning, @unchecked Sendable {
   var funnelAllowedInTailnet = true
   /// Something else (not the MCP server) is already served on port 443.
   var otherHandlerOn443 = false
-  var enableTimesOut = false
   /// The off command is accepted but nothing changes.
   var ignoresOff = false
+  /// The foreground Funnel prints nothing and keeps running.
+  var startHangs = false
 
   var calls: [[String]] { lock.withLock { _calls } }
+  /// The running foreground Funnel the app started, if any.
+  var process: FakeFunnelProcess? {
+    lock.withLock { _process.flatMap { $0.isRunning ? $0 : nil } }
+  }
+  /// The persistent (`--bg`) route's port, if one exists.
   var funnelPort: Int? {
     get { lock.withLock { _funnelPort } }
     set { lock.withLock { _funnelPort = newValue } }
   }
 
   var funnel: MCPTailscaleFunnel {
-    MCPTailscaleFunnel(runner: self, isExecutable: { [self] path in
+    MCPTailscaleFunnel(runner: self, startTimeout: 0.5, isExecutable: { [self] path in
       self.installed && path == FakeTailscale.path
     })
   }
@@ -48,25 +55,27 @@ final class FakeTailscale: MCPProcessRunning, @unchecked Sendable {
       if !ignoresOff { funnelPort = nil }
       return MCPProcessResult(exitCode: 0, output: "")
     default:
-      guard arguments.starts(with: ["funnel", "--bg", "--https=443"]),
-            let target = arguments.last,
-            let port = Int(target.split(separator: ":").last ?? "") else {
-        return MCPProcessResult(exitCode: 1, output: "unknown command")
-      }
-      if !funnelAllowedInTailnet {
-        return MCPProcessResult(
-          exitCode: 1,
-          output: "Funnel is not enabled on your tailnet.\nTo enable, visit:\n\n"
-            + "    https://login.tailscale.com/f/funnel?node=made-up\n",
-          timedOut: enableTimesOut
-        )
-      }
-      if enableTimesOut {
-        return MCPProcessResult(exitCode: 15, output: "", timedOut: true)
-      }
-      funnelPort = port
-      return MCPProcessResult(exitCode: 0, output: "Available on the internet:\n")
+      return MCPProcessResult(exitCode: 1, output: "unknown command")
     }
+  }
+
+  func launch(_ executable: URL, _ arguments: [String]) -> (any MCPRunningProcess)? {
+    lock.withLock { _calls.append(arguments) }
+    guard arguments.starts(with: ["funnel", "--https=443"]), arguments.count == 3 else {
+      return nil
+    }
+    let output: String
+    if !funnelAllowedInTailnet {
+      output = "Funnel is not enabled on your tailnet.\nTo enable, visit:\n\n"
+        + "    https://login.tailscale.com/f/funnel?node=made-up\n"
+    } else if startHangs {
+      output = ""
+    } else {
+      output = "Available on the internet:\n\nhttps://\(Self.hostname)/\n"
+    }
+    let process = FakeFunnelProcess(output: output, target: arguments[2])
+    lock.withLock { _process = process }
+    return process
   }
 
   private func serveConfig() -> [String: Any] {
@@ -97,5 +106,45 @@ extension MCPHTTPRequestHead {
     if isPublic { headers.append((name: MCPRequestGate.funnelHeader, value: "?1")) }
     return MCPHTTPRequestHead(method: "POST", path: "/mcp", version: "HTTP/1.1",
                               headers: headers)
+  }
+}
+
+/// A made-up foreground `tailscale funnel` process.
+final class FakeFunnelProcess: MCPRunningProcess, @unchecked Sendable {
+  let target: String
+  private let lock = NSLock()
+  private let text: String
+  private var running = true
+  private var handler: (@Sendable () -> Void)?
+
+  init(output: String, target: String) {
+    self.text = output
+    self.target = target
+  }
+
+  var output: String { text }
+  var isRunning: Bool { lock.withLock { running } }
+
+  func setExitHandler(_ handler: @escaping @Sendable () -> Void) {
+    let now: Bool = lock.withLock {
+      if !running { return true }
+      self.handler = handler
+      return false
+    }
+    if now { handler() }
+  }
+
+  func stopNow() { end() }
+  func stop() async { end() }
+
+  /// Ends the process as if Tailscale had quit.
+  func end() {
+    let handler: (@Sendable () -> Void)? = lock.withLock {
+      guard running else { return nil }
+      running = false
+      defer { self.handler = nil }
+      return self.handler
+    }
+    handler?()
   }
 }

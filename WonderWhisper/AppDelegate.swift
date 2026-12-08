@@ -41,8 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     vm.recordSync.start()
   }
 
-  /// Quitting mid-dictation must not leave the speakers lowered.
+  /// Quitting mid-dictation must not leave the speakers lowered, and a public MCP Funnel must
+  /// not outlive the server.
   func applicationWillTerminate(_ notification: Notification) {
     SystemAudioController.shared.restoreImmediatelyForQuit()
+    MCPServerController.shared.endPublicAccessForQuit()
   }
 }

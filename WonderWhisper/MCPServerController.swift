@@ -81,6 +81,7 @@ final class MCPServerController: ObservableObject {
   /// Whether the gate serves requests that come through Funnel.
   private var publicAccessAllowed = false
   private var funnelTask: Task<Void, Never>?
+  private let sessions = MCPFunnelSessionSlot()
   private var funnelGeneration = 0
   private var gate: MCPRequestGate?
   private var server: MCPHTTPServer?
@@ -247,9 +248,9 @@ final class MCPServerController: ObservableObject {
     startServer()
   }
 
-  /// Stops the server, for app termination and tests. A Funnel route stays in Tailscale (it
-  /// answers 502 while nothing listens) and Settings shows it again at the next launch.
+  /// Stops the server and ends the app's Funnel, for tests and app termination.
   func shutdown() {
+    endPublicAccessForQuit()
     stopServer()
   }
 
@@ -277,11 +278,15 @@ final class MCPServerController: ObservableObject {
     return nil
   }
 
-  /// Reads Funnel's state from Tailscale. When it already publishes the MCP port (set up in an
-  /// earlier session) it is allowed again only if public access may be on; otherwise it is
-  /// turned off.
+  /// Reads Funnel's state from Tailscale. The app's own Funnel is on while its process runs.
+  /// A persistent route to the MCP port (set up outside the app, or left from an older build)
+  /// is never trusted: it is removed.
   func refreshPublicAccess() {
     guard !isFunnelBusy else { return }
+    if let session = sessions.current, session.isRunning {
+      publicAccess = .on(hostname: session.hostname)
+      return
+    }
     publicAccess = .checking
     let port = self.port
     runFunnelTask { funnel in
@@ -299,12 +304,15 @@ final class MCPServerController: ObservableObject {
     }
     publicAccess = .working(turningOn: true)
     let port = self.port
+    let sessions = self.sessions
     runFunnelTask { funnel in
-      let result = await funnel.enable(port: port)
+      let result = await funnel.start(port: port)
+      // Held at once, so a Turn Off queued meanwhile stops it even if this result is dropped.
+      if case let .success(session) = result { sessions.replace(with: session) }
       return {
         switch result {
-        case let .success(hostname):
-          self.finishTurningOn(hostname: hostname, port: port)
+        case let .success(session):
+          self.finishTurningOn(session: session, port: port)
         case let .failure(error):
           self.allowPublicRequests(false)
           if case let .conflict(hostname) = error {
@@ -317,16 +325,23 @@ final class MCPServerController: ObservableObject {
     }
   }
 
-  /// Stops serving public requests at once, then removes the Funnel route.
+  /// Stops serving public requests at once, then ends the app's Funnel and removes any
+  /// persistent route to the MCP port.
   func turnOffPublicAccess() {
     allowPublicRequests(false)
     publicAccess = .working(turningOn: false)
     let port = self.port
+    let sessions = self.sessions
     runFunnelTask { funnel in
+      let session = sessions.take()
+      await session?.stop()
       let result = await funnel.disable(port: port)
       return {
         switch result {
         case .success:
+          self.publicAccess = .off
+        case .failure(.unavailable) where session != nil:
+          // Our Funnel ended with its process, and start() leaves no persistent route.
           self.publicAccess = .off
         case let .failure(error):
           // Requests through Funnel still get 403: the app refuses them while this is off.
@@ -386,19 +401,43 @@ final class MCPServerController: ObservableObject {
     }
   }
 
-  private func finishTurningOn(hostname: String, port: Int) {
+  private func finishTurningOn(session: MCPFunnelSession, port: Int) {
     // The token may have gone, or the server been turned off, while Tailscale was working.
-    guard publicAccessBlocker == nil, port == self.port else {
+    guard publicAccessBlocker == nil, port == self.port, session.isRunning else {
       turnOffPublicAccess()
       return
     }
-    setTailscaleHostname(hostname)
+    session.onExit { [weak self, weak session] in
+      Task { @MainActor [weak self] in
+        guard let self, let session else { return }
+        self.funnelEnded(session)
+      }
+    }
+    setTailscaleHostname(session.hostname)
     allowPublicRequests(true)
-    publicAccess = .on(hostname: hostname)
+    publicAccess = .on(hostname: session.hostname)
+  }
+
+  /// The app's Funnel process ended without Turn Off (Tailscale quit, signed out, or killed).
+  private func funnelEnded(_ session: MCPFunnelSession) {
+    guard sessions.take(ifCurrent: session) else { return }
+    allowPublicRequests(false)
+    publicAccess = .failed("Tailscale Funnel stopped, so public access is off.")
+  }
+
+  /// For app termination: Tailscale drops the app's Funnel as its process ends. (A crash ends
+  /// it too, through the watchdog.)
+  func endPublicAccessForQuit() {
+    allowPublicRequests(false)
+    sessions.take()?.stopNow()
   }
 
   private func apply(funnelState state: MCPFunnelState, port: Int) {
     guard port == self.port else { return }
+    if let session = sessions.current, session.isRunning {
+      publicAccess = .on(hostname: session.hostname)
+      return
+    }
     switch state {
     case let .unavailable(reason):
       allowPublicRequests(false)
@@ -409,12 +448,9 @@ final class MCPServerController: ObservableObject {
     case let .conflict(hostname):
       allowPublicRequests(false)
       publicAccess = .conflict(hostname: hostname)
-    case let .on(hostname):
-      if publicAccessBlocker == nil {
-        finishTurningOn(hostname: hostname, port: port)
-      } else {
-        turnOffPublicAccess()
-      }
+    case .on:
+      // A persistent route outlives the listener, so it is never trusted.
+      turnOffPublicAccess()
     }
   }
 
@@ -487,6 +523,39 @@ final class MCPServerController: ObservableObject {
       server = nil
       gate = nil
       turnOffPublicAccessIfOn()
+    }
+  }
+}
+
+/// The app's running Funnel, shared by queued Tailscale operations off the main thread.
+final class MCPFunnelSessionSlot: @unchecked Sendable {
+  private let lock = NSLock()
+  private var session: MCPFunnelSession?
+
+  var current: MCPFunnelSession? { lock.withLock { session } }
+
+  /// Holds a new session, stopping any older one.
+  func replace(with newSession: MCPFunnelSession) {
+    let old: MCPFunnelSession? = lock.withLock {
+      defer { session = newSession }
+      return session
+    }
+    if let old, old !== newSession { old.stopNow() }
+  }
+
+  func take() -> MCPFunnelSession? {
+    lock.withLock {
+      defer { session = nil }
+      return session
+    }
+  }
+
+  /// Clears the slot only if it still holds this session.
+  func take(ifCurrent candidate: MCPFunnelSession) -> Bool {
+    lock.withLock {
+      guard session === candidate else { return false }
+      session = nil
+      return true
     }
   }
 }

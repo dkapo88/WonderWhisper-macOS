@@ -1,0 +1,119 @@
+import Foundation
+
+/// A long-running child process, such as `tailscale funnel` in the foreground.
+protocol MCPRunningProcess: AnyObject, Sendable {
+  /// Everything it printed so far (capped).
+  var output: String { get }
+  var isRunning: Bool { get }
+  /// Called once when the process ends, for any reason.
+  func setExitHandler(_ handler: @escaping @Sendable () -> Void)
+  /// Ends it at once without waiting (for app termination).
+  func stopNow()
+  /// Ends it and waits until it has exited.
+  func stop() async
+}
+
+/// Runs a program under a tiny `/bin/sh` watchdog that ends it when this app goes away, even
+/// if the app crashes: the watchdog holds the read end of a pipe whose write end only this app
+/// has, and kills the program as soon as that pipe closes. The script is fixed text; the
+/// program path and its arguments are passed as positional parameters and never pasted into
+/// it, so nothing a caller passes is interpreted by the shell.
+final class MCPWatchedProcess: MCPRunningProcess, @unchecked Sendable {
+  static let watchdogScript = """
+    exec 3<&0
+    "$0" "$@" </dev/null &
+    child=$!
+    ( read -r _ <&3; kill -TERM "$child" 2>/dev/null ) &
+    watcher=$!
+    wait "$child"
+    status=$?
+    kill "$watcher" 2>/dev/null
+    exit "$status"
+    """
+
+  private let process = Process()
+  private let lifeline = Pipe()
+  private let outputPipe = Pipe()
+  private let lock = NSLock()
+  private var collected = Data()
+  private var exitHandler: (@Sendable () -> Void)?
+  private var exited = false
+  private var lifelineClosed = false
+
+  /// Starts the program, or returns nil when it cannot be launched.
+  init?(executable: URL, arguments: [String]) {
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", Self.watchdogScript, executable.path] + arguments
+    process.standardInput = lifeline
+    process.standardOutput = outputPipe
+    process.standardError = outputPipe
+    outputPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+      let chunk = handle.availableData
+      guard let self, !chunk.isEmpty else {
+        handle.readabilityHandler = nil
+        return
+      }
+      self.lock.withLock {
+        let room = MCPSystemProcessRunner.maximumOutputBytes - self.collected.count
+        if room > 0 { self.collected.append(chunk.prefix(room)) }
+      }
+    }
+    process.terminationHandler = { [weak self] _ in self?.didExit() }
+    do {
+      try process.run()
+    } catch {
+      outputPipe.fileHandleForReading.readabilityHandler = nil
+      return nil
+    }
+  }
+
+  deinit {
+    stopNow()
+  }
+
+  var output: String {
+    lock.withLock { String(decoding: collected, as: UTF8.self) }
+  }
+
+  var isRunning: Bool {
+    lock.withLock { !exited }
+  }
+
+  func setExitHandler(_ handler: @escaping @Sendable () -> Void) {
+    let runNow: Bool = lock.withLock {
+      if exited { return true }
+      exitHandler = handler
+      return false
+    }
+    if runNow { handler() }
+  }
+
+  func stopNow() {
+    let close: Bool = lock.withLock {
+      defer { lifelineClosed = true }
+      return !lifelineClosed
+    }
+    if close { try? lifeline.fileHandleForWriting.close() }
+  }
+
+  func stop() async {
+    stopNow()
+    for _ in 0..<50 where isRunning {
+      try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    if isRunning { process.terminate() }
+    for _ in 0..<20 where isRunning {
+      try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+  }
+
+  private func didExit() {
+    let handler: (@Sendable () -> Void)? = lock.withLock {
+      exited = true
+      defer { exitHandler = nil }
+      return exitHandler
+    }
+    stopNow()
+    handler?()
+  }
+}

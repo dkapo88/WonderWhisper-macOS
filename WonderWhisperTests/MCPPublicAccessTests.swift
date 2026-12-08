@@ -11,8 +11,10 @@ struct MCPPublicAccessTests {
 
   @Test func funnelForwardsToLoopbackAndTheListenerStillBindsLoopbackOnly() throws {
     #expect(MCPTailscaleFunnel.proxyTarget(port: 7373) == "http://127.0.0.1:7373")
-    let arguments = MCPTailscaleFunnel.enableArguments(port: 7373)
-    #expect(arguments == ["funnel", "--bg", "--https=443", "http://127.0.0.1:7373"])
+    let arguments = MCPTailscaleFunnel.foregroundArguments(port: 7373)
+    // Foreground (no --bg): the route lasts only as long as the app's process.
+    #expect(arguments == ["funnel", "--https=443", "http://127.0.0.1:7373"])
+    #expect(!arguments.contains("--bg"))
     #expect(!arguments.joined(separator: " ").contains("0.0.0.0"))
     let port = try #require(NWEndpoint.Port(rawValue: 7373))
     let parameters = MCPHTTPServer.listenerParameters(port: port)
@@ -50,54 +52,70 @@ struct MCPPublicAccessTests {
     }
   }
 
-  @Test func enableRunsTheExactCommandConfirmsItAndDisableRemovesOnlyOurRoute() async {
+  @Test func startRunsAForegroundFunnelAndStoppingItEndsTheRoute() async throws {
     let fake = FakeTailscale()
-    let funnel = fake.funnel
-    #expect(await funnel.status(port: 7373) == .off(hostname: FakeTailscale.hostname))
-    #expect(await funnel.enable(port: 7373) == .success(FakeTailscale.hostname))
-    #expect(fake.calls.contains(MCPTailscaleFunnel.enableArguments(port: 7373)))
-    #expect(await funnel.status(port: 7373) == .on(hostname: FakeTailscale.hostname))
-    // A Funnel to another port is not ours.
-    #expect(await funnel.status(port: 7374) == .conflict(hostname: FakeTailscale.hostname))
+    let result = await fake.funnel.start(port: 7373)
+    guard case let .success(session) = result else {
+      Issue.record("Start failed: \(result)")
+      return
+    }
+    #expect(session.hostname == FakeTailscale.hostname)
+    #expect(fake.calls.contains(MCPTailscaleFunnel.foregroundArguments(port: 7373)))
+    #expect(!fake.calls.contains { $0.contains("--bg") })
+    let process = try #require(fake.process)
+    #expect(process.target == "http://127.0.0.1:7373")
+    // Nothing persistent was written.
+    #expect(fake.funnelPort == nil)
+    await session.stop()
+    #expect(!session.isRunning)
+    #expect(fake.process == nil)
+  }
 
-    guard case .success = await funnel.disable(port: 7373) else {
-      Issue.record("Disable failed")
+  @Test func aPersistentRouteToOurPortIsRemovedAndOneForSomethingElseIsLeftAlone() async {
+    let fake = FakeTailscale()
+    fake.funnelPort = 7373
+    #expect(await fake.funnel.status(port: 7373) == .on(hostname: FakeTailscale.hostname))
+    guard case .success = await fake.funnel.start(port: 7373) else {
+      Issue.record("Start should replace a persistent route to our port")
       return
     }
     #expect(fake.calls.contains(MCPTailscaleFunnel.disableArguments))
-    #expect(await funnel.status(port: 7373) == .off(hostname: FakeTailscale.hostname))
-  }
+    #expect(fake.funnelPort == nil)
 
-  @Test func someoneElsesRouteOn443IsNeitherReplacedNorRemoved() async {
-    let fake = FakeTailscale()
-    fake.otherHandlerOn443 = true
-    #expect(await fake.funnel.enable(port: 7373)
-      == .failure(.conflict(hostname: FakeTailscale.hostname)))
-    guard case .success = await fake.funnel.disable(port: 7373) else {
+    let other = FakeTailscale()
+    other.otherHandlerOn443 = true
+    guard case .failure(.conflict) = await other.funnel.start(port: 7373) else {
+      Issue.record("Another service on 443 is a conflict")
+      return
+    }
+    guard case .success = await other.funnel.disable(port: 7373) else {
       Issue.record("Disable with nothing of ours should succeed")
       return
     }
-    let mutating = fake.calls.filter {
+    let mutating = other.calls.filter {
       $0 != MCPTailscaleFunnel.statusArguments && $0 != MCPTailscaleFunnel.serveStatusArguments
     }
     #expect(mutating.isEmpty)
   }
 
-  @Test func funnelNotAllowedTimeoutsAndUnconfirmedChangesAreReported() async {
+  @Test func funnelNotAllowedHangsAndUnconfirmedChangesAreReported() async {
     let fake = FakeTailscale()
     fake.funnelAllowedInTailnet = false
-    #expect(await fake.funnel.enable(port: 7373) == .failure(.notEnabled))
-    // The CLI waits for the admin to allow Funnel; the timeout ends it with the same message.
-    fake.enableTimesOut = true
-    #expect(await fake.funnel.enable(port: 7373) == .failure(.notEnabled))
-
-    fake.funnelAllowedInTailnet = true
-    guard case .failure(.commandFailed) = await fake.funnel.enable(port: 7373) else {
-      Issue.record("A timed-out enable must fail")
+    guard case .failure(.notEnabled) = await fake.funnel.start(port: 7373) else {
+      Issue.record("Expected notEnabled")
       return
     }
-    fake.enableTimesOut = false
-    #expect(await fake.funnel.enable(port: 7373) == .success(FakeTailscale.hostname))
+    #expect(fake.process == nil)
+
+    fake.funnelAllowedInTailnet = true
+    fake.startHangs = true
+    guard case .failure(.commandFailed) = await fake.funnel.start(port: 7373) else {
+      Issue.record("A Funnel that never comes up must fail")
+      return
+    }
+    #expect(fake.process == nil)
+
+    fake.funnelPort = 7373
     fake.ignoresOff = true
     guard case .failure(.notConfirmed) = await fake.funnel.disable(port: 7373) else {
       Issue.record("An off that changed nothing must not count as done")
@@ -107,7 +125,7 @@ struct MCPPublicAccessTests {
 
   @Test func disableFailsWhenTailscaleCannotBeReadInsteadOfClaimingItIsOff() async {
     let fake = FakeTailscale()
-    #expect(await fake.funnel.enable(port: 7373) == .success(FakeTailscale.hostname))
+    fake.funnelPort = 7373
     fake.backendRunning = false
     guard case .failure(.unavailable) = await fake.funnel.disable(port: 7373) else {
       Issue.record("An unreadable Tailscale must not count as Funnel removed")
@@ -115,6 +133,35 @@ struct MCPPublicAccessTests {
     }
     #expect(!fake.calls.contains(MCPTailscaleFunnel.disableArguments))
     #expect(fake.funnelPort == 7373)
+  }
+
+  @Test func theWatchdogEndsTheProgramWhenItsPipeCloses() async throws {
+    // A real child under the real watchdog, with /bin/sleep standing in for tailscale.
+    let process = try #require(MCPWatchedProcess(
+      executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"]
+    ))
+    try await Task.sleep(nanoseconds: 200_000_000)
+    #expect(process.isRunning)
+    let ended = MCPTestFlag()
+    process.setExitHandler { ended.set() }
+    let start = Date()
+    process.stopNow()
+    for _ in 0..<50 where process.isRunning {
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    #expect(!process.isRunning)
+    #expect(Date().timeIntervalSince(start) < 5)
+    #expect(ended.isSet)
+
+    // Arguments reach the program as they are, never through the shell.
+    let echo = try #require(MCPWatchedProcess(
+      executable: URL(fileURLWithPath: "/bin/echo"), arguments: ["$HOME;", "`id`"]
+    ))
+    for _ in 0..<50 where echo.isRunning {
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    try await Task.sleep(nanoseconds: 200_000_000)
+    #expect(echo.output.trimmingCharacters(in: .whitespacesAndNewlines) == "$HOME; `id`")
   }
 
   @Test func serveConfigParsingHandlesEmptyNoticesAndCaseAndSlashes() {
@@ -374,8 +421,8 @@ struct MCPPublicAccessControllerTests {
       Issue.record("Public access must be refused without a token")
       return
     }
-    #expect(!fake.calls.contains(MCPTailscaleFunnel.enableArguments(port: controller.port)))
-    #expect(fake.funnelPort == nil)
+    #expect(!fake.calls.contains(MCPTailscaleFunnel.foregroundArguments(port: controller.port)))
+    #expect(fake.process == nil)
   }
 
   @Test func turningOnServesPublicRequestsAndTurningOffRefusesThemAtOnce() async throws {
@@ -391,7 +438,8 @@ struct MCPPublicAccessControllerTests {
     #expect(controller.publicAccess == .on(hostname: FakeTailscale.hostname))
     #expect(controller.publicURL == "https://\(FakeTailscale.hostname)/mcp")
     #expect(controller.tailscaleHostname == FakeTailscale.hostname)
-    #expect(fake.funnelPort == port)
+    #expect(fake.process?.target == "http://127.0.0.1:\(port)")
+    #expect(fake.funnelPort == nil)
 
     let request = MCPRawHTTP.request(
       port: port, host: FakeTailscale.hostname,
@@ -409,7 +457,7 @@ struct MCPPublicAccessControllerTests {
     #expect(await MCPRawHTTP.exchange(port: port, raw: request)?.status == 403)
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess == .off)
-    #expect(fake.funnelPort == nil)
+    #expect(fake.process == nil)
 
     controller.clearAccessLog()
     await waitUntil { controller.accessLog.isEmpty }
@@ -429,7 +477,7 @@ struct MCPPublicAccessControllerTests {
     controller.setEnabled(false)
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess == .off)
-    #expect(fake.funnelPort == nil)
+    #expect(fake.process == nil)
 
     await start(controller)
     controller.turnOnPublicAccess()
@@ -439,7 +487,7 @@ struct MCPPublicAccessControllerTests {
     controller.regenerateToken()
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess == .off)
-    #expect(fake.funnelPort == nil)
+    #expect(fake.process == nil)
   }
 
   @Test func aPortHeldByAnotherProgramIsNeverPublished() async throws {
@@ -455,8 +503,8 @@ struct MCPPublicAccessControllerTests {
     controller.turnOnPublicAccess()
     await controller.waitForPublicAccessWork()
     #expect(!controller.publicAccess.isOn)
-    #expect(!fake.calls.contains(MCPTailscaleFunnel.enableArguments(port: controller.port)))
-    #expect(fake.funnelPort == nil)
+    #expect(!fake.calls.contains(MCPTailscaleFunnel.foregroundArguments(port: controller.port)))
+    #expect(fake.process == nil)
   }
 
   @Test func turnOffRightAfterTurnOnEndsOff() async throws {
@@ -468,25 +516,30 @@ struct MCPPublicAccessControllerTests {
     controller.turnOffPublicAccess()
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess == .off)
-    #expect(fake.funnelPort == nil)
+    // The Funnel the first operation started is stopped by the second.
+    #expect(fake.process == nil)
   }
 
-  @Test func aFunnelFoundAtLaunchIsShownOrTakenDownWhenNotAllowed() async throws {
+  @Test func aPersistentRouteFoundLaterIsRemovedNeverTrusted() async throws {
     let fake = FakeTailscale()
     let (controller, cleanUp) = try makeController(fake: fake)
     defer { cleanUp() }
+    // As at a relaunch after a crash: the server comes up with a good token and finds the
+    // route at its first check. It is removed, not trusted.
     fake.funnelPort = controller.port
-    // Server off: the route found is removed rather than trusted.
+    await start(controller)
+    #expect(controller.publicAccess == .off)
+    #expect(fake.funnelPort == nil)
+    #expect(controller.publicURL == nil)
+    #expect(fake.calls.contains(MCPTailscaleFunnel.disableArguments))
+
+    // Found again later, with the server off.
+    controller.setEnabled(false)
+    fake.funnelPort = controller.port
     controller.refreshPublicAccess()
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess == .off)
     #expect(fake.funnelPort == nil)
-
-    await start(controller)
-    fake.funnelPort = controller.port
-    controller.refreshPublicAccess()
-    await controller.waitForPublicAccessWork()
-    #expect(controller.publicAccess == .on(hostname: FakeTailscale.hostname))
 
     fake.installed = false
     controller.refreshPublicAccess()
@@ -496,4 +549,41 @@ struct MCPPublicAccessControllerTests {
       return
     }
   }
+
+  @Test func funnelEndingOnItsOwnClosesPublicAccess() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await start(controller)
+    controller.turnOnPublicAccess()
+    await controller.waitForPublicAccessWork()
+    let process = try #require(fake.process)
+    #expect(controller.publicAccess.isOn)
+    process.end()
+    await waitUntil { !controller.publicAccess.isOn }
+    guard case .failed = controller.publicAccess else {
+      Issue.record("Expected a failure after Funnel stopped, got \(controller.publicAccess)")
+      return
+    }
+    #expect(controller.publicURL == nil)
+  }
+
+  @Test func quittingEndsTheFunnel() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await start(controller)
+    controller.turnOnPublicAccess()
+    await controller.waitForPublicAccessWork()
+    let process = try #require(fake.process)
+    controller.endPublicAccessForQuit()
+    #expect(!process.isRunning)
+  }
+}
+
+final class MCPTestFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = false
+  var isSet: Bool { lock.withLock { value } }
+  func set() { lock.withLock { value = true } }
 }

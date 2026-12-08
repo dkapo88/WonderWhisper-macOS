@@ -302,7 +302,8 @@ struct MCPServerSettingsForm: View {
         info: "Uses Tailscale Funnel: Tailscale serves HTTPS on port 443 of this Mac's tailnet "
           + "name and forwards to 127.0.0.1. The server itself still listens only on this "
           + "Mac. Every request needs the access token, and public requests have stricter "
-          + "limits. Needs Tailscale signed in and Funnel allowed for your tailnet."
+          + "limits. It ends when WonderWhisper quits. Needs Tailscale signed in and Funnel "
+          + "allowed for your tailnet."
       )
     }
   }

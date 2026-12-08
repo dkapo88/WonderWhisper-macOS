@@ -43,8 +43,7 @@ struct MCPPublicAccessSettingsClickTests {
     await stage.click(turnOff.centre)
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess == .off)
-    #expect(fake.funnelPort == nil)
-    #expect(fake.calls.contains(MCPTailscaleFunnel.disableArguments))
+    #expect(fake.process == nil)
 
     // The warning and its button are gone; the turn-on button is offered in its place.
     await stage.settle()

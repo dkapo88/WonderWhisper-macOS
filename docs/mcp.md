@@ -134,12 +134,20 @@ How it works:
 
 - The MCP server still listens on `127.0.0.1` only. Tailscale serves HTTPS on port 443 of this
   Mac's tailnet name (`https://my-mac.tail1234.ts.net`) and forwards it to
-  `http://127.0.0.1:<port>`. The app runs exactly
-  `tailscale funnel --bg --https=443 http://127.0.0.1:<port>` to turn it on and
-  `tailscale funnel --https=443 off` to turn it off, with no shell. It uses the CLI inside
-  `/Applications/Tailscale.app`, or `tailscale` in `/opt/homebrew/bin` or `/usr/local/bin`.
-- It only adds and removes its own route. If port 443 on your tailnet name already serves
-  something else, it says so and changes nothing.
+  `http://127.0.0.1:<port>`. It uses the CLI inside `/Applications/Tailscale.app`, or
+  `tailscale` in `/opt/homebrew/bin` or `/usr/local/bin`.
+- **The public route lives only as long as the app.** The app runs
+  `tailscale funnel --https=443 http://127.0.0.1:<port>` in the foreground (no `--bg`) as its
+  own child process, and Tailscale drops a foreground route as soon as that process ends. A
+  small fixed `/bin/sh` watchdog ends it when the app quits or crashes. It holds a pipe that
+  only the app can write to, and the path and port are passed to it as arguments, never as
+  script text. So after a quit or crash no route points at the freed port for another program
+  to take. Turn Off ends the process.
+- **Persistent routes are removed, never trusted.** A `--bg` Funnel to the MCP port (set up by
+  hand, for example) would outlive the app. When the app finds one, it removes it with
+  `tailscale funnel --https=443 off`. Status checks run `tailscale status --json` and
+  `tailscale funnel status --json`, with no shell. If port 443 on your tailnet name serves
+  something else, the app says so and changes nothing.
 - Tailscale marks every request that comes through Funnel with `Tailscale-Funnel-Request` (and
   removes any copy a client sent). The server treats those requests as public:
   - they get 403 unless public access is on in Settings, so a Funnel set up by hand outside the
@@ -151,8 +159,9 @@ How it works:
 - Public access can only be turned on while the server is on and a full-strength token (the
   one Settings makes) is in place. If the token is lost or can't be saved, or the server is
   turned off or moved to another port, the app turns Funnel off.
-- When the app quits, the Funnel route stays in Tailscale but nothing answers it. At the next
-  launch Settings finds it and shows it as on (or turns it off if the server can't serve it).
+- Public access is never turned back on by itself. After a quit or restart, choose Make
+  Publicly Reachable again. If Tailscale quits or signs out while it is on, Settings says
+  Funnel stopped.
 
 Turn it on:
 
@@ -188,7 +197,7 @@ so expect unauthenticated requests from strangers in the access log.
 | `mcp.server.retiredTokenPending` | absent | Set only when Regenerate could not save a new token or confirm the old one was removed; while set, no stored token is used. Not a secret |
 
 These stay on this Mac (not synced). The token is the Keychain item `MCP_SERVER_TOKEN`. Public
-access has no setting of its own: Tailscale's Funnel config is the record of whether it is on.
+access has no setting of its own: it is on only while the app's Funnel process runs.
 
 ## Checking it by hand
 

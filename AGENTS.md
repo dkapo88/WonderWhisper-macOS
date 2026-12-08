@@ -80,9 +80,9 @@ bundle named by `qa.insertion.targetBundle`; all of this is compiled out of Rele
 A read-only MCP server for meetings (`MCP*.swift`, guide in `docs/mcp.md`), off by default,
 switched on in Settings › Integrations › MCP server. It binds 127.0.0.1 only (tailnet access is
 Tailscale Serve, set up by the user; public access is Tailscale Funnel, which the app runs via
-`MCPTailscaleFunnel` and which forwards to 127.0.0.1), needs `Authorization: Bearer <token>` on every request
-(Keychain item `MCP_SERVER_TOKEN`, never in defaults or logs), checks `Host`/`Origin`, and reads
-meeting folders directly without writing. Never route it through `MeetingSessionStore.loadAll()`
+`MCPTailscaleFunnel` in the foreground, so the route ends with the app), needs
+`Authorization: Bearer <token>` on every request (Keychain item `MCP_SERVER_TOKEN`, never in
+defaults or logs), checks `Host`/`Origin`, and reads meeting folders directly without writing. Never route it through `MeetingSessionStore.loadAll()`
 (it rewrites live meetings as interrupted). Authentication sits behind `MCPAuthenticating`.
 
 ### Microphone Selection
@@ -462,8 +462,9 @@ This repository includes Cursor-specific rules in `.cursor/rules/` covering proj
 
 ## Changelog
 - 2026-12-09: Public MCP access for cloud agents (issue #39): Tailscale Funnel on/off from Settings
-  (`MCPTailscaleFunnel`, no shell), Funnel requests refused unless public access is on, stricter
-  public rate limits with doubling lockouts, and an in-memory access log (`MCPAccessLog`).
+  (`MCPTailscaleFunnel`, a foreground Funnel under `MCPWatchedProcess` that ends with the app),
+  Funnel requests refused unless public access is on, stricter public rate limits with doubling
+  lockouts, and an in-memory access log (`MCPAccessLog`).
 - 2026-12-09: Record sync publishes each record under the date read with it (issue #108):
   `RecordSyncLocal.read` returns the record and its modification date from one snapshot, so an
   edit landing between a pass's listing and its read is never published under the older date.
