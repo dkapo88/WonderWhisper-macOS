@@ -39,6 +39,7 @@ struct ContentView: View {
           meetings: vm.meetingCoordinator,
           search: $search,
           isSearching: $isSearching,
+          coversTimeline: coversTimeline,
           onSelect: { vm.simpleSidebarSelection = $0 }
         )
         if !missingPermissions.isEmpty {
@@ -99,8 +100,46 @@ struct ContentView: View {
     .help("Open Settings (⌘,)")
   }
 
-  @ViewBuilder
+  /// The Timeline page a meeting or Compare was opened from. It stays mounted, hidden, under
+  /// that page so Back returns to the same scroll position, open card and search.
+  private var timelineUnderneath: SimpleSidebarItem? {
+    let page = vm.simpleSidebarSelection
+    return page.timelineFilter != nil ? page : page == .comparison ? comparisonOrigin?.page : nil
+  }
+
+  private var coversTimeline: Bool {
+    timelineUnderneath != nil && (openMeeting != nil || vm.simpleSidebarSelection == .comparison)
+  }
+
   private var detail: some View {
+    ZStack {
+      if let timelinePage = timelineUnderneath, let filter = timelinePage.timelineFilter {
+        TimelinePage(
+          vm: vm,
+          history: vm.history,
+          meetings: vm.meetingCoordinator,
+          filter: filter,
+          search: isSearching ? search : "",
+          onCompare: { entry, backTitle in
+            comparisonSource = ModelComparisonSource(entry: entry)
+            comparisonOrigin = (timelinePage, backTitle)
+            vm.simpleSidebarSelection = .comparison
+          },
+          onOpenMeeting: { session, backTitle in
+            openMeeting = (session.id, backTitle)
+          }
+        )
+        .opacity(coversTimeline ? 0 : 1)
+        .allowsHitTesting(!coversTimeline)
+        .accessibilityHidden(coversTimeline)
+      }
+      pageContent
+    }
+  }
+
+  /// The selected page, or the meeting open over a Timeline page.
+  @ViewBuilder
+  private var pageContent: some View {
     let page = vm.simpleSidebarSelection
     if page.timelineFilter != nil, let meeting = openMeeting {
       MeetingDetailPage(
@@ -110,23 +149,8 @@ struct ContentView: View {
         onBack: { openMeeting = nil }
       )
       .id(meeting.id)
-    } else if let filter = page.timelineFilter {
-      TimelinePage(
-        vm: vm,
-        history: vm.history,
-        meetings: vm.meetingCoordinator,
-        filter: filter,
-        search: isSearching ? search : "",
-        onCompare: { entry, backTitle in
-          comparisonSource = ModelComparisonSource(entry: entry)
-          comparisonOrigin = (page, backTitle)
-          vm.simpleSidebarSelection = .comparison
-        },
-        onOpenMeeting: { session, backTitle in
-          openMeeting = (session.id, backTitle)
-        }
-      )
-    } else {
+      .background(DesignTokens.Palette.windowBackground)
+    } else if page.timelineFilter == nil {
       switch page {
       case .dictation:
         SimplePromptEditorView(vm: vm, kind: .dictation)
@@ -145,6 +169,7 @@ struct ContentView: View {
             if let origin = comparisonOrigin { vm.simpleSidebarSelection = origin.page }
           }
         )
+        .background(DesignTokens.Palette.windowBackground)
       case .history, .dictations, .commands, .meetings:
         EmptyView()
       }

@@ -8,6 +8,9 @@ struct MainHeader: View {
   @ObservedObject var meetings: MeetingCoordinator
   @Binding var search: String
   @Binding var isSearching: Bool
+  /// A meeting or Compare opened from the Timeline covers it: search hides (so ⌘F does
+  /// nothing) and its query is kept for Back.
+  var coversTimeline = false
   var onSelect: (SimpleSidebarItem) -> Void
 
   @FocusState private var searchFocused: Bool
@@ -23,7 +26,7 @@ struct MainHeader: View {
       Spacer(minLength: DesignTokens.Spacing.small)
       // Hermes keeps its own toolbar until it is removed (issue #120).
       if page != .hermes {
-        if page.timelineFilter != nil {
+        if page.timelineFilter != nil && !coversTimeline {
           searchControl
         }
         moreMenu
@@ -35,7 +38,7 @@ struct MainHeader: View {
     .padding(.trailing, 20)
     .frame(height: Layout.height)
     .onChange(of: page) { _, newPage in
-      if newPage.timelineFilter == nil { closeSearch() }
+      if newPage.timelineFilter == nil && !coversTimeline { closeSearch() }
     }
     .alert(
       "Couldn\u{2019}t start the meeting",

@@ -537,7 +537,7 @@ private struct TimelineEntryRow: View {
 // MARK: - Meeting row
 
 /// A meeting on a card: title, length, app and the first line of its notes. Opens the meeting.
-private struct TimelineMeetingRow: View {
+struct TimelineMeetingRow: View {
   let session: MeetingSession
   /// The Mac an imported meeting came from; nil for this Mac's own.
   let origin: String?
@@ -564,6 +564,10 @@ private struct TimelineMeetingRow: View {
               Circle()
                 .fill(DesignTokens.Palette.recording)
                 .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            } else if isFinishing {
+              ProgressView()
+                .controlSize(.mini)
                 .accessibilityHidden(true)
             }
             Text(metadata)
@@ -602,9 +606,13 @@ private struct TimelineMeetingRow: View {
     }
   }
 
-  /// "42m · Zoom", or "Recording" while it runs.
+  /// Stopped, with its transcript or notes still being finished.
+  private var isFinishing: Bool { !isRecording && session.status == .processing }
+
+  /// "42m · Zoom", "Recording" while it runs, or "Finishing…" until it is saved.
   private var metadata: String {
     if isRecording { return "Recording" }
+    if isFinishing { return "Finishing\u{2026}" }
     var parts = [MeetingDurationText.text(for: session.duration)]
     if let app = session.detectedApp, !app.isEmpty { parts.append(app) }
     let speakers = session.speakerNames.count

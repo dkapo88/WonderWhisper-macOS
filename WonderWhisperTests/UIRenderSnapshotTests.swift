@@ -95,6 +95,25 @@ struct UIRenderSnapshotTests {
       to: directory,
       name: "meetings-list"
     )
+    // A stopped meeting still being finished, above a finished one from another Mac.
+    if var finishing = meetings.sessions.first, let finished = meetings.sessions.last {
+      finishing.status = .processing
+      try await render(
+        AnyView(
+          VStack(spacing: 0) {
+            TimelineMeetingRow(session: finishing, origin: nil, isRecording: false, onOpen: {})
+            TimelineMeetingRow(session: finished, origin: "Studio Mac", isRecording: false,
+                               onOpen: {})
+          }
+          .frame(width: TimelinePage.Layout.column)
+          .padding(24)
+          .background(DesignTokens.Palette.windowBackground)
+        ),
+        size: CGSize(width: 728, height: 200),
+        to: directory,
+        name: "meetings-finishing"
+      )
+    }
     for (tab, session) in zip(["notes", "transcript"], meetings.sessions) {
       try await render(
         mainWindow(page: .meetings, meetings: meetings) {

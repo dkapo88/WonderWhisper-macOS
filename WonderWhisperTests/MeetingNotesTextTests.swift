@@ -28,6 +28,14 @@ struct MeetingNotesTextTests {
     #expect(!MeetingNotesText.needsFullMarkdown("## Decisions\n- Ship the sidebar first."))
   }
 
+  @Test func onlyHashesAndASpaceMakeAHeading() {
+    #expect(MeetingNotesText.blocks("#follow-up with Priya\n#129 is ready\n### Next") == [
+      .paragraph("#follow-up with Priya"),
+      .paragraph("#129 is ready"),
+      .heading("Next")
+    ])
+  }
+
   @Test func blankNotesMakeNoBlocks() {
     #expect(MeetingNotesText.blocks("\n  \n").isEmpty)
   }

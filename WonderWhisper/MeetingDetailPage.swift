@@ -823,8 +823,10 @@ struct MeetingNotesText: View {
       let line = String(rawLine)
       let trimmed = line.trimmingCharacters(in: .whitespaces)
       guard !trimmed.isEmpty else { return nil }
-      if trimmed.hasPrefix("#") {
-        return .heading(String(trimmed.drop { $0 == "#" }).trimmingCharacters(in: .whitespaces))
+      // A heading is one to six hashes and a space; "#follow-up" stays text.
+      let hashes = trimmed.prefix { $0 == "#" }.count
+      if (1...6).contains(hashes), trimmed.dropFirst(hashes).first == " " {
+        return .heading(String(trimmed.dropFirst(hashes)).trimmingCharacters(in: .whitespaces))
       }
       for marker in ["- ", "* ", "\u{2022} "] where trimmed.hasPrefix(marker) {
         let indent = line.prefix { $0 == " " }.count
