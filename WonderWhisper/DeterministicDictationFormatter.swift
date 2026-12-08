@@ -167,6 +167,8 @@ enum DeterministicDictationFormatter {
   /// full stop or comma at its end. A line break right before it belongs to that sentence.
   private static func dropLastSentence(_ out: inout String) {
     while let last = out.last, last == " " || last == "\n" { out.removeLast() }
+    // A closing quote or bracket after its full stop belongs to the sentence too.
+    while let last = out.last, "\"”’)".contains(last) { out.removeLast() }
     if let last = out.last, ".?!".contains(last) { out.removeLast() }
     while let last = out.last, last == " " || ",;:".contains(last) { out.removeLast() }
     // A full stop followed by a digit is a decimal point ("12.50"), not a sentence end.
