@@ -143,7 +143,7 @@ view model caches it, re-read it in `SettingsSyncLiveApply.swift`. Tests use tem
 Under the test runner (`AppConfig.isTestRun`), `AppConfig.defaults` is a wiped scratch suite and
 `AppStoragePaths.appSupportRoot()` resolves to a process-specific scratch directory
 (`$TMPDIR/WonderWhisperTests-<pid>/Application Support/HermesWhisper`), so tests that build real
-stores (history, Hermes chat, meetings) never touch the user's data. Preference helpers default
+stores (history, meetings) never touch the user's data. Preference helpers default
 to `AppConfig.defaults`, never `.standard`. `TestIsolationTests` guards this; keep new storage
 under `appSupportRoot()`. Parakeet providers built by the view model and the meeting recovery
 transcriber get an empty scratch models folder (`AppConfig.testScratchParakeetModels`) instead of
@@ -175,11 +175,10 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
 
 ## Feature Scope & Providers
 - The main window sidebar holds work surfaces only, grouped as Library (History, Meetings),
-  Modes (Dictation, Command), Agents (Hermes chat) and Tools (Vocabulary, Compare).
+  Modes (Dictation, Command) and Tools (Vocabulary, Compare).
   Configuration lives in a native Settings window (Cmd+, / menu bar "Settings…") with a
   sidebar of pages (`SettingsTab.sidebarGroups`): General; Transcription, Models, Audio;
-  Meetings, Shortcuts; Integrations (Beeper,
-  Hermes connection, MCP server) and Permissions. Settings
+  Meetings, Shortcuts; Integrations (Beeper, MCP server) and Permissions. Settings
   surfaces use `SettingsPage` (grouped `Form`) and the shared components (`SettingsRow`,
   `SettingsToggleRow`, `InfoButton`, `StatusBadge`, `APIKeyRow`, `NumberStepperRow`,
   `ModelPickerRow`, `FolderPickerRow`); other surfaces use `CardSurface`, `SectionHeader`,
@@ -458,6 +457,13 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-08: Retired the Hermes integration (issue #120): the Agents › Hermes page, its
+  Settings pane and Shortcuts row, the Hermes API client, chat session stores, the menu bar
+  pending-response count and the Hermes source and Voice Reply button of the floating response
+  window are gone. The response window (`HermesResponseWindowController`, `HermesMarkdownView`,
+  `HermesClipboardContextPolicy`) stays for Beeper and Meetings under its old names. Stored
+  `hermes.*` defaults, chat files under `HermesWhisper/` and the `HERMES_API_SERVER_KEY` Keychain
+  item stay in place unread; settings sync lists the keys as excluded.
 - 2026-12-08: Retired the Codex integration (issue #120): its Settings pane, Shortcuts row,
   App Server and Desktop IPC clients, task monitor and the Codex response-window source are gone.
   Stored `codex.*` defaults stay on disk unread; settings sync lists them as excluded, so an older

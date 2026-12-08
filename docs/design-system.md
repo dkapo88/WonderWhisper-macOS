@@ -36,7 +36,7 @@ page.
 | Spacing | `xxSmall` / `xSmall` / `small` / `medium` / `large` / `xLarge` | 4 / 8 / 12 / 16 / 24 / 32 | Gaps within a row use 4 to 8, padding inside a card 16, gaps between cards 24 |
 | Radius | `control` | 6 | Inline controls |
 | | `card` | 10 | Cards, grouped content |
-| | `panel` | 16 | Floating windows over other apps (streaming preview, Hermes panel, live meeting panel) |
+| | `panel` | 16 | Floating windows over other apps (streaming preview, Beeper response panel, live meeting panel) |
 | Type | `pageTitle` | `.title2` semibold | One heading per page (meeting title) |
 | | `headline` | `.headline` | Section titles |
 | | `body` | `.body` | Row titles, body text |
@@ -90,9 +90,9 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   Transcription, Models, Audio; Meetings, Shortcuts; Integrations, Permissions). The window
   title is the page title. `SettingsRouter.shared.show(_:)` selects a page.
 - **Main window:** follows Settings. The sidebar has the same untitled groups (Library, Modes,
-  Agents, Tools), `SidebarItem` rows and column width; the window title is the page title, with
+  Tools), `SidebarItem` rows and column width; the window title is the page title, with
   no toolbar subtitle. Pages are `SettingsPage` forms (Dictation, Command, Vocabulary, Compare)
-  or a list and detail split (History, Meetings, Hermes): list rows are one line of text plus
+  or a list and detail split (History, Meetings): list rows are one line of text plus
   one muted metadata line, the detail has a `pageTitle` heading, one or two labelled actions and
   an `ellipsis.circle` menu for the rest, and text on `CardSurface` cards.
 - **Meetings:** the list is grouped by day, each row a title plus one metadata line. The meeting
@@ -100,7 +100,7 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   meetings with notes.
 - **Floating overlays:** the streaming preview draws from `OverlayPalette` (a dark surface that
   sits over any app). The dictation recording bar (`WonderWhisper/RecordingBar/`) keeps its own
-  light and dark palette in `RecordingBarPalette` over system blur. The Hermes response panel and the live meeting panel
+  light and dark palette in `RecordingBarPalette` over system blur. The Beeper response panel and the live meeting panel
   are system material on `Radius.panel` with token type and spacing. The live meeting header
   keeps the title on the controls row when it fits and gives it its own row otherwise, so the
   meeting name is whole at the 300 pt minimum.
@@ -117,8 +117,8 @@ TEST_RUNNER_WW_RENDER_DIR=/path/to/out xcodebuild -project WonderWhisper.xcodepr
 ```
 
 `renderMainWindow` (in the same suite) renders every main-window page at the default
-(1100 × 720) and minimum (780 × 500) sizes with made-up history, vocabulary and Hermes
-sessions, beside the Settings window. `renderOverlays` and `LiveMeetingRenderTests` render the floating overlays
+(1100 × 720) and minimum (780 × 500) sizes with made-up history and vocabulary,
+beside the Settings window. `renderOverlays` and `LiveMeetingRenderTests` render the floating overlays
 and each live meeting tab at its default and minimum sizes, with made-up data and no overlay
 controller running.
 

@@ -9,18 +9,17 @@ struct SimpleSidebarItemTests {
       .meetings,
       .dictation,
       .command,
-      .hermes,
       .vocabulary,
       .comparison
     ])
     #expect(SimpleSidebarItem.comparison.title == "Compare")
-    #expect(SimpleSidebarItem.Group.allCases.map(\.title) == ["Library", "Modes", "Agents", "Tools"])
+    #expect(SimpleSidebarItem.Group.allCases.map(\.title) == ["Library", "Modes", "Tools"])
   }
 
   @Test func removedSidebarItemsNoLongerDecode() {
     // Persisted selections for pages that moved into the Settings window fall back to the
     // default instead of crashing or showing an empty detail.
-    for raw in ["settings", "codex", "beeper", "microphone", "permissions"] {
+    for raw in ["settings", "codex", "hermes", "beeper", "microphone", "permissions"] {
       #expect(SimpleSidebarItem(rawValue: raw) == nil)
     }
   }

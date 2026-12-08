@@ -85,8 +85,6 @@ struct ContentView: View {
       SimplePromptEditorView(vm: vm, kind: .dictation)
     case .command:
       SimplePromptEditorView(vm: vm, kind: .command)
-    case .hermes:
-      HermesAgentView(vm: vm)
     case .meetings:
       MeetingView(coordinator: vm.meetingCoordinator)
     case .vocabulary:

@@ -71,4 +71,34 @@ struct HermesClipboardContextPolicyTests {
     #expect(HermesClipboardContextPolicy.clampedRetentionWindow(60) == 60)
     #expect(HermesClipboardContextPolicy.clampedRetentionWindow(1_000) == 600)
   }
+
+  // The exact text a Beeper message carries when clipboard context is on.
+
+  @Test func beeperMessageWithoutClipboardTextIsTheTranscriptAlone() {
+    for clipboard in [nil, " \n "] {
+      let text = HermesClipboardContextPolicy.enrichedInputText(
+        input: "See you at seven",
+        clipboardText: clipboard
+      )
+      #expect(text == "See you at seven")
+    }
+  }
+
+  @Test func beeperMessageAppendsCopiedTextUnderTheHeader() {
+    let text = HermesClipboardContextPolicy.enrichedInputText(
+      input: "Here is the link",
+      clipboardText: "  https://example.com/court-3  "
+    )
+    #expect(text == "Here is the link\n\nLast copied text attached as clipboard context:\n"
+      + "https://example.com/court-3")
+  }
+
+  @Test func copiedTextIsTruncatedAtTwelveThousandCharacters() {
+    let long = String(repeating: "a", count: 12_001)
+    let normalized = HermesClipboardContextPolicy.normalizedClipboardText(long)
+    #expect(normalized == String(repeating: "a", count: 12_000)
+      + "\n[Clipboard text truncated to 12000 characters.]")
+    let exact = String(repeating: "b", count: 12_000)
+    #expect(HermesClipboardContextPolicy.normalizedClipboardText(exact) == exact)
+  }
 }

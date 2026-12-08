@@ -71,7 +71,6 @@ struct ShortcutsSettingsPane: View {
     switch flow {
     case .dictation: return vm.simpleDictation.selection
     case .command: return vm.simpleCommand.selection
-    case .hermes: return vm.hermesSelection
     case .beeper: return vm.beeperSelection
     }
   }
@@ -83,7 +82,6 @@ struct ShortcutsSettingsPane: View {
         switch flow {
         case .dictation: vm.setSimpleSelection(newValue, for: .dictation)
         case .command: vm.setSimpleSelection(newValue, for: .command)
-        case .hermes: vm.setHermesSelection(newValue)
         case .beeper: vm.setBeeperSelection(newValue)
         }
       }

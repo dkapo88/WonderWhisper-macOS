@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Marks a feature that is not actively maintained (Beeper and Hermes). Built on
+/// Marks a feature that is not actively maintained (Beeper). Built on
 /// `StatusBadge` so it matches the app's other status chips in both light and dark mode.
 struct ExperimentalBadge: View {
   /// The one line of explanation shown alongside the badges.
