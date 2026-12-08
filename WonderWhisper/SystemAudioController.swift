@@ -111,7 +111,11 @@ final class SystemAudioController {
       self.duck = nil
     } else if let duck, duckDevice != device {
       // The output changed while it was easing back: finish that device, then lower the new one.
-      duck.restoreAtOnce()
+      // If the old device refuses, keep it for the retry at stop or quit and leave the new one.
+      guard duck.restoreAtOnce() else {
+        AppLog.hotkeys.error("Previous output refused its restore; retrying at the next stop")
+        return
+      }
       self.duck = nil
     }
     if duck == nil {

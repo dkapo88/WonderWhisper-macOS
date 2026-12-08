@@ -107,10 +107,13 @@ final class OutputDuck {
     return .done
   }
 
-  /// Puts the original volume straight back unless the user changed it (used at quit).
-  func restoreAtOnce() {
-    guard !userChanged() else { return }
-    _ = control.write(originals)
+  /// Puts the original volume straight back unless the user changed it. False when the output
+  /// refused the write, so the caller can keep this duck and retry.
+  @discardableResult
+  func restoreAtOnce() -> Bool {
+    guard !userChanged() else { return true }
+    guard control.write(originals) else { return false }
     factor = 1
+    return true
   }
 }

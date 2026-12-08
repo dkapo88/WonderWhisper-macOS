@@ -307,6 +307,27 @@ struct SystemAudioControllerTests {
     #expect(approx(display.values, [0.05]))
   }
 
+  @Test func aPreviousOutputRefusingItsRestoreIsKeptForTheRetry() {
+    let speakers = FakeVolume([0.5])
+    let display = FakeVolume([0.5])
+    let clock = FakeClock()
+    let output = FakeOutput(route: .speakers, control: speakers)
+    output.routes[2] = .speakers
+    output.controls[2] = display
+    let controller = makeController(output, clock)
+    controller.beginRecordingHold()
+    controller.waitUntilIdle()
+    output.current = 2
+    speakers.failWrites = true
+    controller.beginRecordingHold()
+    controller.waitUntilIdle()
+    speakers.failWrites = false
+    clock.time += 1
+    controller.restoreImmediatelyForQuit()
+    #expect(speakers.values == [0.5])
+    #expect(display.writes == 0)
+  }
+
   @Test func quitRestoresAtOnce() {
     let volume = FakeVolume([0.4])
     let clock = FakeClock()
