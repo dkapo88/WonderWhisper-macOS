@@ -144,6 +144,7 @@ enum SettingsSyncRegistry {
     "meeting.transcription.engine": "model selection stays on each Mac",
     "meeting.notes.model": "model selection stays on each Mac",
     "meeting.context.model": "model selection stays on each Mac",
+    "llm.localServer.baseURL": "a local model server's address belongs to each Mac",
     // Device hardware and audio
     "audio.input.uid": "microphone is per-Mac hardware",
     "audio.input.priorities": "microphone priority is per-Mac hardware",

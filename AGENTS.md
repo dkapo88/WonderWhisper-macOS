@@ -379,15 +379,19 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   partial resends check the same limit. `Scripts/webhook-receiver/assemble_meeting_note.py`
   (Python standard library, tests beside it) reassembles parts on the receiving side; see
   `docs/webhooks.md`.
-- All LLM requests route through OpenRouter or the Vercel AI Gateway
+- Cloud LLM requests route through OpenRouter or the Vercel AI Gateway
   (`https://ai-gateway.vercel.sh/v1`, OpenAI-compatible), decided per model: the model browser
   offers both catalogs, and favorites saved from the Vercel catalog carry a `vercel:` ID prefix.
   `AppConfig.llmRoute(for:)` resolves endpoint, Keychain alias (`OPENROUTER_API_KEY` /
   `AI_GATEWAY_API_KEY`), and the on-the-wire model from that one string, so mixed favorites
   work with both keys saved. OpenRouter-only request fields (routing priority, reasoning) are
   omitted on Vercel-routed requests; OpenRouter speech-to-text keeps the OpenRouter key.
-  Additional providers (Groq Chat, Cerebras, Ollama, etc.) are no longer part of the shipping
-  build, so any new integration must be justified and added here.
+  The one local route: favorites with a `local:` prefix go to a local OpenAI-compatible server
+  (Ollama, LM Studio) at `llm.localServer.baseURL` (per Mac, not synced; plain http only to
+  localhost, 127.0.0.1 or ::1). The route type, not the URL, decides that no key, app headers
+  or OpenRouter-only fields are sent, and local requests refuse redirects (`LocalLLMServer`;
+  issue #94 in `docs/decisions.md`). Other providers (Groq Chat, Cerebras, etc.) are not part of
+  the shipping build, so any new integration must be justified and added here.
 
 ## Build, Test, and Development Commands
 **Single check:** run `Scripts/check.sh` before every push. It runs a grep-based secret scan of tracked files, the Python script tests, the Debug build and the full test suite with the standard flags below, prints a pass/fail summary with test counts, and exits non-zero on any failure. Derived data goes to `build/check` (override with `WW_CHECK_DERIVED_DATA`); `WW_CHECK_CI=1` builds without a signing identity and skips package macro validation, for CI runners. CI (`.github/workflows/check.yml`, Xcode 27.2 on the `xcode-27` runner) runs the same script on every pull request; it is advisory, not a required check. The individual commands below are for narrower runs.

@@ -12,6 +12,17 @@ in [spec.md](spec.md).
 | Settings sync lists the retired keys as excluded | Keep syncing them, or strip them from the file | The merger keeps entries it does not sync, so older builds on other Macs still read their values. |
 | Keep the shared floating response window and its `Hermes*` type names for Beeper | Rename it in the same change | Renaming is churn across many files and conflicts with the main-window rebuild; it can follow on its own. |
 
+## 2026-12-08: Local server LLM cleanup (issue #94)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| A local Ollama or LM Studio server, reached through its OpenAI-compatible API; its models are favorites with a `local:` prefix | Run a model inside the app with MLX | Nothing resident in the app and no new linked dependency. A built-in model needs MLXLLM compiled in, roughly 500 lines, about 1 GB resident for a 1.5B model, and small models over-edit the cleanup prompt. |
+| No key, no app headers and no OpenRouter `provider`/`reasoning` fields to the local server | Reuse the gateway request as is | A local server needs none of them, and a key must never go to a host the user typed. |
+| Plain http only to localhost, 127.0.0.1 or ::1; any other host must be https and typed by the user | Allow LAN http | A cleanup request carries the transcript and screen context. |
+| The base URL stays on each Mac; local favorites sync like every added model; selection is per Mac (#83) | Sync the URL | A host and port belong to one Mac. A synced local favorite selected on a Mac without the server only falls back to the raw transcript. |
+| No built-in on-device model for now (owner's decision) | Build MLX cleanup next | It would link the large MLXLLM library and hold about 1 GB while in use, against the lightness goal; the local server route covers the need. |
+| The existing cleanup timeout and raw-transcript fallback, with a readable "not running" or "did not answer" error | A separate local timeout or a reachability probe before each dictation | A refused connection fails at once; a probe would add a request to every dictation. |
+
 ## 2026-12-08: Local live streaming dictation (issue #93)
 
 | Choice | Rejected | Why |
