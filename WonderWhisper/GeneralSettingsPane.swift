@@ -23,13 +23,10 @@ struct GeneralSettingsPane: View {
         )
         SettingsToggleRow(
           "Spoken commands without cleanup",
-          subtitle: "Punctuation and line breaks when LLM cleanup is off.",
-          info: "With cleanup off, say \"comma\", \"period\" or \"full stop\", \"question "
-            + "mark\", \"exclamation mark\", \"colon\", \"semicolon\", \"new line\" or "
-            + "\"new paragraph\". \"Scratch that\" removes the sentence before it in the same "
-            + "dictation. Words in a phrase stay as words, such as \"the trial period\" or "
-            + "\"a new line of code\". Dictating into the middle of a sentence starts in "
-            + "lower case. With cleanup on, the cleanup model handles these commands.",
+          subtitle: "Line breaks and \"scratch that\" when LLM cleanup is off.",
+          info: "Say \"New line\", \"New paragraph\" or \"Scratch that\" as a sentence of its own. "
+            + "\"Scratch that\" removes the sentence before it in the same dictation. Everything "
+            + "else is inserted as transcribed. With cleanup on, the cleanup model handles commands.",
           isOn: $spokenCommandsWithoutCleanup
         )
         HistoryRetentionRow(history: vm.history)

@@ -30,7 +30,7 @@ enum VocabularyTextCorrector {
     return corrected
   }
 
-  static func parseVocabulary(_ vocabulary: String) -> [String] {
+  private static func parseVocabulary(_ vocabulary: String) -> [String] {
     let separators = CharacterSet(charactersIn: ",\n\r")
     var result: [String] = []
     var seen: Set<String> = []

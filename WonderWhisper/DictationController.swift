@@ -733,25 +733,21 @@ actor DictationController {
                 }
             }
 
-            // Spoken commands without cleanup, before the user's spelling rules.
-            let formatsLocally = !llmEnabled
-                && formattingDefaults.bool(forKey: DeterministicDictationFormatter.enabledKey)
-            if formatsLocally {
-                output = DeterministicDictationFormatter.format(
-                    output,
-                    precedingText: textBeforeCaretForInsertion(),
-                    keepCapitalized: VocabularyTextCorrector.parseVocabulary(
-                        AppConfig.defaults.string(forKey: "vocab.custom") ?? ""
-                    )
-                )
+            // Spoken command sentences without cleanup, before the user's spelling rules.
+            var formattedLocally = false
+            if !llmEnabled,
+               formattingDefaults.bool(forKey: DeterministicDictationFormatter.enabledKey),
+               let formatted = DeterministicDictationFormatter.format(output) {
+                output = formatted
+                formattedLocally = true
             }
             // Apply deterministic text replacements on final output
             let rules = AppConfig.defaults.string(forKey: "vocab.spelling") ?? ""
             if !rules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 output = TextReplacement.apply(to: output, withRules: rules)
             }
-            if formatsLocally {
-                // Keeps a leading continuation space and a final spoken line break.
+            if formattedLocally {
+                // Keeps a spoken line break at either end.
                 output = DeterministicDictationFormatter.finishForInsertion(output)
             } else {
                 // Ensure a single trailing space to facilitate continued dictation
@@ -1365,15 +1361,6 @@ extension DictationController {
         }
 
         return nil
-    }
-
-    /// Text before the caret for continuation, read only with active-field context on and only
-    /// while the paste target is still frontmost (its focused field is where the paste lands).
-    private func textBeforeCaretForInsertion() -> String? {
-        guard activeTextFieldEnabled, preCapturedSelectedText?.isEmpty ?? true else { return nil }
-        if let target = insertionTargetProcessIdentifier,
-           Self.currentExternalFrontmostProcessIdentifier() != target { return nil }
-        return screenContext.textBeforeCaret()
     }
 
     private func resolveActiveTextFieldForSession() -> String? {

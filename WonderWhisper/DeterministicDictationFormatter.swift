@@ -1,228 +1,139 @@
 import Foundation
 
-/// Spoken formatting commands for dictation with LLM cleanup off (opt-in setting
-/// `dictation.deterministicFormatting.enabled`). Pure, synchronous, no I/O.
-///
-/// - "new line", "new paragraph", "period" / "full stop", "comma", "question mark",
-///   "exclamation mark" / "exclamation point", "colon", "semicolon".
-/// - "scratch that" drops the sentence before it in this transcript only.
-/// - A command stays a word when the word before it makes it a noun or a quotation ("the trial
-///   period", "a new line", "type the words new line", "grace period", "sigmoid colon"), when
-///   "of" follows ("a period of time"), when quoted, and when it would open the transcript.
-/// - Continuation: with the text before the cursor, an opening word that follows mid-sentence
-///   text is lower-cased (never "I", acronyms, mixed case, vocabulary terms, days or months), and
-///   a space is put between it and a word or punctuation mark right before the cursor.
+/// Spoken commands for dictation with LLM cleanup off (opt-in setting
+/// `dictation.deterministicFormatting.enabled`). A command counts only when the transcriber wrote
+/// it as a sentence of its own: "New line." becomes a line break, "New paragraph." a blank line,
+/// and "Scratch that." removes the sentence before it in this dictation. Everything else passes
+/// through byte for byte; the transcriber already punctuates.
 enum DeterministicDictationFormatter {
   static let enabledKey = "dictation.deterministicFormatting.enabled"
   /// Longer input passes through untouched.
   static let maxInputBytes = 64 * 1024
 
-  private enum Command: Equatable {
-    case mark(Character)
-    case lineBreak(String)
-    case scratch
+  private static let commands: Set<String> = ["new line", "new paragraph", "scratch that"]
+  private static let marks: Set<Character> = [".", "!", "?", "…"]
+  private static let closers: Set<Character> = ["\"", "”", "’", "'", ")", "]"]
+  private static let abbreviations: Set<String> = [
+    "dr", "mr", "mrs", "ms", "st", "vs", "etc", "eg", "ie", "prof", "jr", "sr", "no"
+  ]
 
-    var isMark: Bool {
-      if case .mark = self { return true }
-      return false
-    }
+  private struct Sentence {
+    var text: String
+    var gap: String
+    /// Built across a full stop that might not end a sentence ("Dr. Smith").
+    var uncertain: Bool
   }
 
-  private static let phrases: [(words: [String], command: Command)] = [
-    (["new", "paragraph"], .lineBreak("\n\n")), (["new", "line"], .lineBreak("\n")),
-    (["full", "stop"], .mark(".")), (["question", "mark"], .mark("?")),
-    (["exclamation", "mark"], .mark("!")), (["exclamation", "point"], .mark("!")),
-    (["scratch", "that"], .scratch), (["period"], .mark(".")), (["comma"], .mark(",")),
-    (["colon"], .mark(":")), (["semicolon"], .mark(";"))
-  ]
-
-  private static let commandFirstWords = Set(phrases.map { $0.words[0] })
-
-  /// A command after one of these is a noun phrase or a quotation, so it stays a word.
-  private static let literalBefore: Set<String> = [
-    "a", "an", "the", "this", "that", "these", "those", "my", "your", "his", "her", "its", "our",
-    "their", "each", "every", "any", "some", "no", "per", "word", "words", "say", "says",
-    "said", "saying", "type", "typed", "called"
-  ]
-
-  /// Per first command word: words before it that make it literal ("grace period").
-  private static let literalBeforeCommand: [String: Set<String>] = [
-    "period": [
-      "trial", "grace", "time", "waiting", "notice", "billing", "probation", "cooling-off",
-      "holiday", "transition", "reporting", "rest", "school", "free", "test", "same", "short",
-      "long", "whole", "first", "last", "next", "summer", "winter"
-    ],
-    "colon": ["sigmoid", "transverse", "ascending", "descending", "spastic", "irritable"],
-    "scratch": [
-      "to", "don't", "not", "didn't", "can", "can't", "will", "won't", "would", "could", "should",
-      "don’t", "didn’t", "can’t", "won’t"
-    ]
-  ]
-
-  private static let literalAfterScratch: Set<String> = ["itch", "off", "out"]
-  private static let quotes: Set<Character> = ["\"", "'", "“", "”", "‘", "’"]
-  private static let doubleQuotes: Set<Character> = ["\"", "“", "”"]
-  private static let edgePunctuation = CharacterSet(charactersIn: ".,!?;:\"'“”‘’()")
-  private static let keptCapitalized: Set<String> = [
-    "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "January",
-    "February", "March", "April", "May", "June", "July", "August", "September", "October",
-    "November", "December"
-  ]
-
-  /// `precedingText` is the text right before the cursor (nil when unknown);
-  /// `keepCapitalized` holds vocabulary terms whose capitals continuation never lowers.
-  static func format(
-    _ text: String, precedingText: String? = nil, keepCapitalized: [String] = []
-  ) -> String {
-    guard text.utf8.count <= maxInputBytes else { return text }
-    let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
-    guard !tokens.isEmpty else { return text }
-    let cores = tokens.map { $0.trimmingCharacters(in: edgePunctuation).lowercased() }
-
-    // Tokens inside double quotes, so a quoted command stays a word.
-    var inQuote = false
-    let quoted = tokens.map { token -> Bool in
-      let marks = token.filter { doubleQuotes.contains($0) }.count
-      defer { if marks % 2 == 1 { inQuote.toggle() } }
-      return inQuote || marks > 0
-    }
-
-    var out = ""
-    var capitalizeNext = true
-    var index = 0
-    var lastCommandEnd = -1
-    while index < tokens.count {
-      // A mark with nothing before it in this transcript stays a word.
-      if let (length, command) = match(
-        at: index, tokens: tokens, cores: cores, quoted: quoted,
-        followsCommand: index == lastCommandEnd
-      ),
-         !(out.isEmpty && command.isMark) {
-        apply(command, to: &out, capitalizeNext: &capitalizeNext)
-        index += length
-        lastCommandEnd = index
+  /// The text with its command sentences applied, or nil when it has none.
+  static func format(_ text: String) -> String? {
+    guard text.utf8.count <= maxInputBytes else { return nil }
+    let sentences = split(text)
+    guard sentences.contains(where: { command(in: $0.text) != nil }) else { return nil }
+    // Spoken line breaks are pieces with no text.
+    var pieces: [Sentence] = []
+    for sentence in sentences {
+      guard let command = command(in: sentence.text) else {
+        pieces.append(sentence)
         continue
       }
-      var word = tokens[index]
-      if capitalizeNext, let first = word.first, !word.dropFirst().contains(where: \.isUppercase) {
-        word = first.uppercased() + word.dropFirst()
+      if command == "scratch that" {
+        // Removes the sentence before it, unless its start is uncertain; then only the command.
+        if let last = pieces.lastIndex(where: { !$0.text.isEmpty }), !pieces[last].uncertain {
+          pieces.removeSubrange(last...)
+        }
+        // Its own gap keeps only line breaks, and only after remaining text.
+        let breaks = sentence.gap.filter(\.isNewline)
+        if !breaks.isEmpty, !pieces.isEmpty {
+          trimTrailingSpaces(&pieces)
+          pieces.append(Sentence(text: "", gap: breaks, uncertain: false))
+        }
+      } else {
+        // The break replaces the spaces around the command.
+        trimTrailingSpaces(&pieces)
+        let lineBreak = command == "new line" ? "\n" : "\n\n"
+        pieces.append(Sentence(text: "", gap: lineBreak, uncertain: false))
       }
-      if !out.isEmpty && !out.hasSuffix("\n") { out += " " }
-      out += word
-      capitalizeNext = false
-      index += 1
     }
-    return continuing(out, after: precedingText, keepCapitalized: keepCapitalized)
+    return pieces.map { $0.text + $0.gap }.joined()
   }
 
-  /// Trailing spaces trimmed; one space added unless the text ends with a line break.
+  /// Outer spaces trimmed; one trailing space unless the text ends with a line break.
   static func finishForInsertion(_ text: String) -> String {
-    var result = text
-    while let last = result.last, last == " " || last == "\t" { result.removeLast() }
-    if result.isEmpty || result.hasSuffix("\n") { return result }
-    return result + " "
+    let result = text.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+    return result.isEmpty || result.hasSuffix("\n") ? result : result + " "
   }
 
-  // MARK: - Commands
+  private static func command(in sentence: String) -> String? {
+    var core = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+    while let last = core.last, marks.contains(last) { core.removeLast() }
+    let lowered = core.lowercased()
+    return commands.contains(lowered) ? lowered : nil
+  }
 
-  private static func match(
-    at index: Int, tokens: [String], cores: [String], quoted: [Bool], followsCommand: Bool
-  ) -> (Int, Command)? {
-    guard commandFirstWords.contains(cores[index]) else { return nil }
-    for phrase in phrases {
-      let end = index + phrase.words.count
-      guard end <= cores.count,
-            phrase.words.indices.allSatisfy({ cores[index + $0] == phrase.words[$0] }) else { continue }
-      if quoted[index..<end].contains(true) { return nil }
-      let spoken = tokens[index..<end]
-      if spoken.contains(where: { $0.first.map(quotes.contains) == true
-        || $0.last.map(quotes.contains) == true }) { return nil }
-      // A word consumed by the previous command never makes this one literal.
-      let before = index > 0 && !followsCommand ? cores[index - 1] : ""
-      let after = end < cores.count ? cores[end] : ""
-      let first = phrase.words[0]
-      if phrase.command == .scratch {
-        if literalBefore.contains(before) || literalBeforeCommand[first]?.contains(before) == true
-          || literalAfterScratch.contains(after) { return nil }
-        return (phrase.words.count, .scratch)
+  private static func trimTrailingSpaces(_ pieces: inout [Sentence]) {
+    guard !pieces.isEmpty else { return }
+    while let end = pieces[pieces.count - 1].gap.last, end == " " || end == "\t" {
+      pieces[pieces.count - 1].gap.removeLast()
+    }
+  }
+
+  // MARK: - Sentences
+
+  /// Sentences with the whitespace after each; joined back they give `text` exactly. A sentence
+  /// ends at a line break, or at end marks (and closing quotes) followed by whitespace, unless
+  /// the mark follows an abbreviation or the next word starts lower case.
+  private static func split(_ text: String) -> [Sentence] {
+    var result: [Sentence] = []
+    var start = text.startIndex
+    var index = text.startIndex
+    var uncertain = false
+    while index < text.endIndex {
+      var end: String.Index?
+      if text[index].isNewline {
+        end = index
+      } else if marks.contains(text[index]) {
+        var after = text.index(after: index)
+        while after < text.endIndex, marks.contains(text[after]) || closers.contains(text[after]) {
+          after = text.index(after: after)
+        }
+        if after == text.endIndex {
+          end = after
+        } else if text[after].isWhitespace {
+          if endsSentence(text, mark: index, start: start, next: after) {
+            end = after
+          } else if text[index] == "." {
+            uncertain = true
+          }
+        }
+        if end == nil { index = after; continue }
       }
-      if literalBefore.contains(before) || after == "of"
-        || literalBeforeCommand[first]?.contains(before) == true { return nil }
-      return (phrase.words.count, phrase.command)
+      guard let sentenceEnd = end else { index = text.index(after: index); continue }
+      var gapEnd = sentenceEnd
+      while gapEnd < text.endIndex, text[gapEnd].isWhitespace { gapEnd = text.index(after: gapEnd) }
+      result.append(Sentence(
+        text: String(text[start..<sentenceEnd]), gap: String(text[sentenceEnd..<gapEnd]),
+        uncertain: uncertain
+      ))
+      start = gapEnd
+      index = gapEnd
+      uncertain = false
     }
-    return nil
-  }
-
-  private static func apply(_ command: Command, to out: inout String, capitalizeNext: inout Bool) {
-    switch command {
-    case .mark(let mark):
-      // The mark replaces any punctuation the recogniser put before the spoken word.
-      while let last = out.last, last == " " || ".,!?;:".contains(last) { out.removeLast() }
-      out.append(mark)
-      capitalizeNext = ".?!".contains(mark)
-    case .lineBreak(let lineBreak):
-      while let last = out.last, last == " " || last == "," { out.removeLast() }
-      out += lineBreak
-      capitalizeNext = true
-    case .scratch:
-      dropLastSentence(&out)
-      capitalizeNext = true
-    }
-  }
-
-  /// Removes the sentence (or line) before "scratch that", including the recogniser's own
-  /// full stop or comma at its end. A line break right before it belongs to that sentence.
-  private static func dropLastSentence(_ out: inout String) {
-    // Its whole ending goes with it: breaks, closing quotes or brackets, and every mark
-    // ("?!", "...", "…", a recogniser's comma).
-    while let last = out.last, " \n\"”’).?!…,;:".contains(last) { out.removeLast() }
-    // A full stop followed by a digit is a decimal point ("12.50"), not a sentence end.
-    let cut = out.indices.last { index in
-      guard ".?!…\n".contains(out[index]) else { return false }
-      let next = out.index(after: index)
-      return out[index] != "." || next == out.endIndex || !out[next].isNumber
-    }
-    if var cut {
-      // Keep the earlier sentence's closing quote or bracket.
-      while case let next = out.index(after: cut), next < out.endIndex,
-            "\"”’)".contains(out[next]) { cut = next }
-      out = String(out[...cut])
-    } else {
-      out = ""
-    }
-  }
-
-  // MARK: - Continuation
-
-  static func continuing(
-    _ text: String, after preceding: String?, keepCapitalized: [String] = []
-  ) -> String {
-    guard let preceding, let caretChar = preceding.last, let firstOut = text.first else {
-      return text
-    }
-    var result = text
-    let visible = preceding.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-    if let last = visible.last, !last.isNewline,
-       last.isLetter || last.isNumber || last == "," || last == ";" {
-      let word = String(text.prefix { $0.isLetter || $0 == "'" || $0 == "’" })
-      if shouldLowercase(word, keep: keepCapitalized), let first = result.first {
-        result = first.lowercased() + result.dropFirst()
-      }
-    }
-    if caretChar.isLetter || caretChar.isNumber || ".,!?;:".contains(caretChar),
-       firstOut.isLetter || firstOut.isNumber {
-      result = " " + result
+    if start < text.endIndex {
+      result.append(Sentence(text: String(text[start...]), gap: "", uncertain: uncertain))
     }
     return result
   }
 
-  private static func shouldLowercase(_ word: String, keep: [String]) -> Bool {
-    guard let first = word.first, first.isUppercase else { return false }
-    if word == "I" || word.hasPrefix("I'") || word.hasPrefix("I’") { return false }
-    if word.dropFirst().contains(where: \.isUppercase) { return false }
-    if keptCapitalized.contains(word) { return false }
-    return !keep.contains { term in
-      term.split(separator: " ").first.map { String($0) == word } == true
+  private static func endsSentence(
+    _ text: String, mark: String.Index, start: String.Index, next: String.Index
+  ) -> Bool {
+    let word = String(text[start..<mark].reversed().prefix { $0.isLetter }.reversed())
+    if text[mark] == ".", word.count == 1 || abbreviations.contains(word.lowercased()) {
+      return false
     }
+    let rest = text[next...].drop { $0.isWhitespace }
+    guard let first = rest.first, first.isLowercase else { return true }
+    let lowered = rest.prefix(14).lowercased()
+    return commands.contains { lowered.hasPrefix($0) }
   }
 }

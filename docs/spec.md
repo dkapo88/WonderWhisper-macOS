@@ -50,12 +50,13 @@ engine menu). Issue #23.
 - Literal and quoted uses stay as words ("the trial period", "type the words new line").
 - Cleanup failed, or cleanup off: the words are inserted as spoken. Meeting transcripts and
   notes never apply these commands.
-- Cleanup off with "Spoken commands without cleanup" on (Settings → General, default off): a
-  local parser applies the same commands plus "colon" and "semicolon" before the spelling rules,
-  keeping a command as a word after a determiner or naming word ("the trial period", "type the
-  words new line"), before "of", or when quoted. Dictating after mid-sentence text (read before
-  the caret when active-field context is on) starts in lower case, except "I", acronyms, mixed
-  case, vocabulary terms, days and months, and gets a leading space after a word.
+- Cleanup off with "Spoken commands without cleanup" on (Settings → General, default off): only
+  a command the transcriber wrote as a sentence of its own counts. "New line." becomes a line
+  break, "New paragraph." a blank line, and "Scratch that." removes the sentence before it in the
+  same dictation (nothing when that sentence's start is uncertain, as after "Dr."; at the start
+  of a dictation it only drops itself). Applied before the spelling rules. All other text,
+  including its line breaks, spacing and casing, is inserted as transcribed; there is no
+  mid-sentence spoken punctuation. A leading or final spoken break is pasted as plain text.
 - A saved rules text that exactly matches an earlier default is upgraded to the new default once.
   Edited rules, prompt templates, header, footer and every other setting stay as saved.
 
