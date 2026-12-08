@@ -44,7 +44,6 @@ final class DictationCaptureWriter {
     }
     if converter == nil {
       converter = AVAudioConverter(from: buffer.format, to: outputFormat)
-      // Mix all input channels so a multi-channel interface with the mic on channel 2 still records.
       converter?.downmix = true
     }
     guard let converter else {
@@ -52,6 +51,32 @@ final class DictationCaptureWriter {
       return
     }
     convert(using: converter, input: buffer)
+  }
+
+  /// Detaches the stream at stop: flushes the resampler first, so the stream ends on the same
+  /// frame as the file.
+  func detachStream() {
+    if let converter { drain(converter) }
+    streamSink = nil
+  }
+
+  /// The one channel rule for file, stream, meter, chime gate and tail: the average of the
+  /// channels that carry any signal in this buffer (all channels when none do). A mic on
+  /// channel 2 of an interface is recorded at full level instead of mixed down or dropped.
+  static func mono(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+    let channels = Int(buffer.format.channelCount)
+    let frames = Int(buffer.frameLength)
+    guard channels > 1, let data = buffer.floatChannelData,
+          let format = AVAudioFormat(standardFormatWithSampleRate: buffer.format.sampleRate, channels: 1),
+          let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength),
+          let output = mono.floatChannelData?[0] else { return buffer }
+    let live = (0..<channels).filter { channel in (0..<frames).contains { data[channel][$0] != 0 } }
+    let used = live.isEmpty ? Array(0..<channels) : live
+    for index in 0..<frames {
+      output[index] = used.reduce(Float(0)) { $0 + data[$1][index] } / Float(used.count)
+    }
+    mono.frameLength = buffer.frameLength
+    return mono
   }
 
   /// Flushes the converter, detaches the sink and closes the file. True when every write succeeded.
@@ -67,31 +92,38 @@ final class DictationCaptureWriter {
     self.converter = nil
   }
 
-  /// One conversion pass. `input == nil` signals end of stream, which flushes the resampler.
+  /// Converts until the converter has nothing more to give: a large tap needs several output
+  /// buffers. `input == nil` signals end of stream, which flushes the resampler.
   private func convert(using converter: AVAudioConverter, input: AVAudioPCMBuffer?) {
     let ratio = outputFormat.sampleRate / converter.inputFormat.sampleRate
-    let expected = ceil(Double(input?.frameLength ?? 0) * ratio)
-    let capacity = AVAudioFrameCount(max(expected + 256, 1_024))
-    guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
-      failed = true
-      return
-    }
+    let capacity = AVAudioFrameCount(max(ceil(Double(input?.frameLength ?? 0) * ratio) + 256, 1_024))
     var supplied = false
-    var error: NSError?
-    let status = converter.convert(to: output, error: &error) { _, outStatus in
-      guard let input, !supplied else {
-        outStatus.pointee = input == nil ? .endOfStream : .noDataNow
-        return nil
+    while !failed {
+      guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
+        failed = true
+        return
       }
-      supplied = true
-      outStatus.pointee = .haveData
-      return input
+      var error: NSError?
+      let status = converter.convert(to: output, error: &error) { _, outStatus in
+        guard let input, !supplied else {
+          outStatus.pointee = input == nil ? .endOfStream : .noDataNow
+          return nil
+        }
+        supplied = true
+        outStatus.pointee = .haveData
+        return input
+      }
+      guard status != .error else {
+        failed = true
+        AppLog.dictation.error("Capture conversion failed: \(error?.localizedDescription ?? "unknown", privacy: .public)")
+        return
+      }
+      write(output)
+      if output.frameLength == 0 || status == .endOfStream { return }
     }
-    guard status != .error else {
-      failed = true
-      AppLog.dictation.error("Capture conversion failed: \(error?.localizedDescription ?? "unknown", privacy: .public)")
-      return
-    }
+  }
+
+  private func write(_ output: AVAudioPCMBuffer) {
     guard output.frameLength > 0 else { return }
     do {
       try file.write(from: output)

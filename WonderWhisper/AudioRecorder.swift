@@ -610,6 +610,15 @@ extension AudioRecorder {
     private func startCaptureEngine(url: URL, deviceID: AudioDeviceID?) throws {
         let writer = try DictationCaptureWriter(fileURL: url, fileSettings: audioFormatSettings().settings)
         let engine = AVAudioEngine()
+        // Registered before start: a Bluetooth mic can change format right after it opens, and
+        // the engine stops itself on that change. The handler runs on the audio queue, after this
+        // setup, and ignores an engine that never became the capture engine.
+        let observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self, weak engine] _ in
+            self?.audioQueue.async { self?.restartCaptureAfterRouteChange(engine) }
+        }
+        captureConfigObserver = observer
         try audioQueue.sync {
             do {
                 try Self.guardingObjCExceptions {
@@ -632,6 +641,7 @@ extension AudioRecorder {
                     engine.stop()
                 }
                 _ = writer.finish()
+                NotificationCenter.default.removeObserver(observer)
                 throw error
             }
             if let deviceID, let actual = Self.boundDevice(of: engine.inputNode), actual != deviceID {
@@ -642,12 +652,6 @@ extension AudioRecorder {
             captureRestarts = 0
             lastLevel = 0
             levelLock.lock(); pendingLevels.removeAll(); levelLock.unlock()
-        }
-        // Registered only after start, so the setup phase's own notifications are ignored.
-        captureConfigObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self, weak engine] _ in
-            self?.audioQueue.async { self?.restartCaptureAfterRouteChange(engine) }
         }
     }
 
@@ -660,8 +664,9 @@ extension AudioRecorder {
         }
     }
 
-    private func consumeCaptureBuffer(_ buffer: AVAudioPCMBuffer) {
+    private func consumeCaptureBuffer(_ input: AVAudioPCMBuffer) {
         guard let writer = captureWriter else { return }
+        let buffer = DictationCaptureWriter.mono(input)
         // One meter level per ~1/30 s of audio, however large a buffer the engine delivered.
         let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
         let levels = Self.meterLevels(of: buffer, slices: max(1, Int((seconds * 30).rounded())))
@@ -748,7 +753,7 @@ extension AudioRecorder {
     }
 
     private func detachStreamSink() {
-        audioQueue.sync { captureWriter?.streamSink = nil }
+        audioQueue.sync { captureWriter?.detachStream() }
         isStreaming = false
     }
 
@@ -773,7 +778,7 @@ extension AudioRecorder {
         }
     }
 
-    /// Meter levels for consecutive equal slices of a buffer (channel 0), on the dictation curve.
+    /// Meter levels for consecutive equal slices of a mono buffer, on the dictation curve.
     static func meterLevels(of buffer: AVAudioPCMBuffer, slices: Int) -> [Float] {
         let frames = Int(buffer.frameLength)
         guard frames > 0, slices > 0, let channel = buffer.floatChannelData?.pointee else { return [] }
