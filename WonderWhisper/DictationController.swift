@@ -84,7 +84,11 @@ actor DictationController {
     /// The streaming provider instance captured at session start. Finalizing this exact
     /// instance (instead of re-reading `transcriber`) prevents a mid-session provider swap
     /// from finalizing the wrong object and discarding the audio.
-    private var activeStreamingProvider: TranscriptionProvider?
+    private var activeStreamingProvider: TranscriptionProvider? {
+        didSet { onParakeetLiveChange?(activeStreamingProvider is ParakeetTranscriptionProvider) }
+    }
+    /// Told when this dictation's captured Parakeet live session starts or ends (overlay).
+    private var onParakeetLiveChange: (@Sendable (Bool) -> Void)?
     /// File-capable transcriber used to recover an empty streaming result. Soniox cannot
     /// transcribe files, so without this an empty Soniox stream silently drops the whole
     /// utterance even though a backup recording exists. Typically a Groq provider.
@@ -142,6 +146,10 @@ actor DictationController {
 
     func setOnUserFacingError(_ callback: @escaping @Sendable (String) async -> Void) {
         onUserFacingError = callback
+    }
+
+    func setOnParakeetLiveChange(_ callback: @escaping @Sendable (Bool) -> Void) {
+        onParakeetLiveChange = callback
     }
 
     func setOnInserted(_ callback: @escaping @Sendable () async -> Void) {
@@ -206,7 +214,7 @@ actor DictationController {
                     Task {
                         let resident = await pk.isResident(for: settingsAtStart)
                         await self.noteModelWarmAtStart(resident, epoch: epoch)
-                        await pk.warmUp(requestedAt: requestedAt)
+                        await pk.warmUp(requestedAt: requestedAt, settings: settingsAtStart)
                     }
                 }
                 if let qwen = transcriber as? QwenASRTranscriptionProvider {
@@ -242,10 +250,24 @@ actor DictationController {
                     }
                 }
 
+                // Parakeet Unified Live: the same recorder PCM feed, decoded on device.
+                var parakeetLive = false
+                if let pk = transcriber as? ParakeetTranscriptionProvider,
+                   await pk.beginLiveStream(settings: transcriberSettings) {
+                    do {
+                        try recorder.startStreamingPCM16 { pk.enqueuePCM16($0) }
+                        parakeetLive = true
+                    } catch {
+                        AppLog.dictation.error("Parakeet live audio start failed; transcribing the file instead: \(error.localizedDescription)")
+                        await pk.endLiveDictation()
+                    }
+                }
+
                 // Capture the streaming instance we just started so finalization targets *this*
                 // object even if the active provider is swapped mid-session (settings change, etc.).
                 if transcriber is SonioxStreamingProvider
-                    || transcriber is XAIStreamingTranscriptionProvider {
+                    || transcriber is XAIStreamingTranscriptionProvider
+                    || parakeetLive {
                     activeStreamingProvider = transcriber
                 } else {
                     activeStreamingProvider = nil
@@ -279,6 +301,7 @@ actor DictationController {
                 if let xaiStreaming = transcriber as? XAIStreamingTranscriptionProvider {
                     await xaiStreaming.abort()
                 }
+                await (transcriber as? ParakeetTranscriptionProvider)?.endLiveDictation()
                 _ = recorder.stopRecording()
                 if autoMuteEnabled {
                     SystemAudioController.shared.unmuteSystemAudioAndWait()
@@ -311,8 +334,10 @@ actor DictationController {
     private func finalizeTranscript(recordingFileURL: URL?, settings: TranscriptionSettings) async throws -> String {
         let streamer = activeStreamingProvider ?? transcriber
 
+        // Parakeet streams only when its live session started (`activeStreamingProvider`).
         let isStreamingProvider = streamer is SonioxStreamingProvider
             || streamer is XAIStreamingTranscriptionProvider
+            || activeStreamingProvider is ParakeetTranscriptionProvider
 
         // Audio prep: make sure the recording is complete, then the silence gate. A silent clip
         // is never transcribed: no ASR, no fallback, no LLM, no insertion. The backup recording is
@@ -374,6 +399,8 @@ actor DictationController {
                 transcript = try await soniox.endRealtime()
             } else if let xaiStreaming = streamer as? XAIStreamingTranscriptionProvider {
                 transcript = try await xaiStreaming.endRealtime()
+            } else if let pk = streamer as? ParakeetTranscriptionProvider {
+                transcript = try await pk.endLiveStream()
             }
         } catch {
             AppLog.dictation.error("Streaming finalize failed: \(error.localizedDescription, privacy: .public); attempting file fallback")
@@ -497,6 +524,7 @@ actor DictationController {
     private func abortStreamer(_ streamer: TranscriptionProvider) async {
         if let soniox = streamer as? SonioxStreamingProvider { await soniox.abort() }
         else if let xaiStreaming = streamer as? XAIStreamingTranscriptionProvider { await xaiStreaming.abort() }
+        else if let pk = streamer as? ParakeetTranscriptionProvider { await pk.abortLiveStream() }
     }
 
     private func stopAndProcess(
@@ -563,6 +591,7 @@ actor DictationController {
 
             os_signpost(.begin, log: spLog, name: "HW.file.transcribe", signpostID: pipeId)
             transcript = try await finalizeTranscript(recordingFileURL: recordingFileURL, settings: hotkeySettings)
+            await (activeStreamingProvider as? ParakeetTranscriptionProvider)?.endLiveDictation()
             let transcribeDT = Date().timeIntervalSince(t0)
             AppLog.dictation.log("Transcription done in \(transcribeDT, format: .fixed(precision: 3))s")
             os_signpost(.end, log: spLog, name: "HW.file.transcribe", signpostID: pipeId)
@@ -916,7 +945,12 @@ actor DictationController {
         // so the session keeps the transcriber that has.
         let startsUnheardStream = override.transcriber is SonioxStreamingProvider
             || override.transcriber is XAIStreamingTranscriptionProvider
-        if !replacingTranscriber || startsUnheardStream {
+        if activeStreamingProvider is ParakeetTranscriptionProvider {
+            // Unified Live started with the recording owns this dictation: a stop-time override
+            // changes neither the provider nor the settings its result and WAV fallback use.
+            override.transcriber = nil
+            override.transcriberSettings = transcriberSettings
+        } else if !replacingTranscriber || startsUnheardStream {
             if replacingTranscriber {
                 AppLog.dictation.log("Prompt override names a streaming engine; keeping this session's transcriber")
             }
@@ -1098,6 +1132,7 @@ actor DictationController {
 
             os_signpost(.begin, log: spLog, name: "HW.file.transcribe", signpostID: pipeId)
             transcript = try await finalizeTranscript(recordingFileURL: recordingFileURL, settings: hotkeySettings)
+            await (activeStreamingProvider as? ParakeetTranscriptionProvider)?.endLiveDictation()
             let transcribeDT = Date().timeIntervalSince(t0)
             os_signpost(.end, log: spLog, name: "HW.file.transcribe", signpostID: pipeId)
             let vocabularyStart = DictationClock.now()
@@ -1144,6 +1179,7 @@ actor DictationController {
         recorder.stopStreamingPCM16()
         // Abort the active streaming provider session immediately (best-effort)
         await abortStreamer(activeStreamingProvider ?? transcriber)
+        await (activeStreamingProvider as? ParakeetTranscriptionProvider)?.endLiveDictation()
         activeStreamingProvider = nil
         // Stop file recording and delete any created file
         _ = recorder.stopRecording()
@@ -1213,7 +1249,7 @@ actor DictationController {
     }
 
     func reprocess(entry: HistoryEntry, userPrompt: String) async {
-        guard let history else { return }
+        guard !isSessionActive, let history else { return }
         let audioURL = await history.audioURL(for: entry)
         let useSavedTranscript = Self.shouldReprocessSavedTranscriptOnly(
             entry: entry,

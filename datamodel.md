@@ -446,7 +446,7 @@ erDiagram
 
 | Case | Description | Underlying Model |
 |------|-------------|------------------|
-| `parakeet-local` | On-device Parakeet: Bark Clean (English, removes fillers), Unified (English), Ultra (multilingual) or Nemotron Unified (multilingual, punctuated), per `parakeet.version` | `parakeet-local` |
+| `parakeet-local` | On-device Parakeet: Bark Clean (English, removes fillers), Unified (English), Ultra (multilingual), Nemotron Unified (multilingual, punctuated) or Unified Live (English, live text), per `parakeet.version` | `parakeet-local` |
 | `qwen-local` | On-device Qwen3-ASR 0.6B (MLX 4-bit), offline file decode | `qwen-local` |
 | `groq-streaming` | Groq Whisper Large V3 Turbo over HTTPS chunks | `whisper-large-v3-turbo` (via Groq) |
 | `openrouter-transcription` | OpenRouter speech-to-text endpoint for cloud voice models | `openai/gpt-transcribe` by default; retired OpenAI ids (`gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, `whisper-1` and their snapshots, with or without the `openai/` prefix) are moved to it on load and at request time |
@@ -743,7 +743,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `clipboardContext.enabled` | Bool | Clipboard context enabled |
 | `vocab.custom` | String | Custom vocabulary list |
 | `vocab.spelling` | String | Text replacement rules |
-| `parakeet.version` | String | Dictation Parakeet model: `bark-clean`, `unified`, `ultra` or `nemotron-unified`; legacy `v3` reads as `ultra`, unknown values as `unified`. Unset means `parakeet.unsetDefault` when present (existing installs: `unified`), else `bark-clean` (new installs). Per-Mac, not synced (model selection stays on each Mac); never written by the launch migration. Meetings always use Unified. |
+| `parakeet.version` | String | Dictation Parakeet model: `bark-clean`, `unified`, `ultra`, `nemotron-unified` or `unified-live` (Unified streamed live; an older version reads it as `unified`); legacy `v3` reads as `ultra`, unknown values as `unified`. Unset means `parakeet.unsetDefault` when present (existing installs: `unified`), else `bark-clean` (new installs). Per-Mac, not synced (model selection stays on each Mac); never written by the launch migration. Meetings always use Unified. |
 | `parakeet.unsetDefault` | String | Per-Mac, not synced. What an unset `parakeet.version` means on an install that ran a version before Bark Clean became the default: `unified`. Written once by the launch migration (`ParakeetModelDefaults`); absent on new installs. |
 | `parakeet.barkCleanDefault.migrated` | Bool | Per-Mac, not synced. Set once the Bark Clean default migration has run on this Mac (new or existing install). |
 | `parakeet.barkCleanRecommendation.pending` | Bool | Per-Mac, not synced. Shows the one-time "New recommended model" note in Settings → Transcription; set for existing installs not on Bark Clean, cleared by Dismiss or by choosing Bark Clean. |
@@ -1049,6 +1049,9 @@ struct AppConfig {
 
 ### Changelog
 
+- **v1.35 (December 8, 2026)**: Added Parakeet Unified Live (issue #93), a new `parakeet.version`
+  value `unified-live` that streams dictation on device. No new keys and no schema change; an
+  older version reads the value as `unified`.
 - **v1.34 (December 8, 2026)**: History and meetings sync one way through iCloud Drive (issue
   #83): new key `sync.historyAndMeetings.enabled`, the `Records/<folder id>/` layout with
   `history`, `meetings` and `tombstones`, and local state in `Sync/`. See iCloud Records. No

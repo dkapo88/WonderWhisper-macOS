@@ -26,6 +26,7 @@ struct ParakeetResidencyTests {
       switch kind {
       case .unified, .nemotronUnified: return .unified(UnifiedAsrManager())
       case .ultra, .barkClean: return .tdt(AsrManager())
+      case .unifiedLive: return .streaming(StreamingUnifiedAsrManager())
       }
     }
 
