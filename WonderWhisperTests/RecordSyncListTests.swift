@@ -44,6 +44,24 @@ struct RecordSyncListTests {
     #expect(Set(meetings.importedSessions.map(\.id)) == Set(meetingIDs))
   }
 
+  /// A delete of an imported copy just before a quit stays deleted at the next launch.
+  @Test func aDeleteBeforeAQuitIsNotShownFromTheCache() async throws {
+    let world = try ListWorld()
+    let historyIDs = try world.publishHistory(count: 3)
+    let meetingIDs = try world.publishMeetings(count: 2)
+    let first = HistoryStore(directory: world.base.appendingPathComponent("History"))
+    await world.service(history: first, meetings: world.meetings()).syncNow()
+    let journal = world.base.appendingPathComponent("Sync/deletes.log")
+    #expect(RecordSyncJournal.append(historyIDs[0], to: journal))
+    #expect(RecordSyncJournal.append(meetingIDs[0], to: journal))
+
+    let history = HistoryStore(directory: world.base.appendingPathComponent("History"))
+    let meetings = world.meetings()
+    await world.service(history: history, meetings: meetings).showCachedImports()
+    #expect(Set(history.importedEntries.map(\.id)) == Set(historyIDs.dropFirst()))
+    #expect(Set(meetings.importedSessions.map(\.id)) == Set(meetingIDs.dropFirst()))
+  }
+
   /// The list merges by date, so it needs every kept local entry, not only the first page,
   /// and loading them must never trim (delete) a file.
   @Test func historyLoadsEveryKeptEntryWithoutDeletingAny() async throws {
