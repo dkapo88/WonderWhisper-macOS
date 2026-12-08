@@ -220,6 +220,85 @@ struct CohereNanoTranscriptionProviderTests {
     #expect(await provider.statusSnapshot() == CohereNanoRuntimeSnapshot())
   }
 
+  /// A model folder in $TMPDIR. Weight files are sparse, so a "complete" folder costs no disk.
+  private func makeModelFolder(weightBytes: UInt64, omit: String? = nil, stubAll: Bool = false) throws -> URL {
+    let dir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("ww-cohere-nano-folder-\(UUID().uuidString)", isDirectory: true)
+    let fm = FileManager.default
+    if stubAll {
+      // QA's case: three 3-byte files with the top-level names.
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      for name in CohereNanoTranscriptionProvider.requiredFiles {
+        try Data("abc".utf8).write(to: dir.appendingPathComponent(name))
+      }
+      return dir
+    }
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: dir.appendingPathComponent("vocab.json"))
+    for bundle in CohereNanoTranscriptionProvider.requiredFiles where bundle.hasSuffix(".mlmodelc") {
+      for inner in CohereNanoTranscriptionProvider.requiredBundleFiles where "\(bundle)/\(inner)" != omit {
+        let url = dir.appendingPathComponent("\(bundle)/\(inner)")
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: url)
+        if inner.hasPrefix("weights/") {
+          let handle = try FileHandle(forWritingTo: url)
+          try handle.truncate(atOffset: weightBytes)
+          try handle.close()
+        }
+      }
+    }
+    return dir
+  }
+
+  @Test func presenceRejectsStubAndPartialFolders() throws {
+    let complete = try makeModelFolder(weightBytes: 200_000_000)
+    let stubs = try makeModelFolder(weightBytes: 0, stubAll: true)
+    let noWeights = try makeModelFolder(
+      weightBytes: 200_000_000, omit: "cohere_encoder.mlmodelc/weights/weight.bin"
+    )
+    let truncated = try makeModelFolder(weightBytes: 1_000_000)
+    defer { [complete, stubs, noWeights, truncated].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+    #expect(CohereNanoTranscriptionProvider.modelsPresent(in: complete))
+    #expect(!CohereNanoTranscriptionProvider.modelsPresent(in: stubs))
+    #expect(!CohereNanoTranscriptionProvider.modelsPresent(in: noWeights))
+    #expect(!CohereNanoTranscriptionProvider.modelsPresent(in: truncated))
+  }
+
+  @Test func coreMLRejectionSurvivesARelaunchAsRetry() async throws {
+    // Files that pass the presence check but that Core ML rejects.
+    let dir = try makeModelFolder(weightBytes: 200_000_000)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    struct Rejected: LocalizedError { var errorDescription: String? { "Core ML rejected the encoder" } }
+    func status(_ provider: CohereNanoTranscriptionProvider) async -> LocalModelStatus {
+      LocalModelStatus.resolve(
+        model: .cohereNano, isLinked: true,
+        filesPresent: CohereNanoTranscriptionProvider.modelsPresent(in: dir),
+        download: nil, downloadFailure: nil, runtime: ParakeetRuntimeSnapshot(),
+        cohereNano: await provider.statusSnapshot()
+      )
+    }
+
+    let first = CohereNanoTranscriptionProvider(
+      directory: dir, loader: { _ in throw Rejected() }, keepResidentSeconds: { nil }
+    )
+    await first.warmUp()
+    #expect(await status(first) == .loadFailed("Core ML rejected the encoder"))
+
+    // Relaunch: a fresh provider with no memory of the failure still reports it, with Retry.
+    let relaunched = CohereNanoTranscriptionProvider(
+      directory: dir, loader: { _ in CohereNanoEngine { _, _ in "" } }, keepResidentSeconds: { nil }
+    )
+    let afterRelaunch = await status(relaunched)
+    #expect(afterRelaunch == .loadFailed("Core ML rejected the encoder"))
+    #expect(afterRelaunch.isRetry)
+
+    // A later successful load clears it.
+    await relaunched.warmUp()
+    await relaunched.unload(reason: "test")
+    #expect(await status(relaunched) == .downloaded)
+  }
+
   @Test func statusShowsLoadAndDownloadStates() {
     let resolve = { (present: Bool, nano: CohereNanoRuntimeSnapshot) in
       LocalModelStatus.resolve(

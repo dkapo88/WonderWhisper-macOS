@@ -237,8 +237,10 @@ final class TranscriptionModelStatusCenter: ObservableObject {
       throw QwenASRError.frameworkMissing
       #endif
     case .cohereNano:
-      if force, FileManager.default.fileExists(atPath: CohereNanoTranscriptionProvider.modelDirectory.path) {
-        // Files that are present but fail to load: move them to the Bin and fetch again.
+      let nanoDirectory = CohereNanoTranscriptionProvider.modelDirectory
+      if force || !CohereNanoTranscriptionProvider.modelsPresent(),
+         FileManager.default.fileExists(atPath: nanoDirectory.path) {
+        // Files that fail to load, or an incomplete folder: move them to the Bin and fetch again.
         try FileManager.default.trashItem(at: CohereNanoTranscriptionProvider.modelDirectory, resultingItemURL: nil)
       }
       try await CohereNanoTranscriptionProvider.download(progress: progress)

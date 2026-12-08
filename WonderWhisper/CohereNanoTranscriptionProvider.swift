@@ -102,8 +102,33 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
     "cohere_encoder.mlmodelc", "cohere_decoder_cache_external_v3.mlmodelc", "vocab.json"
   ]
 
+  /// Inside each compiled bundle. Real weights are 168 MB (decoder) and 360 MB (encoder), so a
+  /// smaller weight file is a stub or a partial copy. File sizes only: no hashing on launch.
+  static let requiredBundleFiles = ["coremldata.bin", "model.mil", "weights/weight.bin"]
+  static let minimumWeightBytes = 100_000_000
+
   nonisolated static func modelsPresent(in directory: URL = modelDirectory) -> Bool {
-    ParakeetManager.missingFiles(requiredFiles, in: directory).isEmpty
+    func size(_ path: String) -> Int {
+      let attributes = try? FileManager.default
+        .attributesOfItem(atPath: directory.appendingPathComponent(path).path)
+      return (attributes?[.size] as? NSNumber)?.intValue ?? 0
+    }
+    guard size("vocab.json") > 0 else { return false }
+    for bundle in requiredFiles where bundle.hasSuffix(".mlmodelc") {
+      if requiredBundleFiles.contains(where: { size("\(bundle)/\($0)") == 0 }) { return false }
+      if size("\(bundle)/weights/weight.bin") < minimumWeightBytes { return false }
+    }
+    return true
+  }
+
+  /// Written when Core ML rejects the downloaded files, so the failure (and Retry) survives a
+  /// relaunch. Retry moves the folder, marker included, to the Bin and downloads again.
+  static let loadFailureMarker = ".load-failed"
+
+  nonisolated static func recordedLoadFailure(in directory: URL = modelDirectory) -> String? {
+    let url = directory.appendingPathComponent(loadFailureMarker)
+    guard let data = FileManager.default.contents(atPath: url.path) else { return nil }
+    return String(decoding: data, as: UTF8.self)
   }
 
   /// Fetches the compiled models into the FluidAudio models folder (download only).
@@ -114,9 +139,8 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
       to: ParakeetManager.modelsDirectory,
       progressHandler: { progress($0.fractionCompleted) }
     )
-    let missing = ParakeetManager.missingFiles(requiredFiles, in: modelDirectory)
-    guard missing.isEmpty else {
-      throw ProviderError.networkError("Cohere Nano download is missing \(missing.joined(separator: ", "))")
+    guard modelsPresent() else {
+      throw ProviderError.networkError("Cohere Nano download is incomplete")
     }
     #else
     throw CohereNanoError.frameworkMissing
@@ -160,7 +184,11 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
   }
 
   func statusSnapshot() -> CohereNanoRuntimeSnapshot {
-    CohereNanoRuntimeSnapshot(loaded: engine != nil, loading: loadTask != nil, failure: failure)
+    CohereNanoRuntimeSnapshot(
+      loaded: engine != nil,
+      loading: loadTask != nil,
+      failure: failure ?? Self.recordedLoadFailure(in: directory)
+    )
   }
 
   var isLoaded: Bool { engine != nil }
@@ -198,6 +226,7 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
       loadTask = nil
       engine = loaded
       failure = nil
+      try? FileManager.default.removeItem(at: directory.appendingPathComponent(Self.loadFailureMarker))
       let ms = Int((DictationClock.now() - started) * 1000)
       log.notice("[CohereNano] load done loadMs=\(ms, privacy: .public)")
       AppLog.dictation.log("[CohereNano] load done loadMs=\(ms)")
@@ -206,6 +235,11 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
       guard generation == loadGeneration else { throw error }
       loadTask = nil
       failure = error.localizedDescription
+      if !(error is CohereNanoError) {
+        // Core ML rejected the files on disk: remember it across relaunches.
+        try? Data(error.localizedDescription.utf8)
+          .write(to: directory.appendingPathComponent(Self.loadFailureMarker))
+      }
       throw error
     }
   }
