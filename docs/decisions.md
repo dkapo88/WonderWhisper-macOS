@@ -3,6 +3,15 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Cleanup guardrails (issue #90)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Keep the raw `<INPUT><TRANSCRIPT>` envelope | JSON-escape the transcript | Every request, and so every existing prompt's results, would change; custom footers describe the raw form. |
+| No `max_tokens` on cleanup | A cap of about 1.15× the input | Reasoning tokens count against it on OpenRouter, list formatting runs longer than the input, and prompts that expand text would be cut silently. |
+| One do-not-answer line and a question example in the default dictation footer; an unedited saved default upgrades once, an edited footer never | A new rule for every prompt | Only users on the default prompt change; anyone who edited the footer keeps exactly what they wrote. |
+| Drop one leading, closed `<think>` block from the answer, unless the message sent contains `<think` | Strip think tags anywhere | A reasoning model's drafting can mention `<OUTPUT>` and be pasted; text the user dictated is never removed. |
+
 ## 2026-12-07: Ask tab in the live meeting window (issue #33)
 
 | Choice | Rejected | Why |

@@ -92,7 +92,7 @@ final class OpenRouterLLMProvider {
             )
             let elapsed = Date().timeIntervalSince(startTime)
             os_log("LLM request completed in %.2fs", log: OpenRouterLLMProvider.log, type: .debug, elapsed)
-            return try Self.decodeContent(from: aggregated)
+            return try Self.decodeContent(from: aggregated, input: text)
         } catch {
             let elapsed = Date().timeIntervalSince(startTime)
             os_log("LLM request failed after %.2fs: %{public}@", log: OpenRouterLLMProvider.log, type: .error, elapsed, error.localizedDescription)
@@ -142,10 +142,11 @@ final class OpenRouterLLMProvider {
         return (provider, reasoningOptions(for: reasoningMode))
     }
 
-    static func decodeContent(from data: Data) throws -> String {
+    /// `input` is the message sent, so a `<think>` tag the user dictated is never stripped.
+    static func decodeContent(from data: Data, input: String? = nil) throws -> String {
         if let decoded = try? JSONDecoder().decode(ChatResponse.self, from: data),
            let content = decoded.choices.first?.message.content {
-            return extractFormattedText(from: content)
+            return extractFormattedText(from: content, input: input)
         }
         if let decoded = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
             throw ProviderError.http(
@@ -158,12 +159,28 @@ final class OpenRouterLLMProvider {
            let first = choices.first,
            let message = first["message"] as? [String: Any],
            let content = message["content"] as? String {
-            return extractFormattedText(from: content)
+            return extractFormattedText(from: content, input: input)
         }
         throw ProviderError.decodingFailed
     }
 
-    private static func extractFormattedText(from response: String) -> String {
+    /// Drops one leading, closed `<think>…</think>` block that a reasoning model put before its
+    /// answer (its drafting can mention `<OUTPUT>` and would otherwise be taken as the answer).
+    /// Left alone when the input itself contains `<think`, so dictated text is never removed.
+    static func strippingLeadingThinkBlock(from response: String, input: String?) -> String {
+        if input?.range(of: "<think", options: .caseInsensitive) != nil { return response }
+        let trimmed = response.drop { $0.isWhitespace || $0.isNewline }
+        guard trimmed.range(of: "<think>", options: [.caseInsensitive, .anchored]) != nil,
+              let close = trimmed.range(of: "</think>", options: .caseInsensitive) else {
+            return response
+        }
+        let answer = trimmed[close.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        // A block with nothing after it is not a leaked preamble; keep today's behaviour.
+        return answer.isEmpty ? response : answer
+    }
+
+    private static func extractFormattedText(from rawResponse: String, input: String?) -> String {
+        let response = strippingLeadingThinkBlock(from: rawResponse, input: input)
         // Try OUTPUT tag first
         if let o = response.range(of: "<OUTPUT>", options: .caseInsensitive),
            let c = response.range(of: "</OUTPUT>", options: .caseInsensitive) {
