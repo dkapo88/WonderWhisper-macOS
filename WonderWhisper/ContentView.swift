@@ -18,8 +18,12 @@ struct ContentView: View {
   @State private var missingPermissions: [String] = []
   @State private var search = ""
   @State private var isSearching = false
-  /// The transcript Compare Models opens with, from a Timeline entry's menu.
-  @State private var comparisonText: String?
+  /// The recording Compare Models opens with, from a Timeline entry's menu.
+  @State private var comparisonSource: ModelComparisonSource?
+  /// Where Compare Models' Back returns when it was opened from an entry.
+  @State private var comparisonOrigin: (page: SimpleSidebarItem, title: String)?
+  /// The meeting open in place of a Timeline page, and where its Back returns.
+  @State private var openMeeting: (id: UUID, backTitle: String)?
 
   var body: some View {
     NavigationSplitView {
@@ -35,6 +39,7 @@ struct ContentView: View {
           meetings: vm.meetingCoordinator,
           search: $search,
           isSearching: $isSearching,
+          coversTimeline: coversTimeline,
           onSelect: { vm.simpleSidebarSelection = $0 }
         )
         if !missingPermissions.isEmpty {
@@ -52,6 +57,10 @@ struct ContentView: View {
     .toolbar(removing: .sidebarToggle)
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     .frame(minWidth: 780, minHeight: 500)
+    .onChange(of: vm.simpleSidebarSelection) { _, page in
+      openMeeting = nil
+      if page != .comparison { comparisonOrigin = nil }
+    }
     .onAppear {
       SettingsRouter.shared.openSettingsAction = openSettings
       SettingsRouter.shared.openWindowAction = openWindow
@@ -91,38 +100,75 @@ struct ContentView: View {
     .help("Open Settings (⌘,)")
   }
 
-  @ViewBuilder
-  private var detail: some View {
+  /// The Timeline page a meeting or Compare was opened from. It stays mounted, hidden, under
+  /// that page so Back returns to the same scroll position, open card and search.
+  private var timelineUnderneath: SimpleSidebarItem? {
     let page = vm.simpleSidebarSelection
-    if let filter = page.timelineFilter {
-      TimelinePage(
-        vm: vm,
-        history: vm.history,
-        meetings: vm.meetingCoordinator,
-        filter: filter,
-        search: isSearching ? search : "",
-        onCompare: { entry in
-          comparisonText = entry.transcript
-          vm.simpleSidebarSelection = .comparison
-        },
-        onOpenMeeting: { session in
-          vm.meetingCoordinator.selectedSessionID = session.id
-          vm.simpleSidebarSelection = .meetings
-        }
+    return page.timelineFilter != nil ? page : page == .comparison ? comparisonOrigin?.page : nil
+  }
+
+  private var coversTimeline: Bool {
+    timelineUnderneath != nil && (openMeeting != nil || vm.simpleSidebarSelection == .comparison)
+  }
+
+  private var detail: some View {
+    ZStack {
+      if let timelinePage = timelineUnderneath, let filter = timelinePage.timelineFilter {
+        TimelinePage(
+          vm: vm,
+          history: vm.history,
+          meetings: vm.meetingCoordinator,
+          filter: filter,
+          search: isSearching ? search : "",
+          onCompare: { entry, backTitle in
+            comparisonSource = ModelComparisonSource(entry: entry)
+            comparisonOrigin = (timelinePage, backTitle)
+            vm.simpleSidebarSelection = .comparison
+          },
+          onOpenMeeting: { session, backTitle in
+            openMeeting = (session.id, backTitle)
+          }
+        )
+        .opacity(coversTimeline ? 0 : 1)
+        .allowsHitTesting(!coversTimeline)
+        .accessibilityHidden(coversTimeline)
+      }
+      pageContent
+    }
+  }
+
+  /// The selected page, or the meeting open over a Timeline page.
+  @ViewBuilder
+  private var pageContent: some View {
+    let page = vm.simpleSidebarSelection
+    if page.timelineFilter != nil, let meeting = openMeeting {
+      MeetingDetailPage(
+        coordinator: vm.meetingCoordinator,
+        sessionID: meeting.id,
+        backTitle: meeting.backTitle,
+        onBack: { openMeeting = nil }
       )
-    } else {
+      .id(meeting.id)
+      .background(DesignTokens.Palette.windowBackground)
+    } else if page.timelineFilter == nil {
       switch page {
       case .dictation:
         SimplePromptEditorView(vm: vm, kind: .dictation)
       case .command:
         SimplePromptEditorView(vm: vm, kind: .command)
-      case .meetings:
-        MeetingView(coordinator: vm.meetingCoordinator)
       case .vocabulary:
         VocabularyView(vm: vm)
       case .comparison:
-        ModelComparisonView(vm: vm, initialText: $comparisonText)
-      case .history, .dictations, .commands:
+        ModelComparisonView(
+          vm: vm,
+          source: $comparisonSource,
+          backTitle: comparisonOrigin?.title,
+          onBack: {
+            if let origin = comparisonOrigin { vm.simpleSidebarSelection = origin.page }
+          }
+        )
+        .background(DesignTokens.Palette.windowBackground)
+      case .history, .dictations, .commands, .meetings:
         EmptyView()
       }
     }

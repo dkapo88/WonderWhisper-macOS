@@ -85,7 +85,9 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 | `OutlineButtonStyle` (`.buttonStyle(.outline)`) | `PrimaryButtonStyle.swift` | A second labelled action beside the filled one (Reprocess beside Copy) |
 | `MainHeader` | `MainHeader.swift` | The main window header: page title, search and More as icons, Start Meeting filled |
 | `TimelinePage` | `TimelinePage.swift` | Dictations, commands and meetings by day; one entry open at a time |
-| `.iconOnlyLabel(_:)` | `MeetingView.swift` | Inside `ViewThatFits`, drops a row of labelled actions to icons (title kept for VoiceOver) instead of clipping |
+| `MeetingDetailPage` | `MeetingDetailPage.swift` | One meeting: Back, title and facts, speakers and attendees, Notes / Transcript in the reading column |
+| `MeetingStatusLine` | `TimelinePage.swift` | What meetings are doing (recording, loading, an error) above the Meetings page |
+| `.iconOnlyLabel(_:)` | `MeetingDetailPage.swift` | Inside `ViewThatFits`, drops a row of labelled actions to icons (title kept for VoiceOver) instead of clipping |
 | `MeetingNoteChip` | `MeetingCompanionComponents.swift` | A note the live meeting panel drew on (context cards, Ask answers) |
 | `.meetingPanelSurface()` | `MeetingCompanionComponents.swift` | Material on the panel radius with a hairline, for the live meeting panel and toast |
 
@@ -102,10 +104,19 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   large title, the day's counts and the engine with the template picker; later days a smaller
   title over a hairline. Entries show time, three lines of text and one metadata line; the open
   entry is a card with Copy (filled), Reprocess (outline) and a menu for Compare Models, View
-  Prompt and Show Audio. Dictation, Command and Vocabulary are `SettingsPage` forms.
-- **Meetings:** the list is grouped by day, each row a title plus one metadata line. The meeting
-  page has a title, chips, attendees and speakers, then Notes / Transcript for finished
-  meetings with notes.
+  Prompt and Show Audio; the time opens and closes it. Dictation, Command and Vocabulary are
+  `SettingsPage` forms.
+- **Pages opened from the Timeline** (a meeting; Compare Models from an entry) replace it and
+  start with a Back link (⌘[) naming where it returns: "Meetings" or the day. They use the
+  same column, a 28 pt title, one 12 pt facts line, the filled action and an
+  `ellipsis.circle` menu on the right.
+- **Meetings:** the Meetings page is the Timeline of meetings, with `MeetingStatusLine` above
+  it while one records or something failed. The meeting page has the facts line, speaker
+  chips, "with" and the attendees, and Notes / Transcript on one row over a hairline, then the
+  notes. Export to Obsidian is the filled action; Resume, Regenerate, Copy as Markdown,
+  webhooks, Show Audio and Delete are in the menu.
+- **Compare Models:** raw text beside the model list (stacked when narrow), Parallel /
+  Sequential and Compare at the top right, then one card per result. 812 wide.
 - **Floating overlays:** the streaming preview draws from `OverlayPalette` (a dark surface that
   sits over any app). The dictation recording bar (`WonderWhisper/RecordingBar/`) keeps its own
   light and dark palette in `RecordingBarPalette` over system blur. The Beeper response panel and the live meeting panel
