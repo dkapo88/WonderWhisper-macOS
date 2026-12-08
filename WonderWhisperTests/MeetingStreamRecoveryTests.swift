@@ -106,6 +106,21 @@ struct MeetingStreamRecoveryTests {
     _ = await harness.service.stop()
   }
 
+  @Test func aUserStopWhileTheFirstStreamStartsLeavesNoStallWatch() async throws {
+    let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01], stallTimeout: 0.15)
+    let streams = FakeStreams(gateFirst: true)
+    let starting = Task { try await harness.service.startStream(using: streams.make) }
+    try await waitUntil { streams.made.count == 1 && streams.made[0].startCalled }
+
+    harness.service.handleStreamStop(streams.made[0], error: Self.userStopped)
+    streams.made[0].releaseStart()
+    try await starting.value
+    try await Task.sleep(nanoseconds: 400_000_000)
+    #expect(streams.made.count == 1)
+    #expect(harness.errors.all.count == 1)
+    _ = await harness.service.stop()
+  }
+
   @Test func stopAfterAPermanentErrorStillReleasesTheMeeting() async throws {
     let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01])
     let streams = FakeStreams()
@@ -301,10 +316,12 @@ private final class FakeStream: MeetingCaptureStream, @unchecked Sendable {
 private final class FakeStreams: @unchecked Sendable {
   private let lock = NSLock()
   private var streams: [FakeStream] = []
+  private let gateFirst: Bool
   private let gateReplacements: Bool
   private let replacementStartError: Error?
 
-  init(gateReplacements: Bool = false, replacementStartError: Error? = nil) {
+  init(gateFirst: Bool = false, gateReplacements: Bool = false, replacementStartError: Error? = nil) {
+    self.gateFirst = gateFirst
     self.gateReplacements = gateReplacements
     self.replacementStartError = replacementStartError
   }
@@ -315,7 +332,7 @@ private final class FakeStreams: @unchecked Sendable {
     lock.withLock {
       let isReplacement = !streams.isEmpty
       let stream = FakeStream(
-        gated: isReplacement && gateReplacements,
+        gated: isReplacement ? gateReplacements : gateFirst,
         startError: isReplacement ? replacementStartError : nil
       )
       streams.append(stream)

@@ -196,17 +196,17 @@ final class MeetingStreamRun {
 
   /// A stream can stop delivering microphone audio without reporting an error. Buffers flow even
   /// in silence or while muted, so a long pause means it stalled: restart it like a failure.
+  /// The timer is made only when the run is still live: a suspended source must never be released.
   private func startStallWatch() {
-    let timer = DispatchSource.makeTimerSource(queue: stallQueue)
-    let period = stallTimeout / 3
-    timer.schedule(deadline: .now() + period, repeating: period, leeway: .milliseconds(100))
-    timer.setEventHandler { [weak self] in self?.checkStall() }
-    let kept = lock.withLock { () -> Bool in
-      if case .ended = state { return false }
+    lock.withLock {
+      if case .ended = state { return }
+      let timer = DispatchSource.makeTimerSource(queue: stallQueue)
+      let period = stallTimeout / 3
+      timer.schedule(deadline: .now() + period, repeating: period, leeway: .milliseconds(100))
+      timer.setEventHandler { [weak self] in self?.checkStall() }
+      timer.resume()
       stallTimer = timer
-      return true
     }
-    if kept { timer.resume() }
   }
 
   private func checkStall() {
