@@ -18,12 +18,22 @@ protocol MCPRunningProcess: AnyObject, Sendable {
 /// has, and kills the program as soon as that pipe closes. The script is fixed text; the
 /// program path and its arguments are passed as positional parameters and never pasted into
 /// it, so nothing a caller passes is interpreted by the shell.
+///
+/// Ending escalates: the program is resumed (in case it was suspended) and sent SIGTERM, then
+/// SIGKILL 3 seconds later. The watchdog exits only after the program has, so `isRunning`
+/// stays true until the program itself is gone.
 final class MCPWatchedProcess: MCPRunningProcess, @unchecked Sendable {
   static let watchdogScript = """
     exec 3<&0
     "$0" "$@" </dev/null &
     child=$!
-    ( read -r _ <&3; kill -TERM "$child" 2>/dev/null ) &
+    (
+      read -r _ <&3
+      kill -CONT "$child"
+      kill -TERM "$child"
+      sleep 3
+      kill -KILL "$child"
+    ) 2>/dev/null &
     watcher=$!
     wait "$child"
     status=$?
@@ -96,13 +106,11 @@ final class MCPWatchedProcess: MCPRunningProcess, @unchecked Sendable {
     if close { try? lifeline.fileHandleForWriting.close() }
   }
 
+  /// Waits for the watchdog itself, which outlives the program, rather than terminating it:
+  /// ending only the watchdog could leave the program (and its Funnel route) running.
   func stop() async {
     stopNow()
-    for _ in 0..<50 where isRunning {
-      try? await Task.sleep(nanoseconds: 100_000_000)
-    }
-    if isRunning { process.terminate() }
-    for _ in 0..<20 where isRunning {
+    while isRunning {
       try? await Task.sleep(nanoseconds: 100_000_000)
     }
   }

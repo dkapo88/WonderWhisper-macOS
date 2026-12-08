@@ -202,6 +202,27 @@ struct MCPPublicAccessTests {
     #expect(echo.output.trimmingCharacters(in: .whitespacesAndNewlines) == "$HOME; `id`")
   }
 
+  @Test func stoppingEscalatesUntilAStubbornOrSuspendedProgramIsGone() async throws {
+    // A program that ignores SIGTERM and is then suspended: only SIGKILL ends it, and the
+    // watchdog must not report it ended before it really has.
+    let process = try #require(MCPWatchedProcess(
+      executable: URL(fileURLWithPath: "/bin/sh"),
+      arguments: ["-c", "trap '' TERM; echo $$; while :; do sleep 1; done"]
+    ))
+    var pid: pid_t?
+    for _ in 0..<100 where pid == nil {
+      pid = pid_t(process.output.trimmingCharacters(in: .whitespacesAndNewlines))
+      if pid == nil { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
+    let child = try #require(pid)
+    #expect(kill(child, SIGSTOP) == 0)
+
+    await process.stop()
+    #expect(!process.isRunning)
+    #expect(kill(child, 0) == -1)
+    #expect(errno == ESRCH)
+  }
+
   @Test func serveConfigParsingHandlesEmptyNoticesAndCaseAndSlashes() {
     let host = FakeTailscale.hostname
     #expect(MCPTailscaleFunnel.state(serveConfig: "", hostname: host, port: 7373)
