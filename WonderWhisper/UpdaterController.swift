@@ -23,7 +23,8 @@ final class UpdaterController: ObservableObject {
 
   private init() {
     updaterController = SPUStandardUpdaterController(
-      startingUpdater: true,
+      // Headless launches never check, so Sparkle's window cannot pop up over the user's work.
+      startingUpdater: !AppConfig.runsHeadless,
       updaterDelegate: nil,
       userDriverDelegate: nil
     )
