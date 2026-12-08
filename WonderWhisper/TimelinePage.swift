@@ -40,7 +40,7 @@ struct TimelinePage: View {
       return false
     }?.id
     Group {
-      if groups.isEmpty && history.hasMoreEntries {
+      if groups.isEmpty && canLoadMore {
         // Older pages may hold matches for this filter or search: keep loading.
         ProgressView()
           .controlSize(.small)
@@ -57,7 +57,7 @@ struct TimelinePage: View {
                 row(item, isExpanded: isExpanded(item.id, newest: newestEntryID))
               }
             }
-            if history.hasMoreEntries {
+            if canLoadMore {
               ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity)
@@ -77,8 +77,13 @@ struct TimelinePage: View {
     }
   }
 
+  /// A page at the history limit loads nothing, so stop there rather than spin.
+  private var canLoadMore: Bool {
+    history.hasMoreEntries && history.entries.count < history.maxEntries
+  }
+
   private func loadMoreIfIdle() {
-    if history.hasMoreEntries && !history.isLoadingMore { history.loadNextPage() }
+    if canLoadMore && !history.isLoadingMore { history.loadNextPage() }
   }
 
   private func isExpanded(_ id: UUID, newest: UUID?) -> Bool {
