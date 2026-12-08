@@ -5,6 +5,22 @@
     <description>Most recent updates to WonderWhisper</description>
     <language>en</language>
     <item>
+      <title>2026-12-08.7</title>
+      <pubDate>Tue, 08 Dec 2026 12:38:49 +0000</pubDate>
+      <sparkle:version>2026120807</sparkle:version>
+      <sparkle:shortVersionString>2026-12-08.7</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul>
+<li>Fixed: the main window header buttons (search, the More menu and Start Meeting) did not respond to clicks.</li>
+<li>Search can be closed and cleared with its new close button, and Escape closes it.</li>
+<li>Content scrolling under the header is now softly blurred.</li>
+<li>Dictation starts at once when "Mute system audio while recording" is on, instead of waiting for the mute. Bluetooth LE headphones are left alone.</li>
+<li>New opt-in setting, "Spoken commands without cleanup": with LLM clean-up off, say "New line", "New paragraph" or "Scratch that" as a sentence of its own.</li>
+<li>A local model download checks for enough free disk space first.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/dkapo88/WonderWhisper-macOS/releases/download/2026-12-08.7/WonderWhisper-2026-12-08.7.dmg" sparkle:edSignature="GdA5NXM2Or3YJDqLquPehlmByXjSa3WFqbUpHkhf0Kmvohc8fCRPILKXKL25ARR1Rlp8GRwPe0aJfqqG5S02DA==" length="29160450" type="application/octet-stream" />
+    </item>
+    <item>
       <title>2026-12-08.6</title>
       <pubDate>Tue, 08 Dec 2026 10:50:46 +0000</pubDate>
       <sparkle:version>2026120806</sparkle:version>
