@@ -118,10 +118,6 @@ enum BeeperHotkey {
   static let promptID = UUID(uuidString: "F7E9C20B-4D76-44E8-8B37-B9FA35E5F7D7")!
 }
 
-enum CodexHotkey {
-  static let promptID = UUID(uuidString: "FC89D025-8417-4DE6-A078-B6F2A9D151D5")!
-}
-
 enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
   case parakeetLocal
   case qwenLocal

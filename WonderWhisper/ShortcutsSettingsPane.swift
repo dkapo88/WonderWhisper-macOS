@@ -73,7 +73,6 @@ struct ShortcutsSettingsPane: View {
     case .command: return vm.simpleCommand.selection
     case .hermes: return vm.hermesSelection
     case .beeper: return vm.beeperSelection
-    case .codex: return vm.codexSelection
     }
   }
 
@@ -86,7 +85,6 @@ struct ShortcutsSettingsPane: View {
         case .command: vm.setSimpleSelection(newValue, for: .command)
         case .hermes: vm.setHermesSelection(newValue)
         case .beeper: vm.setBeeperSelection(newValue)
-        case .codex: vm.setCodexSelection(newValue)
         }
       }
     )
