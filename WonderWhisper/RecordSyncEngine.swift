@@ -65,7 +65,13 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
   private let stateURL: URL?
   private let journalURL: URL
   private let isOn: @Sendable () -> Bool
-  private(set) var state: State
+  /// Loaded on first use inside the actor, so a large cache never decodes on the main actor.
+  private(set) lazy var state: State = Self.load(stateURL)
+  /// Saving re-encodes the whole state (tens of MB with meetings), so only a change is saved.
+  private var isDirty = false
+  /// Bumped when the imported copies change; `onImported` runs only for a version not yet sent.
+  private var importsVersion = 0
+  private var sentImportsVersion: Int?
 
   init(
     kind: String, folderID: String, owner: String, local: Local, cloud: any RecordSyncCloud,
@@ -73,7 +79,10 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
   ) {
     (self.kind, self.folderID, self.owner, self.local) = (kind, folderID, owner, local)
     (self.cloud, self.stateURL, self.journalURL, self.isOn) = (cloud, stateURL, journalURL, isOn)
-    state = stateURL.flatMap { try? Data(contentsOf: $0) }
+  }
+
+  private static func load(_ url: URL?) -> State {
+    url.flatMap { try? Data(contentsOf: $0) }
       .flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
   }
 
@@ -87,8 +96,23 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
   }
 
   func clearImported() {
-    state.imported = [:]
+    setImported([:])
     save()
+  }
+
+  /// The next pass sends the imported copies again (after the lists were cleared).
+  func resendImports() {
+    sentImportsVersion = nil
+  }
+
+  private func setImported(_ imported: [UUID: Imported]) {
+    let signature = { (records: [UUID: Imported]) in
+      records.mapValues { "\($0.folder) \($0.fileDate.timeIntervalSinceReferenceDate)" }
+    }
+    guard signature(imported) != signature(state.imported) else { return }
+    state.imported = imported
+    isDirty = true
+    importsVersion += 1
   }
 
   /// Rechecked after every suspension: a switch-off, sign-out or cancel mid-pass must stop the
@@ -121,7 +145,10 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
           try? cloud.read(folder, Self.tombstones, name), for: id
         ) { ids.insert(id) }
       }
-      state.tombstones.formUnion(ids)
+      if !ids.isSubset(of: state.tombstones) {
+        state.tombstones.formUnion(ids)
+        isDirty = true
+      }
       if folder == folderID { mine = ids }
     }
     let deleted = journal.union(state.tombstones)
@@ -183,11 +210,14 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     guard isOn(), cloud.isAvailable else { return summary }
     // A delete journaled while this pass was suspended counts too.
     let late = RecordSyncJournal.read(journalURL)
-    state.imported = next.filter {
+    setImported(next.filter {
       !deleted.contains($0.key) && !late.contains($0.key) && ownListing?[$0.key] == nil
-    }
+    })
     save()
-    await onImported?(importedRecords)
+    if let onImported, sentImportsVersion != importsVersion {
+      sentImportsVersion = importsVersion
+      await onImported(importedRecords)
+    }
 
     // 4. The own folder mirrors the rest of this Mac's records.
     if let own = ownListing {
@@ -201,6 +231,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
         do {
           try cloud.write(Self.encode(envelope), to: folderID, kind, Self.fileName(id))
           state.published[id] = date
+          isDirty = true
           summary.published += 1
           // A quit during a long first publish keeps what is already up.
           if summary.published.isMultiple(of: 100) { save() }
@@ -216,6 +247,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
         do {
           try cloud.remove(folderID, kind, name)
           state.published.removeValue(forKey: id)
+          isDirty = true
           summary.unpublished += 1
         } catch {
           summary.failures += 1
@@ -225,7 +257,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
 
     // A delete journaled while own records were published leaves the cache too.
     let later = RecordSyncJournal.read(journalURL)
-    state.imported = state.imported.filter { !later.contains($0.key) }
+    setImported(state.imported.filter { !later.contains($0.key) })
     return summary
   }
 
@@ -239,11 +271,11 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
   }
 
   private func save() {
-    guard let stateURL, let data = try? JSONEncoder().encode(state) else { return }
+    guard isDirty, let stateURL, let data = try? JSONEncoder().encode(state) else { return }
     try? FileManager.default.createDirectory(
       at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true
     )
-    try? data.write(to: stateURL, options: .atomic)
+    if (try? data.write(to: stateURL, options: .atomic)) != nil { isDirty = false }
   }
 
   static func order(_ lhs: UUID, _ rhs: UUID) -> Bool { lhs.uuidString < rhs.uuidString }
