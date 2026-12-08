@@ -40,4 +40,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     settingsSync.start()
     vm.recordSync.start()
   }
+
+  /// Quitting mid-dictation must not leave the speakers lowered.
+  func applicationWillTerminate(_ notification: Notification) {
+    SystemAudioController.shared.restoreImmediatelyForQuit()
+  }
 }

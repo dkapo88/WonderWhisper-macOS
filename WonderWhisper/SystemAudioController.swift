@@ -1,222 +1,159 @@
 import Foundation
 import CoreAudio
-import AppKit
 
+/// The default output now: its route and, when it has one, a control that can lower it.
+protocol OutputDeviceSource {
+  func currentOutput() -> (route: OutputRoute, control: OutputVolumeControl?)?
+}
+
+/// Quiets the Mac's speakers while dictating. Recording never waits for it: lowering and
+/// restoring run on a serial queue. The volume fades to `duckLevel` over 120 ms and eases back
+/// over 1 s. Headphones (wired, Bluetooth or Bluetooth LE) are left alone because they do not
+/// bleed into the microphone, and nothing is touched while a meeting records system audio.
 final class SystemAudioController {
-  static let shared = SystemAudioController()
-  
-  private var volumeBeforeMute: Float32?
-  private var wasMutedBeforeRecording: Bool = false
-  private var shouldRestoreAfterMute = false
-  private var mutedDeviceID: AudioDeviceID?
-  private let meetingStateLock = NSLock()
+  /// Test runs and QA builds never touch the Mac's output.
+  static let shared = SystemAudioController(
+    output: AppConfig.isTestRun || AppConfig.isQABuild ? nil : CoreAudioOutputSystem()
+  )
+
+  /// Low enough to keep music out of a dictation, without the device's own mute.
+  static let duckLevel: Float = 0.1
+
+  private let output: OutputDeviceSource?
+  private let queue = DispatchQueue(label: "WonderWhisper.SystemAudio", qos: .userInitiated)
+  private let now: () -> TimeInterval
+  private let sleep: (TimeInterval) -> Void
+  private let lock = NSLock()
+  private var generation = 0
   private var meetingCaptureActive = false
-  
-  private init() {}
+  /// The lowered output; read and written on `queue` only.
+  private var duck: OutputDuck?
+
+  init(
+    output: OutputDeviceSource?,
+    now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+  ) {
+    self.output = output
+    self.now = now
+    self.sleep = sleep
+  }
 
   func setMeetingCaptureActive(_ active: Bool) {
-    meetingStateLock.lock()
+    lock.lock()
     meetingCaptureActive = active
-    meetingStateLock.unlock()
+    lock.unlock()
   }
 
   private var isMeetingCaptureActive: Bool {
-    meetingStateLock.lock()
-    defer { meetingStateLock.unlock() }
+    lock.lock()
+    defer { lock.unlock() }
     return meetingCaptureActive
   }
-  
-  @discardableResult
-  func muteSystemAudioAndWait(settleMs: useconds_t = 100_000) -> Bool {
-    if shouldRestoreAfterMute {
-      unmuteSystemAudioAndWait()
-      guard !shouldRestoreAfterMute else { return false }
-    }
-    shouldRestoreAfterMute = false
-    mutedDeviceID = nil
-    guard !isMeetingCaptureActive else {
-      AppLog.hotkeys.log(
-        "Auto-mute suppressed while meeting capture is recording system audio"
-      )
-      return false
-    }
-    guard let deviceID = getDefaultOutputDevice() else {
-      AppLog.hotkeys.error("Failed to get default output device for muting")
-      return false
-    }
-    
-    guard isAutoMuteSafe(deviceID: deviceID) else {
-      AppLog.hotkeys.log("Auto-mute suppressed for current output device (BT/aggregate/linked IO)")
-      return false
-    }
-    
-    volumeBeforeMute = getVolume(for: deviceID)
-    wasMutedBeforeRecording = isMuted(for: deviceID)
-    
-    let ok = setMuted(true, for: deviceID)
-    if ok {
-      shouldRestoreAfterMute = true
-      mutedDeviceID = deviceID
-      waitForMute(true, deviceID: deviceID)
-      if settleMs > 0 {
-        usleep(settleMs)
-      }
-    }
-    AppLog.hotkeys.log("System audio muted. Prev vol: \(self.volumeBeforeMute ?? 0.0), wasMuted: \(self.wasMutedBeforeRecording), ok: \(ok)")
-    return ok
+
+  /// A dictation started: fade the speakers down. Returns at once.
+  func beginRecordingHold() {
+    let token = nextGeneration()
+    queue.async { self.lower(token) }
   }
-  
-  func unmuteSystemAudioAndWait() {
-    guard shouldRestoreAfterMute, let deviceID = mutedDeviceID else {
-      AppLog.hotkeys.log("System audio restore skipped because auto-mute was not applied")
+
+  /// The dictation ended (stopped, cancelled or failed to start): ease the volume back.
+  /// Safe to call when nothing was lowered. A ramp in progress yields to the newest call, so a
+  /// quick stop then start continues from the current level instead of fighting it.
+  func endRecordingHold() {
+    let token = nextGeneration()
+    queue.async { self.restore(token) }
+  }
+
+  /// At quit: puts the volume back at once, waiting at most `timeout`.
+  func restoreImmediatelyForQuit(timeout: TimeInterval = 0.5) {
+    _ = nextGeneration()
+    let done = DispatchSemaphore(value: 0)
+    queue.async {
+      self.duck?.restoreAtOnce()
+      self.duck = nil
+      done.signal()
+    }
+    _ = done.wait(timeout: .now() + timeout)
+  }
+
+  /// Waits for queued work to finish (tests).
+  func waitUntilIdle() {
+    queue.sync {}
+  }
+
+  private func nextGeneration() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    generation += 1
+    return generation
+  }
+
+  private func isCurrent(_ token: Int) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return generation == token
+  }
+
+  private func lower(_ token: Int) {
+    guard isCurrent(token) else { return }
+    guard !isMeetingCaptureActive else {
+      AppLog.hotkeys.log("Output ducking skipped while a meeting records system audio")
+      restore(token)
       return
     }
-
-    var restorationComplete = false
-    if !wasMutedBeforeRecording {
-      let ok = setMuted(false, for: deviceID)
-      if ok {
-        waitForMute(false, deviceID: deviceID)
-        restorationComplete = true
-      }
-      AppLog.hotkeys.log("System audio unmuted ok: \(ok)")
-    } else {
-      AppLog.hotkeys.log("System audio was already muted before recording, keeping it muted")
-      restorationComplete = true
+    if let duck, duck.userChanged() {
+      AppLog.hotkeys.log("Output volume changed during the last dictation; not restoring it")
+      self.duck = nil
     }
-
-    if restorationComplete {
-      shouldRestoreAfterMute = false
-      mutedDeviceID = nil
-      volumeBeforeMute = nil
-    } else {
-      AppLog.hotkeys.error("System audio restore failed; retaining the original device for retry")
-    }
-  }
-  
-  private func getDefaultOutputDevice() -> AudioDeviceID? {
-    var deviceID = AudioDeviceID(0)
-    var deviceIDSize = UInt32(MemoryLayout<AudioDeviceID>.size)
-    var address = AudioObjectPropertyAddress(
-      mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-      mScope: kAudioObjectPropertyScopeGlobal,
-      mElement: kAudioObjectPropertyElementMain
-    )
-    
-    let status = AudioObjectGetPropertyData(
-      AudioObjectID(kAudioObjectSystemObject),
-      &address,
-      0,
-      nil,
-      &deviceIDSize,
-      &deviceID
-    )
-    
-    guard status == noErr else { return nil }
-    return deviceID
-  }
-  
-  private func getVolume(for deviceID: AudioDeviceID) -> Float32? {
-    var volume = Float32(0)
-    var volumeSize = UInt32(MemoryLayout<Float32>.size)
-    var address = AudioObjectPropertyAddress(
-      mSelector: kAudioDevicePropertyVolumeScalar,
-      mScope: kAudioDevicePropertyScopeOutput,
-      mElement: kAudioObjectPropertyElementMain
-    )
-    
-    let status = AudioObjectGetPropertyData(
-      deviceID,
-      &address,
-      0,
-      nil,
-      &volumeSize,
-      &volume
-    )
-    
-    guard status == noErr else { return nil }
-    return volume
-  }
-  
-  private func isMuted(for deviceID: AudioDeviceID) -> Bool {
-    var mute = UInt32(0)
-    var muteSize = UInt32(MemoryLayout<UInt32>.size)
-    var address = AudioObjectPropertyAddress(
-      mSelector: kAudioDevicePropertyMute,
-      mScope: kAudioDevicePropertyScopeOutput,
-      mElement: kAudioObjectPropertyElementMain
-    )
-    
-    let status = AudioObjectGetPropertyData(
-      deviceID,
-      &address,
-      0,
-      nil,
-      &muteSize,
-      &mute
-    )
-    
-    guard status == noErr else { return false }
-    return mute != 0
-  }
-  
-  @discardableResult
-  private func setMuted(_ muted: Bool, for deviceID: AudioDeviceID) -> Bool {
-    var mute = UInt32(muted ? 1 : 0)
-    let muteSize = UInt32(MemoryLayout<UInt32>.size)
-    var address = AudioObjectPropertyAddress(
-      mSelector: kAudioDevicePropertyMute,
-      mScope: kAudioDevicePropertyScopeOutput,
-      mElement: kAudioObjectPropertyElementMain
-    )
-    
-    let status = AudioObjectSetPropertyData(
-      deviceID,
-      &address,
-      0,
-      nil,
-      muteSize,
-      &mute
-    )
-    
-    if status != noErr {
-      AppLog.hotkeys.error("Failed to set mute state: \(status)")
-    }
-    return status == noErr
-  }
-  
-  private func waitForMute(_ desired: Bool, deviceID: AudioDeviceID, timeoutMs: Int = 150) {
-    let start = Date()
-    while Date().timeIntervalSince(start) * 1000 < Double(timeoutMs) {
-      if isMuted(for: deviceID) == desired {
+    if duck == nil {
+      guard let current = output?.currentOutput() else {
+        AppLog.hotkeys.log("Output ducking skipped: no default output")
         return
       }
-      usleep(20_000)
+      guard current.route != .headphones else {
+        AppLog.hotkeys.debug("Output ducking skipped: headphones")
+        return
+      }
+      guard let control = current.control,
+            let fresh = OutputDuck(control: control, now: now, sleep: sleep) else {
+        AppLog.hotkeys.log("Output ducking skipped: the output has no volume control")
+        return
+      }
+      duck = fresh
+    }
+    guard let duck else { return }
+    let result = duck.ramp(to: Self.duckLevel, over: OutputDuck.lowerDuration) { isCurrent(token) }
+    switch result {
+    case .failed:
+      AppLog.hotkeys.error("Output ducking failed; volume put back")
+      self.duck = nil
+    case .done:
+      queue.asyncAfter(deadline: .now() + OutputDuck.settle) { [weak self] in
+        guard let self, self.duck === duck, self.isCurrent(token) else { return }
+        duck.noteSettledReading()
+      }
+    case .interrupted:
+      break
     }
   }
-  
-  private func isAutoMuteSafe(deviceID: AudioDeviceID) -> Bool {
-    var transportType = UInt32(0)
-    var transportTypeSize = UInt32(MemoryLayout<UInt32>.size)
-    var address = AudioObjectPropertyAddress(
-      mSelector: kAudioDevicePropertyTransportType,
-      mScope: kAudioDevicePropertyScopeOutput,
-      mElement: kAudioObjectPropertyElementMain
-    )
-    
-    let status = AudioObjectGetPropertyData(
-      deviceID,
-      &address,
-      0,
-      nil,
-      &transportTypeSize,
-      &transportType
-    )
-    
-    if status == noErr && transportType == kAudioDeviceTransportTypeBluetooth {
-      return false
+
+  private func restore(_ token: Int) {
+    guard let duck else { return }
+    if duck.userChanged() {
+      AppLog.hotkeys.log("Output volume changed while dictating; leaving it as set")
+      self.duck = nil
+      return
     }
-    
-    return true
+    let result = duck.ramp(to: 1, over: OutputDuck.restoreDuration) { isCurrent(token) }
+    if result != .interrupted { self.duck = nil }
+  }
+}
+
+/// The real default output.
+private struct CoreAudioOutputSystem: OutputDeviceSource {
+  func currentOutput() -> (route: OutputRoute, control: OutputVolumeControl?)? {
+    guard let device = CoreAudioProperty.defaultOutputDevice() else { return nil }
+    return (OutputRoute.of(device: device), CoreAudioOutputVolume(device: device))
   }
 }

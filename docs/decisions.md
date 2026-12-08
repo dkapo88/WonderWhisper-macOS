@@ -3,6 +3,19 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Smooth speaker ducking while dictating (issue #98)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Fade on a background queue; recording starts at once | Mute and wait for it to settle | The wait cost 100 to 250 ms at every start and another up to 150 ms at every stop. The first ~120 ms may carry fading music; speech-to-text copes. |
+| Keep the one existing toggle and key (`recording.autoMute.enabled`), now a fade to 10% | A picker (lower, mute, pause media), level slider and "Only on speakers" row | Good defaults over settings. 10% keeps music out of the microphone without the device's own mute, which some devices keep after the volume returns. |
+| Headphones (wired jack, Bluetooth, Bluetooth LE) always left alone | An "Only on speakers" setting | Headphones do not reach the microphone; Bluetooth was already skipped. |
+| Scale every channel by one factor; a read-only channel falls back to the virtual main volume; mute only when nothing else can be set | Write the main volume | Keeps a left/right balance and devices with partial channel controls working. |
+| A volume changed during dictation is kept | Always restore | The user's change wins. |
+| Newest begin or end wins; a ramp in progress yields and the next one continues from its level | Reference-counted holds | One dictation controller, so a generation counter covers a quick stop then start with less code. |
+| Restore at once on quit (500 ms cap) | Nothing at quit | Quitting mid-dictation must not leave the speakers low. |
+| No media pause | AppleScript pause of Music, Spotify and VLC | Needs an Automation permission prompt per player; ducking already covers every app. |
+
 ## 2026-12-08: Disk-space check before local model downloads (issue #96)
 
 | Choice | Rejected | Why |

@@ -458,6 +458,12 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-08: Speaker ducking while dictating (issue #98). The "Quiet speakers while recording"
+  toggle (`recording.autoMute.enabled`) now fades the default output to 10% over 120 ms on
+  `SystemAudioController`'s own queue and eases it back over 1 s, so recording no longer waits
+  for a mute. Headphones (`OutputRoute`: jack, Bluetooth, Bluetooth LE) and meetings are left
+  alone, a volume changed during dictation is kept, and quit restores at once. Tests and QA
+  builds get no real output (`OutputDeviceSource` is nil); tests use a fake volume control.
 - 2026-12-08: Main window redesign (issue #80): dark neutral theme, a black sidebar of
   Timeline filters, one header with Start Meeting, the Timeline replacing History, and meeting
   and Compare pages opened from it with a Back link.

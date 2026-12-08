@@ -1,0 +1,90 @@
+import Foundation
+
+/// One lowered output: its volume before dictation and how far it is lowered now. Ramps scale
+/// every channel by the same factor, so a left/right balance survives. Not thread-safe:
+/// `SystemAudioController` drives it on its serial queue.
+final class OutputDuck {
+  enum RampResult: Equatable { case done, interrupted, failed }
+
+  static let lowerDuration: TimeInterval = 0.12
+  static let restoreDuration: TimeInterval = 1.0
+  static let tick: TimeInterval = 0.016
+  /// Some devices read back a written volume late or rounded; until this has passed after a
+  /// write, a different reading is not taken as the user's own change.
+  static let settle: TimeInterval = 0.5
+  static let tolerance: Float = 0.002
+
+  let control: OutputVolumeControl
+  let originals: [Float]
+  private(set) var factor: Float = 1
+  private var expected: [Float]
+  private var lastWriteAt: TimeInterval
+  private let now: () -> TimeInterval
+  private let sleep: (TimeInterval) -> Void
+
+  /// Nil when the output's volume cannot be read.
+  init?(
+    control: OutputVolumeControl,
+    now: @escaping () -> TimeInterval,
+    sleep: @escaping (TimeInterval) -> Void
+  ) {
+    guard let originals = control.read(), !originals.isEmpty else { return nil }
+    self.control = control
+    self.originals = originals
+    self.expected = originals
+    self.now = now
+    self.sleep = sleep
+    lastWriteAt = now()
+  }
+
+  /// The volume no longer reads as what was last written (once settled): the user changed it,
+  /// so it must not be overwritten.
+  func userChanged() -> Bool {
+    guard now() - lastWriteAt >= Self.settle else { return false }
+    guard let current = control.read(), current.count == expected.count else { return true }
+    return zip(current, expected).contains { abs($0 - $1) > Self.tolerance }
+  }
+
+  /// Once a write has settled, takes the device's own reading as the reference, so a device that
+  /// rounds the volume is not mistaken for a manual change. One read, no polling.
+  func noteSettledReading() {
+    guard now() - lastWriteAt >= Self.settle, let current = control.read(),
+          current.count == expected.count else { return }
+    expected = current
+  }
+
+  /// Eases the factor to `target` (smoothstep) in 16 ms steps, stopping early when
+  /// `shouldContinue` turns false. A failed write puts every channel back to its original value.
+  func ramp(
+    to target: Float, over duration: TimeInterval, shouldContinue: () -> Bool
+  ) -> RampResult {
+    let start = factor
+    let steps = control.isStepped ? 1 : max(1, Int((duration / Self.tick).rounded(.up)))
+    for step in 1...steps {
+      guard shouldContinue() else { return .interrupted }
+      let t = Float(step) / Float(steps)
+      // A mute switch is either off or on.
+      let next = control.isStepped
+        ? (target >= 1 ? 1 : 0)
+        : start + (target - start) * t * t * (3 - 2 * t)
+      let values = originals.map { $0 * next }
+      guard control.write(values) else {
+        _ = control.write(originals)
+        factor = 1
+        return .failed
+      }
+      factor = next
+      expected = values
+      lastWriteAt = now()
+      if step < steps { sleep(Self.tick) }
+    }
+    return .done
+  }
+
+  /// Puts the original volume straight back unless the user changed it (used at quit).
+  func restoreAtOnce() {
+    guard !userChanged() else { return }
+    _ = control.write(originals)
+    factor = 1
+  }
+}
