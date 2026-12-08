@@ -217,19 +217,9 @@ final class MeetingCaptureService: NSObject {
   private let originLock = NSLock()
   private let fatalErrorLock = NSLock()
 
-  // Stream ownership. One rule: everything that acts on a stream (recovery, a backoff wake, a
-  // replacement start, a delegate error, a stall check, a sample buffer) carries the run token
-  // from when it was created and does nothing unless that token is still `runToken`, and only
-  // the installed stream of the current run counts. Start and stop change the token.
-  private let streamLock = NSLock()
-  private var runToken = 0
-  private var stream: MeetingCaptureStream?
-  private var makeStream: (() throws -> MeetingCaptureStream)?
-  private var startingStream: MeetingCaptureStream?
-  private var recoveryTask: Task<Void, Never>?
-  private var streamFailures = 0
-  private var lastMicrophoneBufferUptime: TimeInterval = 0
-  private var microphoneStallTimer: DispatchSourceTimer?
+  /// The meeting's stream and its recovery; nil when no meeting is capturing.
+  private let streamRunLock = NSLock()
+  private var streamRun: MeetingStreamRun?
   private let streamRetryDelays: [TimeInterval]
   private let microphoneStallTimeout: TimeInterval
   private var systemWriter: MeetingAudioSegmentWriter?
@@ -280,9 +270,11 @@ final class MeetingCaptureService: NSObject {
     super.init()
   }
 
-  var isCapturing: Bool { currentStream != nil || isSystemTapCapturing }
+  var isCapturing: Bool { currentRun != nil || isSystemTapCapturing }
 
-  var currentStream: MeetingCaptureStream? { streamLock.withLock { stream } }
+  private var currentRun: MeetingStreamRun? { streamRunLock.withLock { streamRun } }
+
+  var currentStream: MeetingCaptureStream? { currentRun?.installedStream }
 
   func start(
     directory: URL,
@@ -293,7 +285,7 @@ final class MeetingCaptureService: NSObject {
     onError: @escaping (Error) -> Void,
     onSystemAudioLost: @escaping (Bool) -> Void = { _ in }
   ) async throws {
-    guard currentStream == nil else { throw MeetingCaptureError.alreadyCapturing }
+    guard currentRun == nil else { throw MeetingCaptureError.alreadyCapturing }
     // A warm dictation microphone is released before this returns; none is held during the meeting.
     MeetingMicrophoneClaim.set(true)
     defer { if !isCapturing { MeetingMicrophoneClaim.set(false) } }
@@ -407,9 +399,8 @@ final class MeetingCaptureService: NSObject {
         )
       }
     } catch {
-      let failed = endStreamRun()
-      if let stream = failed.installed as? SCStream {
-        removeOutputs(from: stream)
+      for stream in endStreamRun() {
+        if let stream = stream as? SCStream { removeOutputs(from: stream) }
       }
       systemQueue.sync { stopSystemTap() }
       systemTap.samplesHandler = nil
@@ -606,11 +597,11 @@ final class MeetingCaptureService: NSObject {
   }
 
   func stop() async -> [String] {
-    let ended = endStreamRun()
-    guard ended.installed != nil || ended.starting != nil || isSystemTapCapturing else {
-      return []
-    }
-    for stream in [ended.installed, ended.starting].compactMap({ $0 }) {
+    // A run that already ended on an error still owns this meeting's files.
+    let hadRun = currentRun != nil
+    let streams = endStreamRun()
+    guard hadRun || isSystemTapCapturing else { return [] }
+    for stream in streams {
       try? await stream.stopCapture()
       if let stream = stream as? SCStream { removeOutputs(from: stream) }
     }
@@ -925,37 +916,28 @@ extension MeetingCaptureService {
     }
   }
 
-  /// Installs and starts the first stream of a new run. `makeStream` builds a stream with this
-  /// run's outputs; recovery calls it again for each replacement.
+  /// Creates this meeting's run and starts its first stream. `makeStream` builds a stream with
+  /// the meeting's outputs; recovery calls it again for each replacement.
   func startStream(using makeStream: @escaping () throws -> MeetingCaptureStream) async throws {
-    let first = try makeStream()
-    let token = streamLock.withLock {
-      runToken += 1
-      stream = first
-      self.makeStream = makeStream
-      streamFailures = 0
-      lastMicrophoneBufferUptime = ProcessInfo.processInfo.systemUptime
-      return runToken
-    }
-    try await first.startCapture()
-    startMicrophoneStallWatch(token: token)
+    let run = MeetingStreamRun(
+      makeStream: makeStream,
+      retryDelays: streamRetryDelays,
+      stallTimeout: microphoneStallTimeout,
+      stallQueue: microphoneQueue,
+      onGap: { [weak self] in self?.markStreamGap() },
+      onFatal: { [weak self] in self?.reportFatalError($0) }
+    )
+    streamRunLock.withLock { streamRun = run }
+    try await run.start()
   }
 
-  /// Ends the current run: nothing created under the old token acts after this.
-  private func endStreamRun() -> (installed: MeetingCaptureStream?, starting: MeetingCaptureStream?) {
-    let ended = streamLock.withLock {
-      runToken += 1
-      let ended = (stream, startingStream, recoveryTask, microphoneStallTimer)
-      stream = nil
-      startingStream = nil
-      recoveryTask = nil
-      microphoneStallTimer = nil
-      makeStream = nil
-      return ended
+  /// Ends and forgets the meeting's run, returning its streams to stop and release.
+  private func endStreamRun() -> [MeetingCaptureStream] {
+    let run = streamRunLock.withLock { () -> MeetingStreamRun? in
+      defer { streamRun = nil }
+      return streamRun
     }
-    ended.2?.cancel()
-    ended.3?.cancel()
-    return (ended.0, ended.1)
+    return run?.end() ?? []
   }
 
   private func removeOutputs(from stream: SCStream) {
@@ -965,161 +947,26 @@ extension MeetingCaptureService {
     try? stream.removeStreamOutput(self, type: .microphone)
   }
 
-  /// Only the installed stream of the current run writes. Its microphone buffers prove it works,
-  /// which is the only thing that resets the restart budget.
   func acceptsBuffer(from source: AnyObject, isMicrophone: Bool) -> Bool {
-    streamLock.withLock {
-      guard stream === source else { return false }
-      if isMicrophone {
-        lastMicrophoneBufferUptime = ProcessInfo.processInfo.systemUptime
-        streamFailures = 0
-      }
-      return true
-    }
+    currentRun?.acceptsBuffer(from: source, isMicrophone: isMicrophone) ?? false
   }
 
-  /// A stop reported by any stream other than the current run's installed one is dropped, except
-  /// that a replacement still starting is honoured when the user or a permission stopped it.
-  /// A permanent stop leaves the run with no stream, so nothing installs or restarts one.
   func handleStreamStop(_ stopped: AnyObject, error: Error) {
-    let permanent = MeetingStreamRecovery.isPermanent(error)
-    let token: Int? = streamLock.withLock {
-      guard stream === stopped || (permanent && startingStream === stopped) else { return nil }
-      if permanent {
-        stream = nil
-        startingStream = nil
-      }
-      return runToken
-    }
-    guard let token, let failed = stopped as? MeetingCaptureStream else { return }
-    AppLog.dictation.error("MeetingCapture: stream stopped: \(error.localizedDescription)")
-    if permanent {
-      reportFatalError(error, token: token)
-    } else {
-      beginRecovery(token: token, failed: failed, error: error)
-    }
-  }
-
-  private func reportFatalError(_ error: Error, token: Int) {
-    guard streamLock.withLock({ runToken == token }) else { return }
-    reportFatalError(error)
-  }
-
-  private func beginRecovery(token: Int, failed: MeetingCaptureStream, error: Error) {
-    streamLock.withLock {
-      guard runToken == token, stream === failed, recoveryTask == nil else { return }
-      recoveryTask = Task { [weak self] in
-        await self?.recoverStream(token: token, failed: failed, error: error)
-      }
-    }
-  }
-
-  /// Restarts only the ScreenCaptureKit stream with bounded backoff. The tap, writers and
-  /// timeline keep running; the outage is padded in the saved microphone file and stays visible
-  /// in chunk times. When attempts run out the error ends the meeting, with what was recorded
-  /// saved, as before.
-  private func recoverStream(token: Int, failed: MeetingCaptureStream, error: Error) async {
-    try? await failed.stopCapture()
-    let capturesSystemAudio = isSystemStreamOutputInstalled
-    while true {
-      let attempt: (delay: TimeInterval, make: () throws -> MeetingCaptureStream)? =
-        streamLock.withLock {
-          guard runToken == token, let make = makeStream,
-                let delay = MeetingStreamRecovery.delay(
-                  afterFailures: streamFailures,
-                  delays: streamRetryDelays
-                ) else { return nil }
-          streamFailures += 1
-          return (delay, make)
-        }
-      guard let attempt else { break }
-      try? await Task.sleep(nanoseconds: UInt64(attempt.delay * 1_000_000_000))
-      guard streamLock.withLock({ runToken == token }) else { return }
-      markStreamGap(capturesSystemAudio: capturesSystemAudio)
-      guard let replacement = try? attempt.make() else { continue }
-      guard streamLock.withLock({ () -> Bool in
-        guard runToken == token else { return false }
-        startingStream = replacement
-        return true
-      }) else { return }
-      do {
-        try await replacement.startCapture()
-      } catch {
-        AppLog.dictation.error("MeetingCapture: stream restart failed: \(error.localizedDescription)")
-        guard MeetingStreamRecovery.isPermanent(error) else { continue }
-        endRecovery(token: token)
-        reportFatalError(error, token: token)
-        return
-      }
-      let installed = streamLock.withLock {
-        guard runToken == token, startingStream === replacement else { return false }
-        startingStream = nil
-        stream = replacement
-        recoveryTask = nil
-        lastMicrophoneBufferUptime = ProcessInfo.processInfo.systemUptime
-        return true
-      }
-      guard installed else {
-        // The meeting stopped, or the user stopped this stream, while it was starting.
-        endRecovery(token: token)
-        try? await replacement.stopCapture()
-        return
-      }
-      AppLog.dictation.log("MeetingCapture: stream restarted")
-      return
-    }
-    endRecovery(token: token)
-    reportFatalError(error, token: token)
-  }
-
-  private func endRecovery(token: Int) {
-    streamLock.withLock {
-      guard runToken == token else { return }
-      startingStream = nil
-      recoveryTask = nil
-    }
+    currentRun?.handleStop(stopped, error: error)
   }
 
   /// Ends the partial frames before the outage so resumed audio starts on its own timestamps.
-  private func markStreamGap(capturesSystemAudio: Bool) {
+  private func markStreamGap() {
     microphoneQueue.sync {
       flushMicrophoneNativeSamples()
       microphoneNativeSampleRate = nil
       microphoneFramer.finish().forEach { onChunk?($0) }
     }
-    guard capturesSystemAudio else { return }
+    guard isSystemStreamOutputInstalled else { return }
     systemQueue.sync {
       flushSystemNativeSamples()
       systemNativeSampleRate = nil
       systemFramer.finish().forEach { onChunk?($0) }
     }
-  }
-
-  /// A stream can stop delivering microphone audio without reporting an error. Buffers flow even
-  /// in silence or while muted, so a long pause means it stalled: restart it like a failure.
-  private func startMicrophoneStallWatch(token: Int) {
-    let timer = DispatchSource.makeTimerSource(queue: microphoneQueue)
-    let period = microphoneStallTimeout / 3
-    timer.schedule(deadline: .now() + period, repeating: period, leeway: .milliseconds(100))
-    timer.setEventHandler { [weak self] in self?.checkMicrophoneStall(token: token) }
-    timer.resume()
-    let kept = streamLock.withLock { () -> Bool in
-      guard runToken == token else { return false }
-      microphoneStallTimer = timer
-      return true
-    }
-    if !kept { timer.cancel() }
-  }
-
-  private func checkMicrophoneStall(token: Int) {
-    let now = ProcessInfo.processInfo.systemUptime
-    let stalled: MeetingCaptureStream? = streamLock.withLock {
-      guard runToken == token, recoveryTask == nil,
-            now - lastMicrophoneBufferUptime >= microphoneStallTimeout else { return nil }
-      return stream
-    }
-    guard let stalled else { return }
-    AppLog.dictation.error("MeetingCapture: microphone stalled; restarting the stream")
-    beginRecovery(token: token, failed: stalled, error: MeetingStreamStalledError())
   }
 }

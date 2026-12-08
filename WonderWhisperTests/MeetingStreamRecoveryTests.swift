@@ -106,6 +106,62 @@ struct MeetingStreamRecoveryTests {
     _ = await harness.service.stop()
   }
 
+  @Test func stopAfterAPermanentErrorStillReleasesTheMeeting() async throws {
+    let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01])
+    let streams = FakeStreams()
+    try await harness.service.startStream(using: streams.make)
+    harness.service.handleStreamStop(streams.made[0], error: Self.userStopped)
+    #expect(harness.errors.all.count == 1)
+    #expect(harness.service.isCapturing)
+
+    _ = await harness.service.stop()
+    #expect(streams.made[0].stopCalled)
+    #expect(!harness.service.isCapturing)
+  }
+
+  @Test func aUserStopDuringBackoffStartsNoNewStream() async throws {
+    let harness = try Harness(delays: [0.3, 0.3, 0.3, 0.3, 0.3])
+    let streams = FakeStreams()
+    try await harness.service.startStream(using: streams.make)
+    harness.service.handleStreamStop(streams.made[0], error: Self.transient)
+    harness.service.handleStreamStop(streams.made[0], error: Self.userStopped)
+
+    try await Task.sleep(nanoseconds: 500_000_000)
+    #expect(streams.made.count == 1)
+    #expect(harness.errors.all.count == 1)
+    _ = await harness.service.stop()
+  }
+
+  @Test func aUserStopThenAFailedReplacementStartStartsNoOther() async throws {
+    let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01])
+    let streams = FakeStreams(gateReplacements: true, replacementStartError: Self.transient)
+    try await harness.service.startStream(using: streams.make)
+    harness.service.handleStreamStop(streams.made[0], error: Self.transient)
+    try await waitUntil { streams.made.count == 2 && streams.made[1].startCalled }
+
+    harness.service.handleStreamStop(streams.made[1], error: Self.userStopped)
+    streams.made[1].releaseStart()
+    try await Task.sleep(nanoseconds: 200_000_000)
+    #expect(streams.made.count == 2)
+    #expect(harness.errors.all.count == 1)
+    _ = await harness.service.stop()
+  }
+
+  @Test func aFailedStreamNoLongerCountsOnceRecoveryBegins() async throws {
+    let harness = try Harness(delays: [0.05, 0.05], stallTimeout: 0.15)
+    let streams = FakeStreams()
+    try await harness.service.startStream(using: streams.make)
+    harness.service.handleStreamStop(streams.made[0], error: Self.transient)
+    #expect(!harness.service.acceptsBuffer(from: streams.made[0], isMicrophone: true))
+
+    try await waitUntil { !harness.errors.all.isEmpty }
+    try await Task.sleep(nanoseconds: 500_000_000)
+    #expect(streams.made.count == 3)
+    #expect(harness.service.currentStream == nil)
+    #expect(streams.made.allSatisfy { $0.stopCount <= 1 })
+    _ = await harness.service.stop()
+  }
+
   @Test func aReplacementThatNeverDeliversAudioExhaustsAfterFiveAttempts() async throws {
     let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01], stallTimeout: 0.15)
     let streams = FakeStreams()
@@ -136,6 +192,11 @@ struct MeetingStreamRecoveryTests {
     #expect(harness.errors.all.count == 1)
     _ = await harness.service.stop()
   }
+
+  private static let userStopped = NSError(
+    domain: SCStreamErrorDomain,
+    code: SCStreamError.Code.userStopped.rawValue
+  )
 
   private static let transient = NSError(
     domain: SCStreamErrorDomain,
@@ -196,7 +257,7 @@ private final class FakeStream: MeetingCaptureStream, @unchecked Sendable {
   private var gate: CheckedContinuation<Void, Never>?
   private var released = false
   private var _startCalled = false
-  private var _stopCalled = false
+  private var _stopCount = 0
   let gated: Bool
   let startError: Error?
 
@@ -206,7 +267,8 @@ private final class FakeStream: MeetingCaptureStream, @unchecked Sendable {
   }
 
   var startCalled: Bool { lock.withLock { _startCalled } }
-  var stopCalled: Bool { lock.withLock { _stopCalled } }
+  var stopCalled: Bool { stopCount > 0 }
+  var stopCount: Int { lock.withLock { _stopCount } }
 
   func startCapture() async throws {
     lock.withLock { _startCalled = true }
@@ -223,7 +285,7 @@ private final class FakeStream: MeetingCaptureStream, @unchecked Sendable {
     if let startError { throw startError }
   }
 
-  func stopCapture() async throws { lock.withLock { _stopCalled = true } }
+  func stopCapture() async throws { lock.withLock { _stopCount += 1 } }
 
   func releaseStart() {
     let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
