@@ -40,13 +40,6 @@ struct ParakeetUnifiedLiveTests {
     func getPartialTranscript() -> String { "" }
   }
 
-  final class Previews: @unchecked Sendable {
-    private let lock = NSLock()
-    private var texts: [String] = []
-    var all: [String] { lock.withLock { texts } }
-    func add(_ text: String) { lock.withLock { texts.append(text) } }
-  }
-
   /// Thread-safe recorder of values (backend loads, live-flag changes) and a settable selection.
   final class Box<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
@@ -135,7 +128,7 @@ struct ParakeetUnifiedLiveTests {
   @Test func aLiveSessionDecodesRecorderAudioAndSettlesOnce() async throws {
     let stream = FakeLiveStream()
     let provider = makeProvider(stream)
-    let previews = Previews()
+    let previews = Box<String>()
     await provider.setOnLivePreview { previews.add($0) }
 
     #expect(await provider.beginLiveStream(settings: settings))
@@ -177,7 +170,7 @@ struct ParakeetUnifiedLiveTests {
     #expect(await stream.samples == 8_000)
   }
 
-  @Test func aBackendSwitchWaitsForTheLiveDictationToEnd() async throws {
+  @Test func aSelectionChangeDuringALiveDictationLoadsNothingNowOrLater() async throws {
     let stream = FakeLiveStream()
     let selection = Selection(.unifiedLive)
     let loads = Box<ParakeetModelKind>()
@@ -189,11 +182,15 @@ struct ParakeetUnifiedLiveTests {
     provider.enqueuePCM16(Self.pcm16(samples: 1_600))
     selection.current = .barkClean
     await provider.setSelected(true)
+    #expect(try await provider.endLiveStream() == "live text")
+    // Still finalising (the WAV fallback could run): a change here loads nothing either.
+    await provider.setSelected(true)
+    await provider.endLiveDictation()
     await provider.waitForBackgroundWorkForTesting()
     #expect(loads.all == [.unifiedLive])
 
-    #expect(try await provider.endLiveStream() == "live text")
-    await provider.waitForBackgroundWorkForTesting()
+    // The new model loads on its next use, like any cold model.
+    await provider.warmUp()
     #expect(loads.all == [.unifiedLive, .barkClean])
   }
 
@@ -234,7 +231,7 @@ struct ParakeetUnifiedLiveTests {
     await controller.updateClipboardContextEnabled(false)
     await controller.updateSelectedTextEnabled(false)
     await controller.updateActiveTextFieldEnabled(false)
-    if let liveFlags { await controller.setOnLiveTranscriptChange { liveFlags.add($0) } }
+    if let liveFlags { await controller.setOnParakeetLiveChange { liveFlags.add($0) } }
     await controller.toggle(userPrompt: "")
     await duringRecording(controller)
     await controller.finish(userPrompt: "")
@@ -250,42 +247,39 @@ struct ParakeetUnifiedLiveTests {
 
   @Test func anEmptyStreamRecoversFromTheBackupRecording() async {
     let stream = FakeLiveStream(results: ["", "recovered"])
-    #expect(await runDictation(with: stream) == ["recovered "])
+    let provider = makeProvider(stream)
+    #expect(await runDictation(with: stream, transcriber: provider) == ["recovered "])
     #expect(await stream.finishes == 2)
+    // The live hold ends only once the dictation, WAV fallback included, has its text.
+    #expect(await provider.liveDictationActiveForTesting == false)
   }
 
-  @Test func theLiveFlagFollowsTheCapturedSessionOnly() async {
+  @Test func cloudEnginesShowAtRecordingStartAndParakeetOnlyFromItsLiveSession() {
+    for engine in SimpleVoiceEngine.allCases {
+      #expect(!StreamingTranscriptOverlay.isShown(false, engine, true))
+      #expect(StreamingTranscriptOverlay.isShown(true, engine, false) == engine.showsLiveTranscript)
+      #expect(StreamingTranscriptOverlay.isShown(true, engine, true))
+    }
+  }
+
+  @Test func theParakeetLiveFlagFollowsTheCapturedSessionOnly() async {
     let flags = Box<Bool>()
     _ = await runDictation(with: FakeLiveStream(), liveFlags: flags)
-    #expect(flags.all == [true, false])
+    #expect(flags.all.contains(true) && flags.all.last == false)
 
     let batchFlags = Box<Bool>()
     let batch = DictationControllerConfigurationTests.NamedTranscriber("batch")
     #expect(await runDictation(with: FakeLiveStream(), transcriber: batch, liveFlags: batchFlags)
       == ["batch "])
-    #expect(batchFlags.all.isEmpty)
+    #expect(!batchFlags.all.contains(true))
   }
 
   @Test func aStopTimeVoiceOverrideLeavesTheLiveDictationAlone() async {
     let stream = FakeLiveStream(results: ["", "recovered"])
     let loads = Box<ParakeetModelKind>()
     let other = DictationControllerConfigurationTests.NamedTranscriber("other")
-    let override = DictationConfiguration(
-      transcriber: other,
-      transcriberSettings: TranscriptionSettings(
-        endpoint: URL(string: "https://localhost")!, model: "parakeet-bark-clean", language: "fr"
-      ),
-      llm: OpenRouterLLMProvider(client: OpenRouterHTTPClient(apiKeyProvider: { nil })),
-      llmSettings: LLMSettings(endpoint: AppConfig.openrouterChatCompletions, model: "test"),
-      llmEnabled: false,
-      screenContextEnabled: false,
-      screenContextCaptureMode: .text,
-      clipboardContextEnabled: false,
-      selectedTextEnabled: false,
-      activeTextFieldEnabled: false,
-      screenImageEnabled: false,
-      autoMuteEnabled: false
-    )
+    let override = DictationControllerConfigurationTests()
+      .configuration(other, model: "parakeet-bark-clean")
     let inserted = await runDictation(with: stream, loads: loads) { controller in
       await controller.applySessionOverride(override, replacingTranscriber: true, languageOverride: "fr")
     }

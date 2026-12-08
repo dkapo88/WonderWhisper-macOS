@@ -85,6 +85,7 @@ private struct HistoryContent: View {
     Button("Reprocess", systemImage: "arrow.clockwise") {
       Task { await vm.reprocessHistoryEntry(entry) }
     }
+    .disabled(vm.isDictationBusy)
     if entry.audioFilename != nil {
       Button("Show Audio in Finder", systemImage: "waveform") {
         history.revealInFinder(entry: entry)
@@ -146,6 +147,7 @@ private struct HistoryContent: View {
         Label("Reprocess", systemImage: "arrow.clockwise")
       }
       .iconOnlyLabel(iconOnly)
+      .disabled(vm.isDictationBusy)
       .help("Run this recording through the current model and prompt again")
 
       Menu {

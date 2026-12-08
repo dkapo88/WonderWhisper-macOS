@@ -13,6 +13,7 @@ in [spec.md](spec.md).
 | The empty-stream fallback runs the backup recording through the same streaming model | Fall back to batch Unified | One model in memory; the stream over a whole file is the same decode. |
 | A load failure keeps the files; Retry loads them again | FluidAudio's purge-and-refetch loader | Same rule as Cohere Nano: never delete a model automatically. |
 | No vocabulary boosting yet | Boost the stream | Boosting a stream is configured per manager and cannot be turned off without reloading it; left out to keep this small. |
+| While a dictation that started a live session runs (until its final text, WAV fallback included), a model change loads nothing, now or later; History Reprocess is off while any dictation records or finalises | Defer the load and run it after the session | One decoder at a time, with no queued work to race the fallback; the new model loads on next use like any cold model. |
 | No prewarm decode | Prewarm like the batch models | The first chunk decodes while the user is still speaking, so there is no cold decode to hide. |
 | A live session started with the recording owns that dictation: a stop-time selected-text voice override changes neither the provider nor the settings used for the result or the WAV fallback | Let the override pick another model at stop | The stream has already heard the whole recording; switching at stop would load a second model for a worse or slower result. |
 

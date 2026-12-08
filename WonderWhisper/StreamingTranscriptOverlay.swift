@@ -44,12 +44,11 @@ final class StreamingTranscriptOverlay {
     // Drive visibility and text directly from the view model, independent of any SwiftUI
     // view lifecycle. Previously these were `.onReceive` modifiers on ContentView, so the
     // overlay silently stopped showing whenever the main window was closed (while the
-    // waveform, which self-subscribes like this, kept working). Shown only while the
-    // session the controller captured at start streams live text, so a per-prompt model or a
-    // mid-session settings switch never makes the overlay disagree with what is streaming.
+    // waveform, which self-subscribes like this, kept working). Single predicate so a
+    // mid-session engine switch (or a non-live engine) also hides correctly.
     viewModel.$isRecording
-      .combineLatest(viewModel.$liveTranscriptActive)
-      .map { isRecording, live in isRecording && live }
+      .combineLatest(viewModel.$simpleVoiceEngine, viewModel.$parakeetLiveActive)
+      .map(Self.isShown)
       .removeDuplicates()
       .sink { [weak self] shouldShow in
         guard let self else { return }
@@ -79,6 +78,10 @@ final class StreamingTranscriptOverlay {
         Task { @MainActor in self.positionAtTopCenter() }
       }
       .store(in: &cancellables)
+  }
+
+  nonisolated static func isShown(_ on: Bool, _ engine: SimpleVoiceEngine, _ live: Bool) -> Bool {
+    on && (engine.showsLiveTranscript || live)
   }
 
   /// Show the overlay with animation

@@ -9,8 +9,7 @@ enum TranscriptionChoice: Hashable, Identifiable {
   /// Any other engine (never `.parakeetLocal`).
   case engine(SimpleVoiceEngine)
 
-  /// On-device models first (Bark Clean, Unified, Ultra, Nemotron Unified, Unified Live, Qwen when
-  /// available), then cloud.
+  /// On-device models first (Bark Clean, Unified, Ultra, Nemotron Unified, Qwen when available), then cloud.
   static var available: [TranscriptionChoice] {
     ParakeetModelKind.allCases.map(TranscriptionChoice.parakeet)
       + SimpleVoiceEngine.availableEngines

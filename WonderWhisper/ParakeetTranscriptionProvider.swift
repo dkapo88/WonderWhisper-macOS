@@ -401,7 +401,8 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     }
 
     private func ensureResidentInBackground() {
-        guard isSelected, !memoryPressureHold else { return }
+        // During a live dictation nothing loads, now or later; a new model loads on next use.
+        guard isSelected, !memoryPressureHold, liveTask == nil else { return }
         let kind = effectiveKind(for: nil)
         let generation = residencyGeneration
         if preloadTask != nil, let key = preloadKey, key.generation == generation, key.kind == kind {
@@ -422,11 +423,6 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         }
         guard isInstalled(kind) else {
             AppLog.dictation.log("[Parakeet] background load skipped: \(kind.rawValue, privacy: .public) not installed")
-            return
-        }
-        // A live dictation holds its decoder: replacing or adding a backend waits for it to end.
-        guard liveTask == nil else {
-            AppLog.dictation.log("[Parakeet] background load deferred: live dictation running")
             return
         }
         let wasResident = loadedKind == kind && isLoaded(kind)
@@ -776,9 +772,8 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         onLivePreview = callback
     }
 
-    /// Starts streaming a dictation when the model it runs is Unified Live and downloaded (a
-    /// missing model downloads on the file path instead). Returns whether it started; recorder
-    /// audio then goes to `enqueuePCM16`. Never waits for the model: audio queues while it loads.
+    /// Starts streaming when the dictation's model is Unified Live and downloaded; audio then goes
+    /// to `enqueuePCM16` and queues while the model loads. Returns whether it started.
     func beginLiveStream(settings: TranscriptionSettings) -> Bool {
         let kind = effectiveKind(for: settings)
         guard kind == .unifiedLive, isInstalled(kind) else { return false }
@@ -796,13 +791,10 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         _ = liveAudio.withLock { $0 }?.yield(data)
     }
 
-    /// Ends the live dictation after the recorder stopped and returns its final text. Throws
-    /// when the stream failed; the caller then transcribes the backup recording.
+    /// Final text after the recorder stopped; throws when the stream failed (WAV fallback runs).
     func endLiveStream() async throws -> String {
         liveAudio.withLock { $0?.finish(); $0 = nil }
         guard let task = liveTask else { return "" }
-        liveTask = nil
-        defer { ensureResidentInBackground() } // a load deferred during the session runs now
         let text = try await task.value
         lastInferenceAt = DictationClock.now()
         scheduleIdleUnload()
@@ -812,10 +804,15 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     /// Drops a live dictation (silent clip, cancel, failed start) and its text.
     func abortLiveStream() {
         liveAudio.withLock { $0?.finish(); $0 = nil }
+        liveTask?.cancel()
+    }
+
+    /// Its dictation is over (final text and WAV fallback settled, or cancelled): ends the hold.
+    func endLiveDictation() async {
+        abortLiveStream()
         guard let task = liveTask else { return }
-        task.cancel()
-        liveTask = nil
-        ensureResidentInBackground()
+        _ = try? await task.value
+        if liveTask == task { liveTask = nil }
     }
 
     private func runLiveSession(audio: AsyncStream<Data>) async throws -> String {
@@ -1073,6 +1070,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     }
 
     var loadedKindForTesting: ParakeetModelKind? { loadedKind }
+    var liveDictationActiveForTesting: Bool { liveTask != nil }
 
     func effectiveKindForTesting(_ settings: TranscriptionSettings?) -> ParakeetModelKind {
         effectiveKind(for: settings)
@@ -1311,6 +1309,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     nonisolated func enqueuePCM16(_ data: Data) {}
     func endLiveStream() async throws -> String { "" }
     func abortLiveStream() {}
+    func endLiveDictation() async {}
     func transcribe(fileURL: URL, settings: TranscriptionSettings) async throws -> String {
         throw ProviderError.notImplemented
     }
