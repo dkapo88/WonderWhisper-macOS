@@ -582,29 +582,49 @@ extension AudioRecorder {
         Self.cleanupOldTemporaryFilesIfNeeded()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("dictation_\(UUID().uuidString).\(audioFormatSettings().filename)")
-        let resolvedUID = DictationInputRoute.currentDictationUID(for: AudioInputSelection.load())
-        let uid = Self.uidToBind(
-            resolvedUID: resolvedUID,
-            systemDefaultUID: AudioDeviceManager.currentDefaultInputUID()
-        )
-        let deviceID = uid.flatMap { AudioDeviceManager.deviceID(forUID: $0) }
-        do {
-            try startCaptureEngine(url: url, deviceID: deviceID)
-        } catch where deviceID != nil {
-            AppLog.dictation.error("Capture on the chosen microphone failed (\(error.localizedDescription, privacy: .public)); using the system default")
-            try startCaptureEngine(url: url, deviceID: nil)
-        }
+        let openedUID = try openDictationMicrophone(url: url)
         captureURL = url
         isRecording = true
         startCaptureLevelUpdates()
 
-        // Raise the recording mic's input gain asynchronously unless voice processing (AGC) is on
-        if !AppConfig.defaults.bool(forKey: "audio.voiceProcessing.enabled"), let resolvedUID {
+        // Raise the gain of the mic actually opened, asynchronously, unless voice processing (AGC) is on
+        if !AppConfig.defaults.bool(forKey: "audio.voiceProcessing.enabled") {
             DispatchQueue.global(qos: .userInitiated).async {
-                _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: resolvedUID)
+                _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: openedUID)
             }
         }
         return url
+    }
+
+    /// Starts capture on the resolved mic and returns its UID. A mic the user chose gets one
+    /// fallback by the same rules; no usable mic fails the start like any unavailable mic.
+    private func openDictationMicrophone(url: URL) throws -> String {
+        let inputs = DictationInputRoute.Inputs.current(for: AudioInputSelection.load())
+        var candidate = inputs.resolved
+        var failedUID: String?
+        while let uid = candidate {
+            do {
+                let bindUID = Self.uidToBind(resolvedUID: uid, systemDefaultUID: inputs.systemDefaultUID)
+                let deviceID = try bindUID.map { bindUID in
+                    guard let id = AudioDeviceManager.deviceID(forUID: bindUID) else {
+                        throw NSError(domain: "AudioRecorder", code: -6, userInfo: [
+                            NSLocalizedDescriptionKey: "The microphone was disconnected"
+                        ])
+                    }
+                    return id
+                }
+                try startCaptureEngine(url: url, deviceID: deviceID)
+                return uid
+            } catch where failedUID == nil {
+                AppLog.dictation.error("Capture on the resolved microphone failed: \(error.localizedDescription, privacy: .public)")
+                failedUID = uid
+                candidate = inputs.fallback(afterFailureOf: uid)
+                if candidate == nil { throw error }
+            }
+        }
+        throw NSError(domain: "AudioRecorder", code: -7, userInfo: [
+            NSLocalizedDescriptionKey: "No microphone available"
+        ])
     }
 
     /// Builds, binds and starts the engine. Any failure tears everything down before throwing.

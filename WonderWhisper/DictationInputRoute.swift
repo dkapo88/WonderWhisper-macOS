@@ -19,7 +19,8 @@ enum DictationInputRoute: Equatable {
     var route: DictationInputRoute
   }
 
-  /// The UID to record from, or nil when no input exists.
+  /// The UID to record from, or nil when no usable input exists (a closed lid's mic alone is
+  /// not usable: it records silence).
   /// - Parameters:
   ///   - priorityUIDs: the user's explicit order (empty when following the system default).
   ///   - devices: the inputs available now.
@@ -29,24 +30,22 @@ enum DictationInputRoute: Equatable {
     systemDefaultUID: String?,
     lidClosed: Bool
   ) -> String? {
+    // Inputs could not be listed: follow the default as before.
+    guard !devices.isEmpty else { return systemDefaultUID }
     func route(_ uid: String) -> DictationInputRoute? { devices.first { $0.uid == uid }?.route }
     func usable(_ uid: String) -> Bool {
       guard let route = route(uid) else { return false }
       return !(lidClosed && route == .builtInMic)
     }
     if let chosen = priorityUIDs.first(where: usable) { return chosen }
+    if let systemUID = systemDefaultUID, usable(systemUID), route(systemUID) != .bluetooth { return systemUID }
 
-    guard let systemUID = systemDefaultUID, let systemRoute = route(systemUID) else {
-      return systemDefaultUID
-    }
-    let lidMuted = lidClosed && systemRoute == .builtInMic
-    guard systemRoute == .bluetooth || lidMuted else { return systemUID }
-
+    // The default is a headset, the closed lid's mic, or not reported: a wired or built-in mic
+    // stands in, else a headset (the default one first).
     let builtIn = lidClosed ? nil : devices.first { $0.route == .builtInMic }
     if let standIn = builtIn ?? devices.first(where: { $0.route == .other }) { return standIn.uid }
-    // No wired or built-in mic: a closed lid still prefers a headset to recording silence.
-    if lidMuted, let headset = devices.first(where: { $0.route == .bluetooth }) { return headset.uid }
-    return systemUID
+    if let systemUID = systemDefaultUID, route(systemUID) == .bluetooth { return systemUID }
+    return devices.first { $0.route == .bluetooth }?.uid
   }
 
   /// Classifies a Core Audio input by transport. A built-in transport is the internal mic unless
@@ -75,21 +74,46 @@ enum DictationInputRoute: Equatable {
 
   // MARK: - Live system state
 
-  /// The microphone a dictation started now should record from.
-  static func currentDictationUID(for selection: AudioInputSelection) -> String? {
-    let priorityUIDs: [String]
-    switch selection {
-    case .systemDefault:
-      priorityUIDs = []
-    case .deviceUID(let selected):
-      priorityUIDs = [selected] + AudioDeviceManager.inputPriorities().map(\.uid).filter { $0 != selected }
+  /// One snapshot of what the resolver decides from.
+  struct Inputs {
+    var priorityUIDs: [String]
+    var devices: [Device]
+    var systemDefaultUID: String?
+    var lidClosed: Bool
+
+    var resolved: String? {
+      DictationInputRoute.resolve(
+        priorityUIDs: priorityUIDs, devices: devices, systemDefaultUID: systemDefaultUID, lidClosed: lidClosed
+      )
     }
-    return resolve(
-      priorityUIDs: priorityUIDs,
-      devices: currentDevices(),
-      systemDefaultUID: AudioDeviceManager.currentDefaultInputUID(),
-      lidClosed: isLidClosed()
-    )
+
+    /// The mic to try after `uid` failed to open. Only a mic the user chose falls back, by the
+    /// same rules without it; a failed automatic stand-in fails the start rather than open a
+    /// device the rules passed over.
+    func fallback(afterFailureOf uid: String) -> String? {
+      guard priorityUIDs.contains(uid) else { return nil }
+      var rest = self
+      rest.priorityUIDs.removeAll { $0 == uid }
+      rest.devices.removeAll { $0.uid == uid }
+      return rest.resolved
+    }
+
+    /// The system's inputs now, for a dictation starting with `selection`.
+    static func current(for selection: AudioInputSelection) -> Inputs {
+      let priorityUIDs: [String]
+      switch selection {
+      case .systemDefault:
+        priorityUIDs = []
+      case .deviceUID(let selected):
+        priorityUIDs = [selected] + AudioDeviceManager.inputPriorities().map(\.uid).filter { $0 != selected }
+      }
+      return Inputs(
+        priorityUIDs: priorityUIDs,
+        devices: currentDevices(),
+        systemDefaultUID: AudioDeviceManager.currentDefaultInputUID(),
+        lidClosed: isLidClosed()
+      )
+    }
   }
 
   /// The inputs available now, classified.
