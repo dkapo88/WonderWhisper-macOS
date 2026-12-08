@@ -12,6 +12,15 @@ in [spec.md](spec.md).
 | Any microphone, not only Bluetooth; the settings subtitle names the costs (microphone indicator on, headset music in call quality) | Bluetooth only; automatic caps when media plays | The owner picks the time; a wired mic gains little but nothing breaks. |
 | Release when the time runs out, measured from the moment capture turns warm and checked again at reuse (an expired hold always starts cold), or on sleep, display sleep, screen lock, user switch, any display change (covers a lid closed onto an external display), a route change, a meeting starting, a microphone setting change and quit | Release on the timer only | An open microphone should never outlive the reason for it. Releases run on the thread that triggers them, never behind the recording's file close. The setting is read at the hold itself, and a meeting's start releases the microphone before it opens it and blocks new holds until it ends. A legacy-recorder flag set outside the app is caught at the next start; a route change that keeps the engine's format and a screen saver that neither locks nor sleeps the display wait for the timer. |
 
+## 2026-12-08: Meeting call audio survives output changes (issue #97)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Rebuild the system audio tap after a default-output change or wake, stopping the old tap first | An overlapping in-place swap | Stop-then-start cannot duplicate audio; the short gap is padded in the saved file and stays visible in transcript times. |
+| Event triggers only | A callback or digital-silence watchdog | Telling a broken tap from a quiet call needs output-activity probes that only real hardware can validate; churn during silence would cost gaps and CPU. |
+| Keep the IOProc as is | A lock-free ring buffer rewrite | No observed defect; any glitch would touch only our own capture. |
+| Three retries, then a warning in the meeting overlay and status | Stop the meeting, or fall back to ScreenCaptureKit audio | The microphone keeps recording; a later output change or wake tries again. |
+
 ## 2026-12-08: Local server LLM cleanup (issue #94)
 
 | Choice | Rejected | Why |
