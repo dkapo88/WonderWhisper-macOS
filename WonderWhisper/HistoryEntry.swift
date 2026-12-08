@@ -29,4 +29,18 @@ struct HistoryEntry: Identifiable, Codable, Hashable {
     var transcriptionSeconds: Double?
     var llmSeconds: Double?
     var totalSeconds: Double?
+    /// The prompt that processed the recording (dictation or command). Nil for entries made
+    /// before it was recorded, and for agent turns.
+    var promptID: UUID? = nil
+
+    enum Kind {
+        case dictation
+        case command
+    }
+
+    /// Command entries are the ones the command prompt processed; everything else is a
+    /// dictation.
+    var kind: Kind {
+        promptID == SimplePromptKind.command.promptID ? .command : .dictation
+    }
 }

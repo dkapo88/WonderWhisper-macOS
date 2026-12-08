@@ -12,6 +12,19 @@ in [spec.md](spec.md).
 | Continuation reads only the 200 characters before the caret, with active-field context on and the target app still frontmost | Use the whole field value | The field value says nothing about where the caret is. |
 | No spoken numbers, emoji or "at name" mentions | Spoken-number, emoji and mention catalogues | Bark already normalises numbers; "meet at noon" would become a mention. |
 
+## 2026-12-08: Main window shell (issue #80)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| A Timeline of dictations, commands and meetings by day replaces History; the sidebar filters it (All, Dictations, Commands, Meetings) | Separate History and Meetings lists | The owner approved the Timeline home; one place shows what happened today. |
+| An entry is a command when its saved `promptID` is the Command prompt's; entries without one are dictations | Guess from the output or the LLM messages | Exact for new entries, and old files decode unchanged. |
+| A header drawn in the page under a hidden title bar | Toolbar items | Toolbar items draw a band and their own bezels; the approved header has neither. |
+| Compare Models moves to the header's More menu | Keep them in the sidebar | The sidebar holds only the Timeline filters and the pages that set up each mode. |
+| Meetings stays the existing list and detail until the meeting page is redrawn | Redraw it now | Keeps this change to the shell; the meeting page follows separately. |
+| Render tests draw borderless windows far off every display | Titled windows placed off screen | AppKit moved titled windows back on screen during the run. |
+| Loading a History page never deletes: a page fills the list only to the limit, and only a new entry applies retention on disk | Trim to the limit after every load | An entry saved while a page was being read could make that load delete an older saved entry and its audio. |
+| Entry menus offer Delete (with the meeting page's confirmation), and Compare Models only for this Mac's entries | Compare for synced entries | Synced entries are read-only, like Reprocess: they are never sent to a model from another Mac. |
+
 ## 2026-12-08: Dark neutral theme (issue #80)
 
 | Choice | Rejected | Why |

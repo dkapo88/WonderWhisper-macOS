@@ -552,7 +552,7 @@ struct TranscriptionBackendBenchmarkTests {
       let port = try await stub.start()
       defer { stub.stop() }
       let url = URL(string: "http://127.0.0.1:\(port)/openai/v1/audio/transcriptions")!
-      let groq = GroqTranscriptionProvider(client: GroqHTTPClient(apiKeyProvider: { "gsk_test_benchmark_key_1234567890" }))
+      let groq = GroqTranscriptionProvider(client: MultipartHTTPClient(.groq, apiKeyProvider: { "gsk_test_benchmark_key_1234567890" }))
       let copy = try TranscriptionBenchmarkCorpus.freshWAVCopy(of: shortClip.wavURL, in: workDir, runIndex: 99)
       let t0 = DispatchTime.now().uptimeNanoseconds
       var succeeded = false
@@ -587,7 +587,7 @@ struct TranscriptionBackendBenchmarkTests {
       let port = try await stub.start()
       defer { stub.stop() }
       let url = URL(string: "http://127.0.0.1:\(port)/v1/stt")!
-      let xai = XAITranscriptionProvider(client: XAIHTTPClient(apiKeyProvider: { "xai-test-key" }))
+      let xai = XAITranscriptionProvider(client: MultipartHTTPClient(.xai, apiKeyProvider: { "xai-test-key" }))
       let copy = try TranscriptionBenchmarkCorpus.freshWAVCopy(of: shortClip.wavURL, in: workDir, runIndex: 98)
       let t0 = DispatchTime.now().uptimeNanoseconds
       var succeeded = false
@@ -758,7 +758,7 @@ struct TranscriptionBackendBenchmarkTests {
     guard let key = Self.apiKey(named: "GROQ_API_KEY") else {
       return skipped("groq", reason: "GROQ_API_KEY not set in environment")
     }
-    let provider = GroqTranscriptionProvider(client: GroqHTTPClient(apiKeyProvider: { key }))
+    let provider = GroqTranscriptionProvider(client: MultipartHTTPClient(.groq, apiKeyProvider: { key }))
     var samples: [RunSample] = []
     for clip in clips {
       for run in 0..<Self.runs {
@@ -822,7 +822,7 @@ struct TranscriptionBackendBenchmarkTests {
     guard let key = Self.apiKey(named: "XAI_API_KEY") else {
       return skipped("xai-batch", reason: "XAI_API_KEY not set in environment")
     }
-    let provider = XAITranscriptionProvider(client: XAIHTTPClient(apiKeyProvider: { key }))
+    let provider = XAITranscriptionProvider(client: MultipartHTTPClient(.xai, apiKeyProvider: { key }))
     var samples: [RunSample] = []
     for clip in clips {
       for run in 0..<Self.runs {
@@ -883,7 +883,7 @@ struct TranscriptionBackendBenchmarkTests {
     guard let key = Self.apiKey(named: "COHERE_API_KEY") else {
       return skipped(route, reason: "COHERE_API_KEY not set in environment")
     }
-    let provider = CohereTranscriptionProvider(client: CohereHTTPClient(apiKeyProvider: { key }))
+    let provider = CohereTranscriptionProvider(client: MultipartHTTPClient(.cohere, apiKeyProvider: { key }))
     var samples: [RunSample] = []
     for clip in clips {
       for run in 0..<Self.runs {

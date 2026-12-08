@@ -635,7 +635,8 @@ actor DictationController {
                     llmModel: nil,
                     transcriptionSeconds: transcribeDT,
                     llmSeconds: nil,
-                    totalSeconds: Date().timeIntervalSince(overallStart)
+                    totalSeconds: Date().timeIntervalSince(overallStart),
+                    promptID: currentPrompt?.id
                 )
                 return
             }
@@ -800,7 +801,8 @@ actor DictationController {
                 llmModel: llmEnabled ? llmSettings.model : nil,
                 transcriptionSeconds: transcribeDT,
                 llmSeconds: llmEnabled ? llmDT : nil,
-                totalSeconds: totalDT
+                totalSeconds: totalDT,
+                promptID: currentPrompt?.id
             )
         } catch {
             let ns = error as NSError
@@ -834,7 +836,8 @@ actor DictationController {
                 llmModel: llmEnabled ? llmSettings.model : nil,
                 transcriptionSeconds: nil,
                 llmSeconds: nil,
-                totalSeconds: nil
+                totalSeconds: nil,
+                promptID: currentPrompt?.id
             )
             state = .error(error.localizedDescription)
         }

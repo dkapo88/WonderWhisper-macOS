@@ -129,8 +129,8 @@ struct QwenFallbackTests {
     let choice = QwenASRFallback.choice(language: "zh-Hans", selectedParakeet: .unified) {
       _ in true
     }
-    let noKey = GroqTranscriptionProvider(client: GroqHTTPClient(apiKeyProvider: { nil }))
-    let emptyKey = GroqTranscriptionProvider(client: GroqHTTPClient(apiKeyProvider: { "  " }))
+    let noKey = GroqTranscriptionProvider(client: MultipartHTTPClient(.groq, apiKeyProvider: { nil }))
+    let emptyKey = GroqTranscriptionProvider(client: MultipartHTTPClient(.groq, apiKeyProvider: { "  " }))
     for groq in [nil, MissingKeyProvider(), noKey, emptyKey] as [TranscriptionProvider?] {
       await #expect(throws: QwenFallbackError.unavailable) {
         _ = try await QwenASRFallback.transcribe(
