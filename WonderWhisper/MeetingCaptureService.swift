@@ -241,18 +241,12 @@ final class MeetingCaptureService: NSObject {
     }
     // On System default, a detected call records from the microphone the call app uses, so Me
     // is the voice the call hears (for example AirPods picked inside Zoom). A chosen device wins.
-    var volumeSelection = inputSelection
+    var usesCallAppMicrophone = false
     if inputSelection == .systemDefault, let includedApplicationScope,
        let uid = MeetingDetector.callInputDeviceUID(matching: includedApplicationScope) {
       configuration.microphoneCaptureDeviceID = uid
-      volumeSelection = .deviceUID(uid)
+      usesCallAppMicrophone = true
       AppLog.dictation.log("MeetingCapture: microphone matches the call app")
-    }
-    // As dictation does: a microphone at half input volume is too quiet for the transcriber.
-    // Unlike dictation this does not depend on the voice processing setting: meeting capture
-    // never uses voice processing, so there is no automatic gain control to defer to.
-    DispatchQueue.global(qos: .userInitiated).async {
-      _ = AudioDeviceManager.raiseInputVolumeIfNeeded(for: volumeSelection)
     }
 
     self.onChunk = onChunk
@@ -301,14 +295,31 @@ final class MeetingCaptureService: NSObject {
     }
 
     do {
-      let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-      self.stream = stream
-      if !isSystemTapCapturing {
-        try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: systemQueue)
-        isSystemStreamOutputInstalled = true
+      var stream = try makeStream(filter: filter, configuration: configuration)
+      do {
+        try await stream.startCapture()
+      } catch where usesCallAppMicrophone {
+        // The call app's microphone may have gone while starting: start on System default.
+        AppLog.dictation.warning(
+          "MeetingCapture: call app microphone failed (\(error.localizedDescription)); using System default"
+        )
+        removeOutputs(from: stream)
+        configuration.microphoneCaptureDeviceID = nil
+        stream = try makeStream(filter: filter, configuration: configuration)
+        try await stream.startCapture()
       }
-      try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: microphoneQueue)
-      try await stream.startCapture()
+      // As dictation does: a microphone at half input volume is too quiet for the transcriber.
+      // Unlike dictation this does not depend on the voice processing setting: meeting capture
+      // never uses voice processing, so there is no automatic gain control to defer to. Only
+      // the microphone capture started with is raised.
+      let capturedUID = configuration.microphoneCaptureDeviceID
+      DispatchQueue.global(qos: .userInitiated).async {
+        if let capturedUID {
+          _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: capturedUID)
+        } else {
+          _ = AudioDeviceManager.raiseInputVolumeIfNeeded(for: .systemDefault)
+        }
+      }
       if isSystemTapCapturing {
         AppLog.dictation.log(
           "MeetingCapture: Core Audio system tap and microphone capture started"
@@ -320,10 +331,7 @@ final class MeetingCaptureService: NSObject {
       }
     } catch {
       if let stream {
-        if isSystemStreamOutputInstalled {
-          try? stream.removeStreamOutput(self, type: .audio)
-        }
-        try? stream.removeStreamOutput(self, type: .microphone)
+        removeOutputs(from: stream)
       }
       self.stream = nil
       systemTap.stop()
@@ -334,6 +342,27 @@ final class MeetingCaptureService: NSObject {
       self.microphoneWriter = nil
       throw error
     }
+  }
+
+  private func makeStream(
+    filter: SCContentFilter,
+    configuration: SCStreamConfiguration
+  ) throws -> SCStream {
+    let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
+    self.stream = stream
+    if !isSystemTapCapturing {
+      try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: systemQueue)
+      isSystemStreamOutputInstalled = true
+    }
+    try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: microphoneQueue)
+    return stream
+  }
+
+  private func removeOutputs(from stream: SCStream) {
+    if isSystemStreamOutputInstalled {
+      try? stream.removeStreamOutput(self, type: .audio)
+    }
+    try? stream.removeStreamOutput(self, type: .microphone)
   }
 
   func start(
