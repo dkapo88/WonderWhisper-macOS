@@ -134,6 +134,40 @@ enum MeetingCaptureError: LocalizedError {
   }
 }
 
+/// Which ScreenCaptureKit stops are worth a restart, and how soon.
+enum MeetingStreamRecovery {
+  static let retryDelays: [TimeInterval] = [0.25, 0.5, 1, 2, 5]
+  /// A stream that ran this long counts as healthy: its next failure starts the retries afresh,
+  /// while one that keeps failing sooner keeps its grown backoff.
+  static let provenUptime: TimeInterval = 8
+  /// With the stream running, this long without a microphone buffer means it stalled.
+  static let microphoneStallTimeout: TimeInterval = 6
+
+  /// The user or the system's privacy controls ended capture: restarting would not help.
+  static func isPermanent(_ error: Error) -> Bool {
+    let error = error as NSError
+    guard error.domain == SCStreamErrorDomain else { return false }
+    switch SCStreamError.Code(rawValue: error.code) {
+    case .userDeclined, .userStopped, .missingEntitlements: return true
+    default: return false
+    }
+  }
+
+  /// Failures counted before a new one, given how long the failed stream had run.
+  static func failuresBefore(previous: Int, uptime: TimeInterval) -> Int {
+    uptime >= provenUptime ? 0 : previous
+  }
+
+  /// The wait before restart attempt `failures + 1`, or nil when attempts are used up.
+  static func delay(afterFailures failures: Int) -> TimeInterval? {
+    failures < retryDelays.count ? retryDelays[failures] : nil
+  }
+}
+
+struct MeetingStreamStalledError: LocalizedError {
+  var errorDescription: String? { "The microphone stopped delivering audio." }
+}
+
 final class MeetingCaptureService: NSObject {
   private let systemQueue = DispatchQueue(
     label: "com.wonderwhisper.meeting.system-audio",
@@ -152,6 +186,16 @@ final class MeetingCaptureService: NSObject {
   private let fatalErrorLock = NSLock()
 
   private var stream: SCStream?
+  /// Guards `stream`, which a restart swaps while `stop()` may be clearing it.
+  private let streamLock = NSLock()
+  private var streamFilter: SCContentFilter?
+  private var streamConfiguration: SCStreamConfiguration?
+  private var streamStartedUptime: TimeInterval = 0
+  private var streamFailures = 0
+  private var isRecoveringStream = false
+  // Microphone stall watch, only touched on microphoneQueue.
+  private var lastMicrophoneBufferUptime: TimeInterval?
+  private var microphoneStallTimer: DispatchSourceTimer?
   private var systemWriter: MeetingAudioSegmentWriter?
   private var microphoneWriter: MeetingAudioSegmentWriter?
   /// Capture time where the saved microphone audio ends; pauses are padded with silence so the
@@ -173,7 +217,9 @@ final class MeetingCaptureService: NSObject {
   private var onChunk: ((MeetingAudioChunk) -> Void)?
   private var onError: ((Error) -> Void)?
 
-  var isCapturing: Bool { stream != nil || isSystemTapCapturing }
+  var isCapturing: Bool { currentStream != nil || isSystemTapCapturing }
+
+  private var currentStream: SCStream? { streamLock.withLock { stream } }
 
   func start(
     directory: URL,
@@ -183,7 +229,7 @@ final class MeetingCaptureService: NSObject {
     onChunk: @escaping (MeetingAudioChunk) -> Void,
     onError: @escaping (Error) -> Void
   ) async throws {
-    guard stream == nil else { throw MeetingCaptureError.alreadyCapturing }
+    guard currentStream == nil else { throw MeetingCaptureError.alreadyCapturing }
 
     let content = try await SCShareableContent.current
     let mainID = CGMainDisplayID()
@@ -235,10 +281,7 @@ final class MeetingCaptureService: NSObject {
     configuration.capturesAudio = false
     configuration.captureMicrophone = true
     let inputSelection = AudioInputSelection.load()
-    if case .deviceUID = inputSelection,
-       let uid = AudioDeviceManager.resolvedInputUID(for: inputSelection) {
-      configuration.microphoneCaptureDeviceID = uid
-    }
+    Self.applyMicrophone(inputSelection, to: configuration)
     // As dictation does: a microphone at half input volume is too quiet for the transcriber.
     // Unlike dictation this does not depend on the voice processing setting: meeting capture
     // never uses voice processing, so there is no automatic gain control to defer to.
@@ -291,15 +334,20 @@ final class MeetingCaptureService: NSObject {
       )
     }
 
+    streamFilter = filter
+    streamConfiguration = configuration
+    streamFailures = 0
     do {
       let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-      self.stream = stream
+      streamLock.withLock { self.stream = stream }
       if !isSystemTapCapturing {
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: systemQueue)
         isSystemStreamOutputInstalled = true
       }
       try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: microphoneQueue)
       try await stream.startCapture()
+      streamStartedUptime = ProcessInfo.processInfo.systemUptime
+      startMicrophoneStallWatch()
       if isSystemTapCapturing {
         AppLog.dictation.log(
           "MeetingCapture: Core Audio system tap and microphone capture started"
@@ -316,7 +364,7 @@ final class MeetingCaptureService: NSObject {
         }
         try? stream.removeStreamOutput(self, type: .microphone)
       }
-      self.stream = nil
+      streamLock.withLock { self.stream = nil }
       systemTap.stop()
       systemTap.samplesHandler = nil
       isSystemTapCapturing = false
@@ -344,9 +392,13 @@ final class MeetingCaptureService: NSObject {
   }
 
   func stop() async -> [String] {
-    let stream = self.stream
+    let stream = streamLock.withLock {
+      let current = self.stream
+      self.stream = nil
+      return current
+    }
     guard stream != nil || isSystemTapCapturing else { return [] }
-    self.stream = nil
+    microphoneQueue.sync { stopMicrophoneStallWatch() }
     if let stream {
       try? await stream.stopCapture()
       if isSystemStreamOutputInstalled {
@@ -474,6 +526,7 @@ final class MeetingCaptureService: NSObject {
         return
       }
       guard source == .microphone else { return }
+      lastMicrophoneBufferUptime = ProcessInfo.processInfo.systemUptime
       let nativeBuffer = try microphoneConverter.extractAVAudioPCMBuffer(from: sampleBuffer)
       let sampleRate = nativeBuffer.format.sampleRate
       if microphoneNativeSampleRate == nil
@@ -624,6 +677,146 @@ extension MeetingCaptureService: SCStreamOutput {
 extension MeetingCaptureService: SCStreamDelegate {
   func stream(_ stream: SCStream, didStopWithError error: Error) {
     AppLog.dictation.error("MeetingCapture: stream stopped: \(error.localizedDescription)")
-    reportFatalError(error)
+    guard !MeetingStreamRecovery.isPermanent(error) else {
+      reportFatalError(error)
+      return
+    }
+    Task { await self.recoverStream(stream, after: error, stopsMeetingWhenExhausted: true) }
+  }
+}
+
+extension MeetingCaptureService {
+  /// Uses the chosen microphone, or the next available one in the user's order when it is gone;
+  /// System default leaves the choice to macOS.
+  static func applyMicrophone(
+    _ selection: AudioInputSelection,
+    to configuration: SCStreamConfiguration
+  ) {
+    if case .deviceUID = selection,
+       let uid = AudioDeviceManager.resolvedInputUID(for: selection) {
+      configuration.microphoneCaptureDeviceID = uid
+    } else {
+      configuration.microphoneCaptureDeviceID = nil
+    }
+  }
+
+  /// Restarts only the ScreenCaptureKit stream with bounded backoff. The tap, writers and
+  /// timeline keep running; the outage is padded in the saved microphone file and stays visible
+  /// in chunk times. When attempts run out, a real error stops the meeting as before.
+  private func recoverStream(
+    _ failed: SCStream,
+    after error: Error,
+    stopsMeetingWhenExhausted: Bool
+  ) async {
+    let claimed = streamLock.withLock {
+      guard stream === failed, !isRecoveringStream else { return false }
+      isRecoveringStream = true
+      return true
+    }
+    guard claimed, let filter = streamFilter, let configuration = streamConfiguration else {
+      return
+    }
+    defer { streamLock.withLock { isRecoveringStream = false } }
+    let uptime = ProcessInfo.processInfo.systemUptime - streamStartedUptime
+    var failures = MeetingStreamRecovery.failuresBefore(previous: streamFailures, uptime: uptime)
+    let capturesSystemAudio = isSystemStreamOutputInstalled
+    while let delay = MeetingStreamRecovery.delay(afterFailures: failures) {
+      failures += 1
+      try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+      guard currentStream === failed else { return }
+      markStreamGap(capturesSystemAudio: capturesSystemAudio)
+      Self.applyMicrophone(AudioInputSelection.load(), to: configuration)
+      let replacement = SCStream(filter: filter, configuration: configuration, delegate: self)
+      do {
+        if capturesSystemAudio {
+          try replacement.addStreamOutput(self, type: .audio, sampleHandlerQueue: systemQueue)
+        }
+        try replacement.addStreamOutput(
+          self,
+          type: .microphone,
+          sampleHandlerQueue: microphoneQueue
+        )
+        try await replacement.startCapture()
+      } catch {
+        try? replacement.removeStreamOutput(self, type: .audio)
+        try? replacement.removeStreamOutput(self, type: .microphone)
+        AppLog.dictation.error(
+          "MeetingCapture: stream restart \(failures) failed: \(error.localizedDescription)"
+        )
+        continue
+      }
+      let installed = streamLock.withLock {
+        guard stream === failed else { return false }
+        stream = replacement
+        return true
+      }
+      guard installed else {
+        // The meeting stopped while this stream was starting.
+        try? await replacement.stopCapture()
+        return
+      }
+      streamFailures = failures
+      streamStartedUptime = ProcessInfo.processInfo.systemUptime
+      microphoneQueue.async { self.lastMicrophoneBufferUptime = nil }
+      AppLog.dictation.log("MeetingCapture: stream restarted after \(failures) attempt(s)")
+      return
+    }
+    if stopsMeetingWhenExhausted {
+      reportFatalError(error)
+    } else {
+      AppLog.dictation.error("MeetingCapture: stream restarts used up; still capturing what arrives")
+    }
+  }
+
+  /// Ends the partial frames before the outage so resumed audio starts on its own timestamps.
+  private func markStreamGap(capturesSystemAudio: Bool) {
+    microphoneQueue.sync {
+      flushMicrophoneNativeSamples()
+      microphoneNativeSampleRate = nil
+      microphoneFramer.finish().forEach { onChunk?($0) }
+    }
+    guard capturesSystemAudio else { return }
+    systemQueue.sync {
+      flushSystemNativeSamples()
+      systemNativeSampleRate = nil
+      systemFramer.finish().forEach { onChunk?($0) }
+    }
+  }
+
+  /// A stream can stop delivering microphone audio without reporting an error; buffers flow
+  /// even in silence or while muted, so a long pause means it stalled. One restart per stall,
+  /// never stopping the meeting on its own.
+  private func startMicrophoneStallWatch() {
+    let timer = DispatchSource.makeTimerSource(queue: microphoneQueue)
+    timer.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(500))
+    timer.setEventHandler { [weak self] in
+      guard let self else { return }
+      let now = ProcessInfo.processInfo.systemUptime
+      guard let last = self.lastMicrophoneBufferUptime,
+            now - last >= MeetingStreamRecovery.microphoneStallTimeout,
+            let stalled = self.currentStream else { return }
+      self.lastMicrophoneBufferUptime = nil
+      AppLog.dictation.error("MeetingCapture: microphone stalled; restarting the stream")
+      Task {
+        try? await stalled.stopCapture()
+        await self.recoverStream(
+          stalled,
+          after: MeetingStreamStalledError(),
+          stopsMeetingWhenExhausted: false
+        )
+      }
+    }
+    microphoneQueue.sync {
+      lastMicrophoneBufferUptime = nil
+      microphoneStallTimer = timer
+    }
+    timer.resume()
+  }
+
+  /// On microphoneQueue.
+  private func stopMicrophoneStallWatch() {
+    microphoneStallTimer?.cancel()
+    microphoneStallTimer = nil
+    lastMicrophoneBufferUptime = nil
   }
 }

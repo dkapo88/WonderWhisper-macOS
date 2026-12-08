@@ -3,6 +3,14 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Meeting microphone stream restarts instead of ending the meeting (issue #97)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Restart only the ScreenCaptureKit stream on a stop that is not the user's or a permission's, 5 tries over about 9 s | Stop the meeting on any stream error | Device and route changes can end the stream while the meeting goes on; the tap, writers and timeline keep running. |
+| Backoff resets only after a stream ran 8 s | Reset on every successful restart | A broken microphone that starts then fails at once cannot loop fast. |
+| One restart per microphone stall (6 s without buffers), never stopping the meeting | No stall check, or treat a stall like an error | Buffers flow even in silence or mute, so a stall is real; but it is unverified on hardware, so it must not end a meeting. |
+
 ## 2026-12-08: Model selection stays on each Mac (issue #83)
 
 | Choice | Rejected | Why |
