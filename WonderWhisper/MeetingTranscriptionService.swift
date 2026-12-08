@@ -139,14 +139,14 @@ actor MeetingTranscriptionService {
 
   private static let maximumPendingChunks = 6_000
 
-  /// Terms every cloud meeting stream is biased towards, after the user's vocabulary.
-  static let meetingTerms = ["Hapana", "CORE", "OC", "BC", "INT", "Jira", "Linear", "Obsidian"]
-
   nonisolated private let engine: MeetingTranscriptionEngine
   nonisolated private let timelineOffset: TimeInterval
   nonisolated private let stereoIngress = MeetingStereoStreamIngress()
   nonisolated private let microphoneGate: MeetingLiveMicrophoneGate
   private let participantNames: [String]
+  /// Facts known before the call (topic, people, organisations), sent to Soniox as
+  /// `context.general`.
+  private let sonioxGeneralContext: [SonioxContext.GeneralEntry]
   private let sonioxAPIKeyProvider: @Sendable () -> String?
   private let xaiAPIKeyProvider: @Sendable () -> String?
   private let tokenHandler: TokenHandler
@@ -191,6 +191,7 @@ actor MeetingTranscriptionService {
     engine: MeetingTranscriptionEngine = .parakeet,
     timelineOffset: TimeInterval = 0,
     participantNames: [String] = [],
+    sonioxGeneralContext: [SonioxContext.GeneralEntry] = [],
     microphoneGateMode: MeetingMicrophoneGateMode = .off,
     microphoneMuteRecorder: MeetingMicrophoneMuteRecorder? = nil,
     sonioxAPIKeyProvider: @escaping @Sendable () -> String? = {
@@ -206,6 +207,7 @@ actor MeetingTranscriptionService {
     self.engine = engine.normalized
     self.timelineOffset = max(0, timelineOffset)
     self.participantNames = participantNames
+    self.sonioxGeneralContext = sonioxGeneralContext
     self.sonioxAPIKeyProvider = sonioxAPIKeyProvider
     self.xaiAPIKeyProvider = xaiAPIKeyProvider
     self.microphoneGate = MeetingLiveMicrophoneGate(
@@ -452,8 +454,8 @@ actor MeetingTranscriptionService {
     }
   }
 
-  /// Names first so the provider's term limit never drops them, then the user's
-  /// vocabulary, then the fixed meeting terms; case-insensitive duplicates removed.
+  /// Names first so the provider's term limit never drops them, then the user's own
+  /// vocabulary; case-insensitive duplicates removed. No fixed terms are added.
   nonisolated static func vocabularyTerms(
     participantNames: [String],
     customVocabulary: String,
@@ -465,7 +467,7 @@ actor MeetingTranscriptionService {
       customVocabulary: customVocabulary,
       spellingCorrections: spellingCorrections
     )
-    for raw in participantNames + vocabulary + meetingTerms {
+    for raw in participantNames + vocabulary {
       let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !term.isEmpty,
             term.count <= VoiceVocabularyKeyterms.maxCharactersPerTerm,
@@ -485,10 +487,12 @@ actor MeetingTranscriptionService {
   }
 
   /// The live Soniox stream for one meeting source. Only the call side is diarized: everything
-  /// on the microphone is the user. `terms` go out verbatim as `context.terms`.
+  /// on the microphone is the user. `terms` go out verbatim as `context.terms` and `general`
+  /// as `context.general`, both within the Soniox context budget.
   nonisolated static func sonioxStreamProvider(
     source: MeetingAudioSource,
     terms: [String],
+    general: [SonioxContext.GeneralEntry] = [],
     apiKeyProvider: @escaping () -> String? = {
       KeychainService().getSecret(forKey: AppConfig.sonioxAPIKeyAlias)
     },
@@ -500,6 +504,7 @@ actor MeetingTranscriptionService {
     let provider = SonioxStreamingProvider(
       apiKeyProvider: apiKeyProvider,
       contextTerms: terms,
+      contextGeneral: general,
       languageProvider: languageProvider,
       realtimeOptions: source == .systemAudio ? .remoteMeeting : .meeting,
       endpoint: endpoint
@@ -515,6 +520,7 @@ actor MeetingTranscriptionService {
     let provider = await Self.sonioxStreamProvider(
       source: source,
       terms: terms,
+      general: sonioxGeneralContext,
       apiKeyProvider: sonioxAPIKeyProvider
     )
     await provider.setOnFinalTokens { [weak self] tokens in

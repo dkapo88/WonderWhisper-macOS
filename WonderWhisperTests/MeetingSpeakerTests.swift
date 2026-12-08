@@ -307,7 +307,7 @@ struct MeetingSpeakerTests {
 
     #expect(names == ["Dane", "Priya Shah"])
     #expect(Array(terms.prefix(3)) == ["Dane", "Priya Shah", "Kubernetes"])
-    #expect(terms.contains("Hapana"))
+    #expect(terms == ["Dane", "Priya Shah", "Kubernetes"])
     #expect(terms.count == Set(terms.map { $0.lowercased() }).count)
   }
 
