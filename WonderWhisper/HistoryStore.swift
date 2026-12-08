@@ -140,20 +140,23 @@ final class HistoryStore: ObservableObject {
             }
             
             DispatchQueue.main.async {
-                self.entries.append(contentsOf: newEntries)
-                self.currentIndex = endIndex
-                self.hasMoreEntries = endIndex < self.allEntryFiles.count
-                self.isLoadingMore = false
-                
-                // Enforce max entries after loading
-                self.enforceMaxEntries()
-                // The list merges in other Macs' entries by date, so it needs all of this
-                // Mac's kept entries, not just the first page.
-                if self.hasMoreEntries, !filesToLoad.isEmpty,
-                   self.entries.count < self.maxEntries {
-                    self.loadNextPage()
-                }
+                self.finishPage(newEntries, endIndex: endIndex, readAny: !filesToLoad.isEmpty)
             }
+        }
+    }
+
+    /// Publishes a loaded page. Loading never deletes: an append that landed while the page was
+    /// read can leave less room than the read was given, so only what fits is shown and the
+    /// rest stays on disk. Retention on disk runs only on the write path.
+    func finishPage(_ newEntries: [HistoryEntry], endIndex: Int, readAny: Bool) {
+        entries.append(contentsOf: newEntries.prefix(max(0, maxEntries - entries.count)))
+        currentIndex = endIndex
+        hasMoreEntries = endIndex < allEntryFiles.count
+        isLoadingMore = false
+        // The list merges in other Macs' entries by date, so it needs all of this
+        // Mac's kept entries, not just the first page.
+        if hasMoreEntries, readAny, entries.count < maxEntries {
+            loadNextPage()
         }
     }
     
