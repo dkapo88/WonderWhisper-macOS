@@ -197,16 +197,20 @@ final class PromptHotkeyManager {
             )
             return
         }
-        selectionTap = tap
-        selectionSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        if let src = selectionSource {
-            CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
-            CGEvent.tapEnable(tap: tap, enable: true)
-            let trusted = AXIsProcessTrusted()
-            AppLog.hotkeys.log(
-                "Installed prompt selection event tap axTrusted=\(trusted, privacy: .public)"
-            )
+        guard let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            // Never keep a tap that cannot run: invalidate it so the next call can try again.
+            CFMachPortInvalidate(tap)
+            AppLog.hotkeys.error("Failed to create a run loop source for the prompt selection event tap")
+            return
         }
+        selectionTap = tap
+        selectionSource = src
+        CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        let trusted = AXIsProcessTrusted()
+        AppLog.hotkeys.log(
+            "Installed prompt selection event tap axTrusted=\(trusted, privacy: .public)"
+        )
     }
 
     fileprivate func reenableSelectionTap(disabledBy type: CGEventType) {
@@ -224,9 +228,7 @@ final class PromptHotkeyManager {
         if let tap = selectionTap {
             CGEvent.tapEnable(tap: tap, enable: false)
         }
-        if let src = selectionSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
-        }
+        Self.releaseTapPort(selectionTap, source: selectionSource)
         selectionTap = nil
         selectionSource = nil
         cancelAllPendingSelectionActivations()
@@ -240,6 +242,17 @@ final class PromptHotkeyManager {
         rightShiftDown = false
         fnDown = false
         selectionActiveStates.removeAll()
+    }
+
+    /// Removes a disabled tap's run loop source, then invalidates its port. Dropping the last
+    /// reference alone can leave the tap registered with the window server.
+    static func releaseTapPort(_ tap: CFMachPort?, source: CFRunLoopSource?) {
+        if let source {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        if let tap {
+            CFMachPortInvalidate(tap)
+        }
     }
 
     private func handleFlagsChanged(event: CGEvent) {
