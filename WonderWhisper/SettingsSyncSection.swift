@@ -3,14 +3,21 @@ import SwiftUI
 /// Settings → General → iCloud: the opt-in switch, status line and "Sync Now".
 struct SettingsSyncSection: View {
   @ObservedObject var sync: SettingsSyncService
+  @ObservedObject var records: RecordSyncService
   @State private var confirmsRepair = false
 
   /// What travels and what stays per Mac, shown behind the toggle's info button.
   static let syncScopeMessage = "Vocabulary, prompts, models, shortcuts and preferences match "
     + "on every Mac signed in to your iCloud account. API keys stay in each Mac's Keychain and "
     + "are never synced, so add them on every Mac. Microphones, folders, integration "
-    + "connections and history also stay on each Mac. Settings are stored in iCloud Drive › "
+    + "connections also stay on each Mac. Settings are stored in iCloud Drive › "
     + "WonderWhisper › settings.json."
+
+  static let recordsScopeMessage = "Dictation history and meeting transcripts, notes, summaries "
+    + "and speaker names match on every Mac with this turned on. Recordings and screenshots stay "
+    + "on the Mac that made them. History keeps its size limit on every Mac. Deleting an entry or "
+    + "a meeting deletes it everywhere. Stored in iCloud Drive › WonderWhisper › History and "
+    + "Meetings."
 
   static let recoveryMessage = "This Mac's settings will replace the selected iCloud copies "
     + "on all Macs. Previous copies are backed up next to settings.json before they are replaced."
@@ -62,6 +69,14 @@ struct SettingsSyncSection: View {
         Text(notice)
           .settingsFootnote()
       }
+
+      SettingsToggleRow(
+        "Sync history and meetings",
+        subtitle: "Text and notes only. Audio stays on this Mac.",
+        info: Self.recordsScopeMessage,
+        isOn: Binding(get: { records.isEnabled }, set: { records.setEnabled($0) })
+      )
+      .disabled(!records.isICloudAvailable && !records.isEnabled)
     } header: {
       Text("iCloud")
     }

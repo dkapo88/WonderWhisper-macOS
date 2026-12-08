@@ -15,6 +15,12 @@ final class HistoryStore: ObservableObject {
         }
     }
 
+    /// Told about entries the user deleted, so iCloud sync can delete them on other Macs.
+    var onUserDelete: ((UUID) -> Void)?
+    nonisolated static let maxEntriesKey = "history.maxEntries"
+    /// `History/`, holding `entries/`, `audio/` and `images/`.
+    var historyDirectory: URL { baseDir }
+
     private let baseDir: URL
     private let entriesDir: URL
     private let audioDir: URL
@@ -334,12 +340,13 @@ final class HistoryStore: ObservableObject {
         }
         // Update in-memory list
         entries.removeAll { $0.id == entry.id }
+        onUserDelete?(entry.id)
     }
 }
 
 // MARK: - Private helpers
 private extension HistoryStore {
-    static let defaultsMaxKey = "history.maxEntries"
+    static let defaultsMaxKey = maxEntriesKey
 
     func enforceMaxEntries() {
         guard entries.count > maxEntries else { return }

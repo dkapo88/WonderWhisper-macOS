@@ -3,6 +3,19 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: iCloud sync of history and meetings (issue #83)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| One compressed file per record in iCloud Drive › WonderWhisper › History and Meetings | CloudKit private database, an app iCloud container | Both need an iCloud entitlement, a portal container and a Developer ID provisioning profile the release does not carry. The plain folder already carries settings sync and needs nothing new. |
+| Text and metadata only; audio and screenshots stay on each Mac | Sync audio | About 230 MB per long meeting and 500 MB of dictation audio here; against the app's lightness goal. Adding it later means uploading the CAF/WAV files beside each record and downloading them on demand. |
+| Last writer wins per record by local file modification date | Per-field merge, Lamport versions | One person on their own Macs; records are edited on one Mac at a time. Dates need no new field in `HistoryEntry` or `MeetingSession`. |
+| A tombstone always wins, even over a later edit, and is kept | Last writer wins for deletes, expiring tombstones | A deleted record must never come back; tombstones are about 150 bytes. |
+| History syncs only the newest `history.maxEntries` (a synced setting) over local and cloud | Sync all history | Retention keeps applying and the cloud stays small. A record removed locally without a user delete is never downloaded again, so retention and sync can't loop. |
+| Meetings sync only when finished and idle on this Mac | Sync live meetings | A live or processing meeting changes constantly and loading one marks it interrupted; a busy meeting is retried next pass. |
+| A 60 s poll plus a pass after each delete and on enable | `NSMetadataQuery` or a file presenter on the folders | A poll of two folders is cheap (only changed files are read) and simple; seconds of latency don't matter for history. |
+| Separate per-Mac toggle beside "Sync settings with iCloud", default off | Ride on the settings toggle | Some people want settings to match but history to stay put; history holds what they dictated. |
+
 ## 2026-12-07: Ask tab in the live meeting window (issue #33)
 
 | Choice | Rejected | Why |

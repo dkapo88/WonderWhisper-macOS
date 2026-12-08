@@ -828,6 +828,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `settingsSync.enabled` | Bool | iCloud settings sync is on for this Mac (opt-in, default off). Never synced |
 | `settingsSync.deviceID` | String | Random per-Mac ID written into the iCloud settings file. Never synced |
 | `settingsSync.localState` | Data (JSON `SettingsSyncEngine`) | The whole per-Mac sync state: Lamport counter; per key the value fingerprint and version agreed with iCloud; pending local edits with immutable versions; un-agreed transaction observations and edited keys. Saved on every change. Never synced |
+| `sync.historyAndMeetings.enabled` | Bool | iCloud sync of history and meetings is on for this Mac (opt-in, default off). Never synced. State lives in `Sync/*-state.json`, see iCloud History and Meeting Files |
 | `settingsSync.lastSyncedAt` | Date | Last successful sync, shown in Settings → General. Never synced |
 | `settingsSync.counter` | Int | Round-3 standalone counter, now part of `localState`; deleted on launch. Was: highest counter issued or accepted. Each edit is stamped `max(counter, highest seen in the file) + 1`. Out-of-range values reset to 0; cleared when sync is turned off. Never synced |
 | `settingsSync.clock` | Int (ms) | Schema-1 wall clock. No longer used; deleted on launch |
@@ -891,6 +892,45 @@ are never promoted after another Mac's Replace. `settingsSync.localState` persis
 
 Display dates must be finite and within ±10^15 ms. Only read and incorporated conflict versions
 are resolved, after a successful write; remaining versions are removed only when none is pending.
+
+### iCloud History and Meeting Files
+
+When "Sync history and meetings" is on (`sync.historyAndMeetings.enabled`, per Mac, default
+false, not in settings sync), `RecordSyncService` mirrors records to iCloud Drive as one
+LZFSE-compressed JSON file per record, named `<uuid>.lzfse`:
+
+```
+~/Library/Mobile Documents/com~apple~CloudDocs/WonderWhisper/
+├── settings.json
+├── History/<uuid>.lzfse     # RecordSyncEnvelope<HistoryEntry>
+└── Meetings/<uuid>.lzfse    # RecordSyncEnvelope<MeetingSession>
+```
+
+Envelope (`RecordSyncEnvelope`, JSON before compression, dates as seconds since 2001):
+
+```json
+{ "id": "6F1C…", "modifiedAt": 786500000.123, "deleted": false, "record": { … } }
+```
+
+`record` is the full `HistoryEntry` or `MeetingSession` with local-only fields cleared: history
+drops `audioFilename` and the `screenImage*` fields; meetings drop `audioFiles` and
+`exportedMarkdownPath` (manual notes travel inside `manualNotesMarkdown`). A tombstone has
+`"deleted": true` and no `record`; tombstones are kept. `modifiedAt` is the local file
+modification date of the writer (history: `entries/<uuid>.json`; meetings: the later of
+`manifest.json` and `manual-notes.md`). Applying a received record keeps this Mac's own audio
+fields and sets the local files' modification date to `modifiedAt`.
+
+Rules: newer `modifiedAt` wins per record; a tombstone always wins. History syncs only the newest
+`history.maxEntries` records over local and cloud together; cloud files outside that window are
+removed, and a record this Mac once had but removed without a user delete (retention) is never
+downloaded again; a record removed from the cloud (trimmed by another Mac) is not uploaded again
+unless it changes here. Meetings sync only in a terminal status, never while recording, processing,
+discarding or with unsaved edits.
+
+Per-Mac state lives in `HermesWhisper/Sync/history-state.json` and `meetings-state.json`
+(`RecordSyncState`): `known` (record id → agreed `modifiedAt`), `cloud` (id → file date,
+`modifiedAt`, `deleted`; files are re-read only when their date changes) and `pendingDeletes`
+(user deletes not yet written as tombstones).
 
 ### Keychain Storage
 
@@ -1000,6 +1040,11 @@ struct AppConfig {
 
 ### Changelog
 
+- **v1.32 (December 8, 2026)**: iCloud sync of history and meetings (issue #83). New per-Mac
+  UserDefaults key `sync.historyAndMeetings.enabled` (default false, not synced), new local state
+  files `Sync/history-state.json` and `Sync/meetings-state.json`, and the iCloud Drive folders
+  `WonderWhisper/History` and `WonderWhisper/Meetings` (see iCloud History and Meeting Files). No
+  change to existing local files and no migration.
 - **v1.31 (December 7, 2026)**: Added optional `MeetingSession.askTurns` (the live window's Ask
   tab chat, finished turns only) and the per-Mac `meeting.ask.searchNotes` preference ("Search my
   Obsidian notes", default on, excluded from iCloud sync). No migration; older manifests decode

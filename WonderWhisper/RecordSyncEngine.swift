@@ -1,0 +1,259 @@
+import Foundation
+
+/// This Mac's copy of one synced kind (history entries or meetings). Dates are the local
+/// modification dates the engine compares against the cloud (last writer wins).
+protocol RecordSyncLocal: Sendable {
+  associatedtype Record: Codable & Sendable
+  /// Every local record id with its modification date; nil while the store is not ready.
+  func list() async -> [UUID: Date]?
+  /// Only the newest N records (local and cloud together) sync; nil syncs everything.
+  func windowLimit() async -> Int?
+  /// The record as it should travel (text only), or nil when it can't sync right now.
+  func read(_ id: UUID) async -> Record?
+  /// Applies a record from another Mac, leaving its local modification date at `modifiedAt`.
+  /// Returns false when the record is busy here; it is retried next pass.
+  func write(_ record: Record, id: UUID, modifiedAt: Date) async -> Bool
+  /// Removes a record another Mac deleted. Returns false when busy.
+  func remove(_ id: UUID) async -> Bool
+}
+
+/// One cloud file: a record, or a tombstone (`deleted`, no record) that keeps it deleted.
+struct RecordSyncEnvelope<Record: Codable>: Codable {
+  let id: UUID
+  let modifiedAt: Date
+  let deleted: Bool
+  let record: Record?
+}
+
+/// What this Mac remembers between passes, in `Sync/<kind>-state.json`.
+struct RecordSyncState: Codable, Equatable {
+  struct CloudEntry: Codable, Equatable {
+    /// The file's modification date when last read; a change means it must be read again.
+    var fileDate: Date
+    var modifiedAt: Date
+    var deleted: Bool
+  }
+
+  /// Records both sides last agreed on, by id. A record that is known but missing here was
+  /// removed on this Mac without a user delete (history retention) and is never downloaded
+  /// again; one known but missing from the cloud was trimmed there and is not uploaded again
+  /// unless it changes here.
+  var known: [String: Date] = [:]
+  var cloud: [String: CloudEntry] = [:]
+  /// User deletes not yet written to the cloud as tombstones.
+  var pendingDeletes: [String: Date] = [:]
+}
+
+struct RecordSyncSummary: Equatable, Sendable {
+  var uploaded = 0
+  var downloaded = 0
+  var removedLocally = 0
+  var trimmed = 0
+  var failures = 0
+  var skipped = false
+
+  var changedLocally: Bool { downloaded > 0 || removedLocally > 0 }
+}
+
+/// Merges a local store with a cloud folder, one file per record. Merge, never replace: both
+/// sides end up with the union. Per record the newer modification date wins; a tombstone always
+/// wins, so a deleted record never comes back. Every step is idempotent, so a pass cut short by
+/// a crash or an IO error is finished by the next one.
+actor RecordSyncEngine<Local: RecordSyncLocal> {
+  static var tolerance: TimeInterval { 0.01 }
+
+  let local: Local
+  let cloud: any RecordSyncCloud
+  private let stateURL: URL?
+  private(set) var state: RecordSyncState
+
+  init(local: Local, cloud: any RecordSyncCloud, stateURL: URL?) {
+    self.local = local
+    self.cloud = cloud
+    self.stateURL = stateURL
+    state = stateURL
+      .flatMap { try? Data(contentsOf: $0) }
+      .flatMap { try? JSONDecoder().decode(RecordSyncState.self, from: $0) }
+      ?? RecordSyncState()
+  }
+
+  /// A user deleted a record here. Only records that ever synced need a tombstone.
+  func noteDeleted(_ id: UUID, at date: Date = Date()) {
+    let key = id.uuidString
+    guard state.known[key] != nil || state.cloud[key] != nil else { return }
+    state.pendingDeletes[key] = date
+    saveState()
+  }
+
+  func sync() async throws -> RecordSyncSummary {
+    var summary = RecordSyncSummary()
+    guard cloud.isAvailable, let localDates = await local.list() else {
+      summary.skipped = true
+      return summary
+    }
+    defer { saveState() }
+    var fetched = try refreshCloud()
+
+    for (key, deletedAt) in state.pendingDeletes {
+      guard let id = UUID(uuidString: key) else { continue }
+      if state.cloud[key]?.deleted != true {
+        let tombstone = RecordSyncEnvelope<Local.Record>(
+          id: id, modifiedAt: deletedAt, deleted: true, record: nil
+        )
+        do {
+          let fileDate = try cloud.write(Self.encode(tombstone), to: Self.fileName(id))
+          state.cloud[key] = .init(fileDate: fileDate, modifiedAt: deletedAt, deleted: true)
+        } catch {
+          summary.failures += 1
+          continue
+        }
+      }
+      state.known[key] = deletedAt
+      state.pendingDeletes.removeValue(forKey: key)
+    }
+
+    let inWindow = await window(localDates)
+    let ids = Set(localDates.keys).union(state.cloud.keys.compactMap(UUID.init(uuidString:)))
+    for id in ids {
+      let key = id.uuidString
+      let localDate = localDates[id]
+      let cloudEntry = state.cloud[key]
+      if let cloudEntry, cloudEntry.deleted {
+        if localDate != nil, state.pendingDeletes[key] == nil {
+          guard await local.remove(id) else { continue }
+          summary.removedLocally += 1
+        }
+        state.known[key] = cloudEntry.modifiedAt
+        continue
+      }
+      guard inWindow.contains(id) else {
+        // Outside the history window: retention would drop it, so the cloud drops it too.
+        if cloudEntry != nil, (try? cloud.remove(Self.fileName(id))) != nil {
+          state.cloud.removeValue(forKey: key)
+          summary.trimmed += 1
+        }
+        continue
+      }
+      switch (localDate, cloudEntry) {
+      case let (localDate?, cloudEntry?):
+        if localDate.timeIntervalSince(cloudEntry.modifiedAt) > Self.tolerance {
+          await upload(id, modifiedAt: localDate, summary: &summary)
+        } else if cloudEntry.modifiedAt.timeIntervalSince(localDate) > Self.tolerance {
+          await download(id, entry: cloudEntry, fetched: &fetched, summary: &summary)
+        } else {
+          state.known[key] = cloudEntry.modifiedAt
+        }
+      case let (localDate?, nil):
+        // Agreed before and unchanged since: another Mac trimmed it out of its history
+        // window. Uploading it again would loop between Macs with different limits.
+        if let agreed = state.known[key],
+           abs(localDate.timeIntervalSince(agreed)) <= Self.tolerance { continue }
+        await upload(id, modifiedAt: localDate, summary: &summary)
+      case let (nil, cloudEntry?):
+        if state.known[key] == nil {
+          await download(id, entry: cloudEntry, fetched: &fetched, summary: &summary)
+        }
+      case (nil, nil):
+        state.known.removeValue(forKey: key)
+      }
+    }
+    // Forget records that are gone from both sides.
+    for key in state.known.keys where state.cloud[key] == nil && state.pendingDeletes[key] == nil {
+      if let id = UUID(uuidString: key), localDates[id] == nil {
+        state.known.removeValue(forKey: key)
+      }
+    }
+    return summary
+  }
+
+  /// Re-reads cloud files whose modification date changed since the last pass.
+  private func refreshCloud() throws -> [UUID: RecordSyncEnvelope<Local.Record>] {
+    let files = try cloud.list()
+    var fetched: [UUID: RecordSyncEnvelope<Local.Record>] = [:]
+    var present: Set<String> = []
+    for (name, fileDate) in files {
+      guard let id = Self.id(fromFileName: name) else { continue }
+      let key = id.uuidString
+      present.insert(key)
+      if state.cloud[key]?.fileDate == fileDate { continue }
+      guard let data = try? cloud.read(name),
+            let envelope = try? Self.decode(data), envelope.id == id else { continue }
+      fetched[id] = envelope
+      state.cloud[key] = .init(
+        fileDate: fileDate, modifiedAt: envelope.modifiedAt, deleted: envelope.deleted
+      )
+    }
+    for key in state.cloud.keys where !present.contains(key) {
+      state.cloud.removeValue(forKey: key)
+    }
+    return fetched
+  }
+
+  private func window(_ localDates: [UUID: Date]) async -> Set<UUID> {
+    var dates = localDates
+    for (key, entry) in state.cloud where !entry.deleted {
+      guard let id = UUID(uuidString: key) else { continue }
+      dates[id] = max(dates[id] ?? .distantPast, entry.modifiedAt)
+    }
+    guard let limit = await local.windowLimit() else { return Set(dates.keys) }
+    let newest = dates.sorted {
+      $0.value != $1.value ? $0.value > $1.value : $0.key.uuidString < $1.key.uuidString
+    }
+    return Set(newest.prefix(max(0, limit)).map(\.key))
+  }
+
+  private func upload(_ id: UUID, modifiedAt: Date, summary: inout RecordSyncSummary) async {
+    guard let record = await local.read(id) else { return }
+    let envelope = RecordSyncEnvelope(id: id, modifiedAt: modifiedAt, deleted: false, record: record)
+    do {
+      let fileDate = try cloud.write(Self.encode(envelope), to: Self.fileName(id))
+      state.cloud[id.uuidString] = .init(fileDate: fileDate, modifiedAt: modifiedAt, deleted: false)
+      state.known[id.uuidString] = modifiedAt
+      summary.uploaded += 1
+    } catch {
+      summary.failures += 1
+    }
+  }
+
+  private func download(
+    _ id: UUID,
+    entry: RecordSyncState.CloudEntry,
+    fetched: inout [UUID: RecordSyncEnvelope<Local.Record>],
+    summary: inout RecordSyncSummary
+  ) async {
+    if fetched[id] == nil {
+      fetched[id] = (try? cloud.read(Self.fileName(id))).flatMap { try? Self.decode($0) }
+    }
+    guard let record = fetched[id]?.record else { return }
+    guard await local.write(record, id: id, modifiedAt: entry.modifiedAt) else { return }
+    state.known[id.uuidString] = entry.modifiedAt
+    summary.downloaded += 1
+  }
+
+  private func saveState() {
+    guard let stateURL, let data = try? JSONEncoder().encode(state) else { return }
+    try? FileManager.default.createDirectory(
+      at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true
+    )
+    try? data.write(to: stateURL, options: .atomic)
+  }
+
+  static func fileName(_ id: UUID) -> String {
+    "\(id.uuidString).\(RecordSyncFolder.fileExtension)"
+  }
+
+  static func id(fromFileName name: String) -> UUID? {
+    let suffix = ".\(RecordSyncFolder.fileExtension)"
+    guard name.hasSuffix(suffix) else { return nil }
+    return UUID(uuidString: String(name.dropLast(suffix.count)))
+  }
+
+  static func encode(_ envelope: RecordSyncEnvelope<Local.Record>) throws -> Data {
+    try (JSONEncoder().encode(envelope) as NSData).compressed(using: .lzfse) as Data
+  }
+
+  static func decode(_ data: Data) throws -> RecordSyncEnvelope<Local.Record> {
+    let json = try (data as NSData).decompressed(using: .lzfse) as Data
+    return try JSONDecoder().decode(RecordSyncEnvelope<Local.Record>.self, from: json)
+  }
+}

@@ -173,6 +173,8 @@ final class MeetingCoordinator: ObservableObject {
   @Published private(set) var liveAudioLevels: [MeetingAudioSource: Float] = [:]
   @Published private(set) var triggerRules: [MeetingTriggerRule] = MeetingTriggerRule.load()
   @Published private(set) var liveMicrophoneApplications: [MeetingMicrophoneApplication] = []
+  /// Told about meetings the user deleted, so iCloud sync can delete them on other Macs.
+  var onUserDelete: ((UUID) -> Void)?
   @Published private(set) var overlayMinimizedSessionID: UUID? {
     didSet {
       audioLevelGate.setEnabled(overlayMinimizedSessionID != nil)
@@ -1490,6 +1492,7 @@ final class MeetingCoordinator: ObservableObject {
     }
     do {
       try await store.delete(session)
+      onUserDelete?(session.id)
       sessions.removeAll { $0.id == session.id }
       forcedFullRecoverySources.removeValue(forKey: session.id)
       generatedTitleEligibleSessionIDs.remove(session.id)
@@ -2957,3 +2960,66 @@ extension MeetingCoordinator {
   }
 }
 #endif
+
+// MARK: - iCloud history and meeting sync
+
+extension MeetingCoordinator {
+  /// Every meeting id, or nil until the saved meetings have loaded.
+  var syncSessionIDs: [UUID]? {
+    isLoadingSessions ? nil : sessions.map(\.id)
+  }
+
+  /// The meeting as saved, when it may sync now: finished, and not being recorded, processed,
+  /// discarded or edited.
+  func syncableSession(_ id: UUID) -> MeetingSession? {
+    guard !isLoadingSessions, !isSyncBusy(id) else { return nil }
+    return session(withID: id)
+  }
+
+  /// Applies a meeting from another Mac. Keeps this Mac's audio and export path. False (retried
+  /// next pass) while the meeting is in use here.
+  func applySyncedSession(_ incoming: MeetingSession, modifiedAt: Date) async -> Bool {
+    guard !isLoadingSessions, !isSyncBusy(incoming.id), incoming.status.isTerminal,
+          incoming.pendingDiscard == nil else { return false }
+    let existing = session(withID: incoming.id)
+    var updated = incoming
+    updated.audioFiles = existing?.audioFiles ?? []
+    updated.exportedMarkdownPath = existing?.exportedMarkdownPath
+    do {
+      try await store.applySynced(updated, modifiedAt: modifiedAt)
+    } catch {
+      return false
+    }
+    // Edited here during the save: keep the edit, which saves later and wins as the newer one.
+    guard session(withID: incoming.id) == existing else { return true }
+    replace(updated)
+    sessions.sort { $0.startedAt > $1.startedAt }
+    if selectedSessionID == nil { selectedSessionID = sessions.first?.id }
+    return true
+  }
+
+  /// Removes a meeting another Mac deleted, with its local audio. False while it is in use.
+  func removeSyncedSession(_ id: UUID) async -> Bool {
+    guard !isLoadingSessions else { return false }
+    guard let current = session(withID: id) else { return true }
+    guard !isSyncBusy(id) else { return false }
+    do {
+      try await store.delete(current)
+    } catch {
+      return false
+    }
+    sessions.removeAll { $0.id == id }
+    manualNotesDrafts.removeValue(forKey: id)
+    manualNotesRevisions.removeValue(forKey: id)
+    if selectedSessionID == id { selectedSessionID = sessions.first?.id }
+    return true
+  }
+
+  private func isSyncBusy(_ id: UUID) -> Bool {
+    guard let current = session(withID: id) else { return false }
+    return id == activeSessionID || !current.status.isTerminal || current.pendingDiscard != nil
+      || discardingSessionID == id || finalizationTasks[id] != nil
+      || noteGenerationSessionIDs.contains(id) || dirtySessionIDs.contains(id)
+      || manualNotesDrafts[id] != nil
+  }
+}
