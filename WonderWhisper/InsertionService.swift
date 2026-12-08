@@ -51,7 +51,7 @@ final class InsertionService: DictationTextInserting {
             return
         }
         // Fallback: write to pasteboard (optionally as rich text) + Command-V with clipboard restore
-        let snapshot = snapshotPasteboard()
+        let snapshot = PasteboardSnapshot()
         let pb = NSPasteboard.general
         pb.clearContents()
 
@@ -329,49 +329,17 @@ final class InsertionService: DictationTextInserting {
 
     private func axPressPasteInFrontApp() -> Bool {
         // Requires Accessibility permission; works under sandbox
-        let ws = NSWorkspace.shared
-        guard let app = ws.frontmostApplication else { return false }
-        let appAX = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(appAX, 0.25)
-        var menubarObj: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appAX, kAXMenuBarAttribute as CFString, &menubarObj) == .success,
-              let menubarCF = menubarObj,
-              CFGetTypeID(menubarCF) == AXUIElementGetTypeID() else { return false }
-        let menubar = menubarCF as! AXUIElement
-        if let item = findPasteMenuItem(in: menubar) {
-            let res = AXUIElementPerformAction(item, kAXPressAction as CFString)
-            return res == .success
+        FrontmostAppMenu.pressItem { item in
+            // Looks like Paste: by title or by its Cmd+V shortcut
+            var titleObj: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(item, kAXTitleAttribute as CFString, &titleObj)
+            let title = (titleObj as? String)?.lowercased() ?? ""
+            var cmdCharObj: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(item, kAXMenuItemCmdCharAttribute as CFString, &cmdCharObj)
+            let cmdChar = (cmdCharObj as? String)?.lowercased()
+            return title.contains("paste") || cmdChar == "v"
         }
-        return false
     }
-
-    private func findPasteMenuItem(in element: AXUIElement, depth: Int = 0) -> AXUIElement? {
-        if depth > 6 { return nil } // avoid runaway recursion
-        AXUIElementSetMessagingTimeout(element, 0.25)
-        var childrenObj: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenObj) != .success { return nil }
-        guard let children = childrenObj as? [AXUIElement] else { return nil }
-        for child in children {
-            // Check if this child is a menu item that looks like Paste
-            var roleObj: CFTypeRef?
-            _ = AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &roleObj)
-            let role = roleObj as? String ?? ""
-            if role == (kAXMenuItemRole as String) {
-                var titleObj: CFTypeRef?
-                _ = AXUIElementCopyAttributeValue(child, kAXTitleAttribute as CFString, &titleObj)
-                let title = (titleObj as? String)?.lowercased() ?? ""
-                var cmdCharObj: CFTypeRef?
-                _ = AXUIElementCopyAttributeValue(child, kAXMenuItemCmdCharAttribute as CFString, &cmdCharObj)
-                let cmdChar = (cmdCharObj as? String)?.lowercased()
-                if title.contains("paste") || cmdChar == "v" {
-                    return child
-                }
-            }
-            if let found = findPasteMenuItem(in: child, depth: depth + 1) { return found }
-        }
-        return nil
-    }
-
 
     // MARK: - Formatting helpers
     /// A leading space or a final line break (spoken-command output) would be lost in HTML,
@@ -478,23 +446,7 @@ final class InsertionService: DictationTextInserting {
         return escaped
     }
 
-    // MARK: - Clipboard snapshot/restore
-    private struct PasteboardSnapshot {
-        let items: [[NSPasteboard.PasteboardType: Data]]
-    }
-
-    private func snapshotPasteboard() -> PasteboardSnapshot {
-        let pb = NSPasteboard.general
-        let items: [[NSPasteboard.PasteboardType: Data]] = (pb.pasteboardItems ?? []).map { item in
-            var dict: [NSPasteboard.PasteboardType: Data] = [:]
-            for t in item.types {
-                if let d = item.data(forType: t) { dict[t] = d }
-            }
-            return dict
-        }
-        return PasteboardSnapshot(items: items)
-    }
-
+    // MARK: - Clipboard restore
     private func restorePasteboard(_ snapshot: PasteboardSnapshot, ifChangeCountEquals changeCount: Int, orContentMatches text: String) {
         let pb = NSPasteboard.general
         // Do not clobber user clipboard if they copied something else since
@@ -506,15 +458,6 @@ final class InsertionService: DictationTextInserting {
                  return
              }
         }
-        pb.clearContents()
-        let newItems: [NSPasteboardItem] = snapshot.items.map { mapping in
-            let item = NSPasteboardItem()
-            for (type, data) in mapping { item.setData(data, forType: type) }
-            return item
-        }
-        if !newItems.isEmpty {
-            pb.writeObjects(newItems as [NSPasteboardWriting])
-        }
-
+        snapshot.restore(to: pb)
     }
 }

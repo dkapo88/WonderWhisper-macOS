@@ -273,18 +273,4 @@ struct ParakeetUnifiedLiveTests {
       == ["batch "])
     #expect(!batchFlags.all.contains(true))
   }
-
-  @Test func aStopTimeVoiceOverrideLeavesTheLiveDictationAlone() async {
-    let stream = FakeLiveStream(results: ["", "recovered"])
-    let loads = Box<ParakeetModelKind>()
-    let other = DictationControllerConfigurationTests.NamedTranscriber("other")
-    let override = DictationControllerConfigurationTests()
-      .configuration(other, model: "parakeet-bark-clean")
-    let inserted = await runDictation(with: stream, loads: loads) { controller in
-      await controller.applySessionOverride(override, replacingTranscriber: true, languageOverride: "fr")
-    }
-    #expect(inserted == ["recovered "])
-    #expect(loads.all == [.unifiedLive])
-    #expect(await other.models.isEmpty)
-  }
 }

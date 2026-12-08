@@ -172,6 +172,22 @@ final class ScreenContextService {
 
     func selectedText() -> String? {
         // Try Accessibility APIs first (fast, non-destructive)
+        let ax = readAXSelection()
+        if let text = ax.text { return text }
+        guard ax.canFallBack else { return nil }
+        // AX APIs failed; try pasteboard fallback for better cross-app compatibility
+        return clipboardQueue.sync(execute: copySelectedTextNonDestructively)
+    }
+
+    func selectedTextFast() -> String? {
+        // Fast path: AX only, no 600ms pasteboard fallback
+        // Used during recording start for minimal latency
+        readAXSelection().text
+    }
+
+    /// AX-only read of the focused element's selection. `canFallBack` is false when the focused
+    /// element is not a real AX element; `selectedText()` never tried the pasteboard then.
+    private func readAXSelection() -> (text: String?, canFallBack: Bool) {
         let sys = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(sys, 0.25)
         var focused: AnyObject?
@@ -179,11 +195,11 @@ final class ScreenContextService {
         if err == .success, let element = focused {
             // Direct selected text
             var sel: AnyObject?
-            guard CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
+            guard CFGetTypeID(element) == AXUIElementGetTypeID() else { return (nil, false) }
             let axElement = (element as! AXUIElement)
             AXUIElementSetMessagingTimeout(axElement, 0.25)
             let res = AXUIElementCopyAttributeValue(axElement, kAXSelectedTextAttribute as CFString, &sel)
-            if res == .success, let s = sel as? String, !s.isEmpty { return s }
+            if res == .success, let s = sel as? String, !s.isEmpty { return (s, true) }
             // Range-based selected text
             var rangeValue: AnyObject?
             let res2 = AXUIElementCopyAttributeValue(axElement, kAXSelectedTextRangeAttribute as CFString, &rangeValue)
@@ -196,45 +212,10 @@ final class ScreenContextService {
                     axRange,
                     &strForRange
                 )
-                if paramRes == .success, let s = strForRange as? String, !s.isEmpty { return s }
+                if paramRes == .success, let s = strForRange as? String, !s.isEmpty { return (s, true) }
             }
         }
-        // AX APIs failed; try pasteboard fallback for better cross-app compatibility
-        if let pasteboardText = clipboardQueue.sync(execute: copySelectedTextNonDestructively) {
-            return pasteboardText
-        }
-        return nil
-    }
-
-    func selectedTextFast() -> String? {
-        // Fast path: AX only, no 600ms pasteboard fallback
-        // Used during recording start for minimal latency
-        let sys = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(sys, 0.25)
-        var focused: AnyObject?
-        let err = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused)
-        if err == .success, let element = focused {
-            var sel: AnyObject?
-            guard CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
-            let axElement = (element as! AXUIElement)
-            AXUIElementSetMessagingTimeout(axElement, 0.25)
-            let res = AXUIElementCopyAttributeValue(axElement, kAXSelectedTextAttribute as CFString, &sel)
-            if res == .success, let s = sel as? String, !s.isEmpty { return s }
-
-            var rangeValue: AnyObject?
-            let res2 = AXUIElementCopyAttributeValue(axElement, kAXSelectedTextRangeAttribute as CFString, &rangeValue)
-            if res2 == .success, let axRange = rangeValue {
-                var strForRange: AnyObject?
-                let paramRes = AXUIElementCopyParameterizedAttributeValue(
-                    axElement,
-                    kAXStringForRangeParameterizedAttribute as CFString,
-                    axRange,
-                    &strForRange
-                )
-                if paramRes == .success, let s = strForRange as? String, !s.isEmpty { return s }
-            }
-        }
-        return nil
+        return (nil, true)
     }
 
     func captureFullScreenContextTerms(preferAccurate: Bool) async -> ScreenContextPreprocessingResult? {
@@ -272,30 +253,10 @@ final class ScreenContextService {
 }
 
 private extension ScreenContextService {
-    struct PasteboardSnapshot { let items: [[NSPasteboard.PasteboardType: Data]] }
-
-    func snapshotPasteboard() -> PasteboardSnapshot {
-        let pb = NSPasteboard.general
-        let items: [[NSPasteboard.PasteboardType: Data]] = (pb.pasteboardItems ?? []).map { item in
-            var dict: [NSPasteboard.PasteboardType: Data] = [:]
-            for t in item.types { if let d = item.data(forType: t) { dict[t] = d } }
-            return dict
-        }
-        return PasteboardSnapshot(items: items)
-    }
-
     func restorePasteboard(_ snapshot: PasteboardSnapshot, ifChangeCountEquals changeCount: Int) {
         let pb = NSPasteboard.general
         guard pb.changeCount == changeCount else { return }
-        pb.clearContents()
-        let newItems: [NSPasteboardItem] = snapshot.items.map { mapping in
-            let item = NSPasteboardItem()
-            for (type, data) in mapping { item.setData(data, forType: type) }
-            return item
-        }
-        if !newItems.isEmpty {
-            pb.writeObjects(newItems as [NSPasteboardWriting])
-        }
+        snapshot.restore(to: pb)
     }
 
     func copySelectedTextNonDestructively() -> String? {
@@ -305,7 +266,7 @@ private extension ScreenContextService {
             return nil
         }
         let pb = NSPasteboard.general
-        let snap = snapshotPasteboard()
+        let snap = PasteboardSnapshot()
 
         // Clear to isolate next copy
         pb.clearContents()
@@ -371,42 +332,12 @@ private extension ScreenContextService {
     }
 
     func axPressCopyInFrontApp() -> Bool {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
-        let appAX = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(appAX, 0.25)
-        var menubarObj: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appAX, kAXMenuBarAttribute as CFString, &menubarObj) == .success,
-              let menubarCF = menubarObj else { return false }
-        guard CFGetTypeID(menubarCF) == AXUIElementGetTypeID() else { return false }
-        let menubar = menubarCF as! AXUIElement
-        if let item = findMenuItem(in: menubar, titled: "Copy") {
-            let res = AXUIElementPerformAction(item, kAXPressAction as CFString)
-            return res == .success
+        FrontmostAppMenu.pressItem { item in
+            var titleObj: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(item, kAXTitleAttribute as CFString, &titleObj)
+            let t = titleObj as? String ?? ""
+            return t == "Copy" || t.localizedCaseInsensitiveContains("Copy")
         }
-        return false
-    }
-
-    func findMenuItem(in element: AXUIElement, titled title: String, depth: Int = 0) -> AXUIElement? {
-        if depth > 6 { return nil }
-        AXUIElementSetMessagingTimeout(element, 0.25)
-        var childrenObj: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenObj) != .success { return nil }
-        guard let children = childrenObj as? [AXUIElement] else { return nil }
-        for child in children {
-            var roleObj: CFTypeRef?
-            _ = AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &roleObj)
-            let role = roleObj as? String ?? ""
-            if role == (kAXMenuItemRole as String) {
-                var titleObj: CFTypeRef?
-                _ = AXUIElementCopyAttributeValue(child, kAXTitleAttribute as CFString, &titleObj)
-                let t = titleObj as? String ?? ""
-                if t == title || t.localizedCaseInsensitiveContains(title) {
-                    return child
-                }
-            }
-            if let found = findMenuItem(in: child, titled: title, depth: depth + 1) { return found }
-        }
-        return nil
     }
 
     func synthesizeCmdC() {

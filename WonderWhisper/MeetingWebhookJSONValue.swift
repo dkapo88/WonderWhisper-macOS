@@ -117,21 +117,21 @@ indirect enum MeetingWebhookJSONValue: Sendable {
   /// escapes, six for other control characters, else its UTF-16 width (JavaScript does not
   /// escape "/" or non-ASCII).
   static func javaScriptEscapedLength(of scalar: Unicode.Scalar) -> Int {
-    switch scalar {
-    case "\"", "\\", "\n", "\r", "\t", "\u{08}", "\u{0C}":
-      return 2
-    default:
-      return scalar.value < 0x20 ? 6 : UTF16.width(scalar)
-    }
+    escapedLength(of: scalar, plain: UTF16.width(scalar))
   }
 
   /// UTF-8 bytes `scalar` takes once escaped inside a JSON string.
   static func escapedByteCount(of scalar: Unicode.Scalar) -> Int {
+    escapedLength(of: scalar, plain: UTF8.width(scalar))
+  }
+
+  /// Two units for the short escapes, six for other control characters, else `plain`.
+  private static func escapedLength(of scalar: Unicode.Scalar, plain: Int) -> Int {
     switch scalar {
     case "\"", "\\", "\n", "\r", "\t", "\u{08}", "\u{0C}":
       return 2
     default:
-      return scalar.value < 0x20 ? 6 : UTF8.width(scalar)
+      return scalar.value < 0x20 ? 6 : plain
     }
   }
 
