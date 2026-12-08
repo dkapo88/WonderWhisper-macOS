@@ -45,13 +45,20 @@ final class OutputDuck {
     return zip(current, expected).contains { abs($0 - $1) > Self.tolerance }
   }
 
-  /// Once a write has settled, takes the device's own reading as the reference, so a device that
-  /// rounds the volume is not mistaken for a manual change. One read, no polling.
+  /// Once a write has settled, takes the device's own reading as the reference when it is only
+  /// the device rounding (within `roundingTolerance`), so that is not mistaken for a manual
+  /// change; a bigger difference is the user's and stays detectable. One read, no polling.
   func noteSettledReading() {
     guard now() - lastWriteAt >= Self.settle, let current = control.read(),
-          current.count == expected.count else { return }
+          current.count == expected.count,
+          zip(current, expected).allSatisfy({ abs($0 - $1) <= Self.roundingTolerance }) else {
+      return
+    }
     expected = current
   }
+
+  /// Half of a coarse 1/16 volume step, the most a rounding device moves a written value.
+  static let roundingTolerance: Float = 0.035
 
   /// Eases the factor to `target` (smoothstep) in 16 ms steps, stopping early when
   /// `shouldContinue` turns false. A failed write puts every channel back to its original value.

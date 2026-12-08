@@ -34,10 +34,19 @@ private final class FakeClock {
   func sleep(_ seconds: TimeInterval) { time += seconds }
 }
 
-private struct FakeOutput: OutputDeviceSource {
-  var route: OutputRoute
-  var control: OutputVolumeControl?
-  func currentOutput() -> (route: OutputRoute, control: OutputVolumeControl?)? { (route, control) }
+private final class FakeOutput: OutputDeviceSource {
+  var current: AudioDeviceID = 1
+  var routes: [AudioDeviceID: OutputRoute]
+  var controls: [AudioDeviceID: OutputVolumeControl]
+
+  init(route: OutputRoute, control: OutputVolumeControl) {
+    routes = [1: route]
+    controls = [1: control]
+  }
+
+  func defaultOutputID() -> AudioDeviceID? { current }
+  func route(of device: AudioDeviceID) -> OutputRoute { routes[device] ?? .unknown }
+  func volumeControl(of device: AudioDeviceID) -> OutputVolumeControl? { controls[device] }
 }
 
 private func approx(_ a: [Float], _ b: [Float]) -> Bool {
@@ -147,6 +156,17 @@ struct OutputDuckTests {
     #expect(!duck.userChanged())
   }
 
+  @Test func aManualChangeBeforeTheSettledReadIsStillKept() throws {
+    let volume = FakeVolume([0.5])
+    let clock = FakeClock()
+    let duck = try #require(makeDuck(volume, clock))
+    _ = duck.ramp(to: 0.1, over: OutputDuck.lowerDuration) { true }
+    volume.values = [0.9]
+    clock.time += OutputDuck.settle
+    duck.noteSettledReading()
+    #expect(duck.userChanged())
+  }
+
   @Test func aMuteSwitchIsWrittenOnceAndAnEarlierMuteIsKept() throws {
     let volume = FakeVolume([0]) // already muted before dictation
     volume.isStepped = true
@@ -213,6 +233,25 @@ struct SystemAudioControllerTests {
     controller.endRecordingHold()
     controller.waitUntilIdle()
     #expect(volume.values == [0.9])
+  }
+
+  @Test func aNewDefaultOutputIsLoweredAfterAnInterruptedRestore() {
+    let speakers = FakeVolume([0.5])
+    let display = FakeVolume([0.5])
+    let clock = FakeClock()
+    let output = FakeOutput(route: .speakers, control: speakers)
+    output.routes[2] = .speakers
+    output.controls[2] = display
+    let controller = makeController(output, clock)
+    controller.beginRecordingHold()
+    controller.waitUntilIdle()
+    // Switch outputs, then start again while the old one is still lowered (its restore was
+    // interrupted): the old device goes back and the new one is lowered.
+    output.current = 2
+    controller.beginRecordingHold()
+    controller.waitUntilIdle()
+    #expect(speakers.values == [0.5])
+    #expect(approx(display.values, [0.05]))
   }
 
   @Test func quitRestoresAtOnce() {

@@ -1,9 +1,11 @@
 import Foundation
 import CoreAudio
 
-/// The default output now: its route and, when it has one, a control that can lower it.
+/// The default output: which device it is, its route, and a control that can lower it.
 protocol OutputDeviceSource {
-  func currentOutput() -> (route: OutputRoute, control: OutputVolumeControl?)?
+  func defaultOutputID() -> AudioDeviceID?
+  func route(of device: AudioDeviceID) -> OutputRoute
+  func volumeControl(of device: AudioDeviceID) -> OutputVolumeControl?
 }
 
 /// Quiets the Mac's speakers while dictating. Recording never waits for it: lowering and
@@ -26,8 +28,9 @@ final class SystemAudioController {
   private let lock = NSLock()
   private var generation = 0
   private var meetingCaptureActive = false
-  /// The lowered output; read and written on `queue` only.
+  /// The lowered output and its device; read and written on `queue` only.
   private var duck: OutputDuck?
+  private var duckDevice: AudioDeviceID?
 
   init(
     output: OutputDeviceSource?,
@@ -102,25 +105,31 @@ final class SystemAudioController {
       restore(token)
       return
     }
+    let device = output?.defaultOutputID()
     if let duck, duck.userChanged() {
       AppLog.hotkeys.log("Output volume changed during the last dictation; not restoring it")
       self.duck = nil
+    } else if let duck, duckDevice != device {
+      // The output changed while it was easing back: finish that device, then lower the new one.
+      duck.restoreAtOnce()
+      self.duck = nil
     }
     if duck == nil {
-      guard let current = output?.currentOutput() else {
+      guard let output, let device else {
         AppLog.hotkeys.log("Output ducking skipped: no default output")
         return
       }
-      guard current.route != .headphones else {
+      guard output.route(of: device) != .headphones else {
         AppLog.hotkeys.debug("Output ducking skipped: headphones")
         return
       }
-      guard let control = current.control,
+      guard let control = output.volumeControl(of: device),
             let fresh = OutputDuck(control: control, now: now, sleep: sleep) else {
         AppLog.hotkeys.log("Output ducking skipped: the output has no volume control")
         return
       }
       duck = fresh
+      duckDevice = device
     }
     guard let duck else { return }
     let result = duck.ramp(to: Self.duckLevel, over: OutputDuck.lowerDuration) { isCurrent(token) }
@@ -152,8 +161,9 @@ final class SystemAudioController {
 
 /// The real default output.
 private struct CoreAudioOutputSystem: OutputDeviceSource {
-  func currentOutput() -> (route: OutputRoute, control: OutputVolumeControl?)? {
-    guard let device = CoreAudioProperty.defaultOutputDevice() else { return nil }
-    return (OutputRoute.of(device: device), CoreAudioOutputVolume(device: device))
+  func defaultOutputID() -> AudioDeviceID? { CoreAudioProperty.defaultOutputDevice() }
+  func route(of device: AudioDeviceID) -> OutputRoute { OutputRoute.of(device: device) }
+  func volumeControl(of device: AudioDeviceID) -> OutputVolumeControl? {
+    CoreAudioOutputVolume(device: device)
   }
 }
