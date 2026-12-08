@@ -3,6 +3,15 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Spoken commands without cleanup, opt-in (issue #95)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| A small local parser, only with cleanup off and the setting on (default off) | Keep commands LLM-only (decision of 2026-11-04) | Cleanup off is the fast, private, offline mode; opting in accepts a parser's limits, and raw output stays verbatim by default. |
+| Literal unless clearly a command: after a determiner or naming word, before "of", quoted, or a mark opening the transcript | Convert every match | A wrong "grace period." is worse than a missed full stop. |
+| Continuation reads only the 200 characters before the caret, with active-field context on and the target app still frontmost | Use the whole field value | The field value says nothing about where the caret is. |
+| No spoken numbers, emoji or "at name" mentions | FluidVoice-style catalogues | Bark already normalises numbers; "meet at noon" would become a mention. |
+
 ## 2026-12-08: Meeting microphone stream restarts instead of ending the meeting (issue #97)
 
 | Choice | Rejected | Why |

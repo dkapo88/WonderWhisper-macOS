@@ -57,6 +57,8 @@ actor DictationController {
     private let screenContext: ScreenContextService
     private let history: HistoryStore?
     private let conversationHistoryStore: ConversationHistoryStore
+    /// Holds `dictation.deterministicFormatting.enabled`; tests pass their own suite.
+    private let formattingDefaults: UserDefaults
 
     private var llmEnabled: Bool = true
     private var screenContextEnabled: Bool = true
@@ -128,7 +130,8 @@ actor DictationController {
          screenContext: ScreenContextService = ScreenContextService(),
          history: HistoryStore? = nil,
          fileFallbackTranscriber: TranscriptionProvider? = nil,
-         releaseTail: TimeInterval = DictationController.defaultReleaseTail) {
+         releaseTail: TimeInterval = DictationController.defaultReleaseTail,
+         formattingDefaults: UserDefaults = AppConfig.defaults) {
         self.recorder = recorder
         self.releaseTail = releaseTail
         self.transcriber = transcriber
@@ -140,6 +143,7 @@ actor DictationController {
         self.history = history
         self.fileFallbackTranscriber = fileFallbackTranscriber
         self.conversationHistoryStore = ConversationHistoryStore()
+        self.formattingDefaults = formattingDefaults
     }
 
     private var currentPrompt: PromptConfiguration?
@@ -728,18 +732,36 @@ actor DictationController {
                 }
             }
 
+            // Spoken commands without cleanup, before the user's spelling rules.
+            let formatsLocally = !llmEnabled
+                && formattingDefaults.bool(forKey: DeterministicDictationFormatter.enabledKey)
+            if formatsLocally {
+                output = DeterministicDictationFormatter.format(
+                    output,
+                    precedingText: textBeforeCaretForInsertion(),
+                    keepCapitalized: transcriberSettings.vocabularyTerms
+                )
+            }
             // Apply deterministic text replacements on final output
             let rules = AppConfig.defaults.string(forKey: "vocab.spelling") ?? ""
             if !rules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 output = TextReplacement.apply(to: output, withRules: rules)
             }
-            // Ensure a single trailing space to facilitate continued dictation
-            output = output.trimmingCharacters(in: .whitespacesAndNewlines) + " "
+            if formatsLocally {
+                // Keeps a leading continuation space and a final spoken line break.
+                output = DeterministicDictationFormatter.finishForInsertion(output)
+            } else {
+                // Ensure a single trailing space to facilitate continued dictation
+                output = output.trimmingCharacters(in: .whitespacesAndNewlines) + " "
+            }
 
             state = .inserting
             os_signpost(.begin, log: spLog, name: "HW.insert.total", signpostID: pipeId)
             let pasteStart = DictationClock.now()
-            inserter.insert(output, targetProcessIdentifier: insertionTargetProcessIdentifier)
+            // Empty only when "scratch that" removed everything.
+            if !output.isEmpty {
+                inserter.insert(output, targetProcessIdentifier: insertionTargetProcessIdentifier)
+            }
             stageTimings?.pasteIssued = DictationClock.now()
             stageTimings?.pasteIssue = DictationClock.now() - pasteStart
             stageTimings?.outcome = "pasteIssued"
@@ -1413,6 +1435,15 @@ extension DictationController {
         }
 
         return nil
+    }
+
+    /// Text before the caret for continuation, read only with active-field context on and only
+    /// while the paste target is still frontmost (its focused field is where the paste lands).
+    private func textBeforeCaretForInsertion() -> String? {
+        guard activeTextFieldEnabled, preCapturedSelectedText?.isEmpty ?? true else { return nil }
+        if let target = insertionTargetProcessIdentifier,
+           Self.currentExternalFrontmostProcessIdentifier() != target { return nil }
+        return screenContext.textBeforeCaret()
     }
 
     private func resolveActiveTextFieldForSession() -> String? {

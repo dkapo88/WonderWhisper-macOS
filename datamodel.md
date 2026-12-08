@@ -759,6 +759,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `pasteShortcut.modifiers` | Int | Paste shortcut modifiers |
 | `insertion.useAX` | Bool | Use accessibility API for insertion |
 | `insertion.pasteFormatted` | Bool | Paste as formatted text |
+| `dictation.deterministicFormatting.enabled` | Bool | "Spoken commands without cleanup" (Settings → General, default false). With LLM cleanup off, dictation applies spoken punctuation, "new line", "new paragraph" and "scratch that" locally and continues mid-sentence text in lower case. Synced through iCloud as a bool; read at each dictation. |
 | `audio.voiceProcessing.enabled` | Bool | Voice processing enabled |
 | `history.maxEntries` | Int | Maximum history entries to keep |
 | `simple.llm.enabled` | Bool | LLM enabled in simple mode |

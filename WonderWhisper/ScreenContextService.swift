@@ -53,6 +53,34 @@ final class ScreenContextService {
         return nil
     }
 
+    /// Up to `limit` characters before the caret in the focused text field: "" at the start of
+    /// the field, nil when unreadable, secure, or a selection will be replaced by the paste.
+    func textBeforeCaret(limit: Int = 200) -> String? {
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.25)
+        var focused: AnyObject?
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let element = focused, CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
+        // CFGetTypeID check above ensures this is an AXUIElement
+        let axElement = (element as! AXUIElement)
+        AXUIElementSetMessagingTimeout(axElement, 0.25)
+        if isSecureTextElement(axElement) { return nil }
+        var rangeValue: AnyObject?
+        guard AXUIElementCopyAttributeValue(axElement, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,
+              let rangeRef = rangeValue, CFGetTypeID(rangeRef) == AXValueGetTypeID() else { return nil }
+        var caret = CFRange()
+        // CFGetTypeID check above ensures this is an AXValue
+        guard AXValueGetValue(rangeRef as! AXValue, .cfRange, &caret), caret.length == 0 else { return nil }
+        if caret.location <= 0 { return "" }
+        var before = CFRange(location: max(0, caret.location - limit), length: min(limit, caret.location))
+        guard let beforeValue = AXValueCreate(.cfRange, &before) else { return nil }
+        var text: AnyObject?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            axElement, kAXStringForRangeParameterizedAttribute as CFString, beforeValue, &text
+        ) == .success else { return nil }
+        return text as? String
+    }
+
     private func copyValueFromChildren(from element: AXUIElement, depth: Int = 0) -> String? {
         if depth > 1 { return nil }
 
