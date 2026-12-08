@@ -8,6 +8,8 @@
 #   2. python   the appcast and webhook-receiver script tests
 #   3. build    xcodebuild Debug build with the repo's standard flags
 #   4. test     the full Swift Testing suite
+#   5. deadcode Periphery dead-code scan of the tests' index store against .periphery-baseline.json
+#               (Scripts/check-deadcode.sh --skip-build; needs `brew install periphery`)
 #
 # Environment:
 #   WW_CHECK_DERIVED_DATA  derived data folder (default: build/check, ignored by Git and kept
@@ -31,6 +33,7 @@ XCODE_ARGS=(
   -destination "platform=macOS"
   -skipPackagePluginValidation
   -derivedDataPath "$DERIVED"
+  COMPILER_INDEX_STORE_ENABLE=YES
 )
 if [ "${WW_CHECK_CI:-0}" = "1" ]; then
   XCODE_ARGS+=(
@@ -83,9 +86,10 @@ echo "==> python"
 start=$(date +%s)
 py_failed=0
 python3 Scripts/test_update_appcast.py >"$LOGS/python.log" 2>&1 || py_failed=1
+python3 Scripts/test_periphery_baseline.py >>"$LOGS/python.log" 2>&1 || py_failed=1
 python3 -m unittest discover -s Scripts/webhook-receiver >>"$LOGS/python.log" 2>&1 || py_failed=1
 if [ "$py_failed" -eq 0 ]; then
-  record python PASS "appcast + webhook-receiver ($(elapsed "$start"))"
+  record python PASS "appcast + periphery baseline + webhook-receiver ($(elapsed "$start"))"
 else
   tail -20 "$LOGS/python.log"
   record python FAIL "see $LOGS/python.log"
@@ -124,6 +128,24 @@ if [ "$build_ok" -eq 1 ]; then
   fi
 else
   record test SKIP "build failed"
+fi
+
+# 5. Dead code. Reuses the index store the build and tests just wrote, so nothing is rebuilt.
+echo "==> deadcode"
+if [ "$build_ok" -eq 1 ]; then
+  start=$(date +%s)
+  WW_DERIVED_DATA="$DERIVED" Scripts/check-deadcode.sh --skip-build 2>&1 | tee "$LOGS/deadcode.log"
+  deadcode_exit=${PIPESTATUS[0]}
+  if [ "$deadcode_exit" -eq 0 ]; then
+    record deadcode PASS "$(grep -m1 '^dead code:' "$LOGS/deadcode.log" | cut -d: -f2- \
+      | sed 's/^ //') ($(elapsed "$start"))"
+  elif [ "$deadcode_exit" -eq 1 ]; then
+    record deadcode FAIL "new unused code, listed above; see $LOGS/deadcode.log"
+  else
+    record deadcode FAIL "scan did not run (exit $deadcode_exit); see $LOGS/deadcode.log"
+  fi
+else
+  record deadcode SKIP "build failed"
 fi
 
 echo

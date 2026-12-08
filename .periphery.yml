@@ -1,0 +1,39 @@
+# Periphery dead-code scan for WonderWhisper. Run it through Scripts/check-deadcode.sh (Scripts/check.sh
+# runs it after the tests), which compares the results with .periphery-baseline.json.
+#
+# Retain rules are kept narrow on purpose: each one below names the dynamic entry point it covers.
+# Periphery already keeps @main, SwiftUI App/Scene/View conformances, members that satisfy a
+# protocol from another module (NSApplicationDelegate, Sparkle's SPUUpdaterDelegate, Codable,
+# NSWindowDelegate...) and Swift Testing / XCTest entry points without any option.
+# For a single genuinely dynamic declaration, prefer `// periphery:ignore - <reason>` above it.
+
+project: WonderWhisper.xcodeproj
+schemes:
+  - WonderWhisper
+
+# Test targets stay indexed so code used by tests is not reported, but only app code is checked:
+# test-target helpers are reported by the test suite itself when they break.
+report_exclude:
+  - WonderWhisperTests/**
+
+# Explicit @objc / @objcMembers declarations are reached through selectors (#selector targets,
+# menu and status item actions, NotificationCenter observers, KVO), which the index cannot see.
+# Implicit NSObject members are not retained, so ordinary dead code in NSObject subclasses is still found.
+retain_objc_annotated: true
+
+# Codable properties are part of stored JSON (settings sync, history, meetings). A property that is
+# decoded but never read still has to round-trip, so it is not dead.
+retain_codable_properties: true
+
+# Stored properties of Equatable / Hashable types (cache keys, change stamps) are read by the
+# synthesized == and hash(into:), which the index does not record as reads. Covers Hashable too.
+retain_equatable_properties: true
+
+# SwiftUI previews only run in Xcode's canvas.
+retain_swift_ui_previews: true
+
+# `public` in a single app target is an access-level style question, not dead code.
+disable_redundant_public_analysis: true
+
+relative_results: true
+disable_update_check: true
