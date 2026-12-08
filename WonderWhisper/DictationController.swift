@@ -192,8 +192,9 @@ actor DictationController {
                 AppLog.dictation.log("Recording start")
                 insertionTargetProcessIdentifier = Self.currentExternalFrontmostProcessIdentifier()
 
+                // Mutes the output on its own queue; recording does not wait for it.
                 if autoMuteEnabled {
-                    _ = SystemAudioController.shared.muteSystemAudioAndWait()
+                    SystemAudioController.shared.beginRecordingHold()
                 }
 
                 // Always start file recording as backup for all providers
@@ -308,7 +309,7 @@ actor DictationController {
                 await (transcriber as? ParakeetTranscriptionProvider)?.endLiveDictation()
                 _ = recorder.stopRecording()
                 if autoMuteEnabled {
-                    SystemAudioController.shared.unmuteSystemAudioAndWait()
+                    SystemAudioController.shared.endRecordingHold()
                 }
                 resetTransientSessionState()
                 stageTimings = stageTimings ?? timings
@@ -562,7 +563,7 @@ actor DictationController {
         }
         
         if autoMuteEnabled {
-            SystemAudioController.shared.unmuteSystemAudioAndWait()
+            SystemAudioController.shared.endRecordingHold()
         }
 
         let pipeId = OSSignpostID(log: spLog)
@@ -1070,7 +1071,7 @@ actor DictationController {
         stageTimings?.captureStopped = DictationClock.now()
         await onCaptureStopped?()
         if autoMuteEnabled {
-            SystemAudioController.shared.unmuteSystemAudioAndWait()
+            SystemAudioController.shared.endRecordingHold()
         }
 
         let pipeId = OSSignpostID(log: spLog)
@@ -1151,7 +1152,7 @@ actor DictationController {
         _ = recorder.stopRecording()
         
         if autoMuteEnabled {
-            SystemAudioController.shared.unmuteSystemAudioAndWait()
+            SystemAudioController.shared.endRecordingHold()
         }
         
         if let url = currentRecordingURL { try? FileManager.default.removeItem(at: url) }
