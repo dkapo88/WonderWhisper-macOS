@@ -24,7 +24,7 @@ enum DesignTokens {
     static let control: CGFloat = 6
     /// Cards and grouped content inside the main window.
     static let card: CGFloat = 10
-    /// Floating windows over other apps: the streaming preview, Hermes response panel, live
+    /// Floating windows over other apps: the streaming preview, Beeper response panel, live
     /// meeting panel and its toast. Larger than `card` to match the system window corner.
     static let panel: CGFloat = 16
   }

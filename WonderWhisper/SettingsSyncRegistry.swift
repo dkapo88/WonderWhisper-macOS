@@ -109,7 +109,6 @@ enum SettingsSyncRegistry {
     Setting("beeper.context.clipboard.timeoutSeconds", .beeper, seconds),
 
     // Hotkeys (Dictation/Command hotkeys travel inside their prompt settings above)
-    Setting("hermes.shortcut.selection", .hotkeys, .oneOf(hotkeys)),
     Setting("beeper.shortcut.selection", .hotkeys, .oneOf(hotkeys)),
     Setting("pasteShortcut.keyCode", .hotkeys, .int(0...0xFFFF)),
     Setting("pasteShortcut.modifiers", .hotkeys, .int(0...Int(UInt32.max))),
@@ -123,12 +122,7 @@ enum SettingsSyncRegistry {
     Setting("recording.autoMute.enabled", .general, .bool),
     Setting("audio.chime.volume", .general, .double(0...1)),
     Setting("response.window.fontSize", .general, .double(6...72)),
-    Setting("history.maxEntries", .general, .int(1...100_000)),
-    Setting("hermes.context.screenText.enabled", .general, .bool),
-    Setting("hermes.context.screenshot.enabled", .general, .bool),
-    Setting("hermes.context.clipboard.enabled", .general, .bool),
-    Setting("hermes.context.clipboard.timeoutSeconds", .general, seconds),
-    Setting("hermes.postProcessing.enabled", .general, .bool)
+    Setting("history.maxEntries", .general, .int(1...100_000))
   ]
 
   static let syncedKeys: Set<String> = Set(synced.map(\.key))
@@ -162,12 +156,6 @@ enum SettingsSyncRegistry {
     "meeting.obsidian.exportFolder": "local folder path",
     "meeting.ask.searchNotes": "privacy switch paired with this Mac's Obsidian folder",
     // Per-Mac integration setup (paired with per-Mac API keys and installed apps)
-    "hermes.agent.enabled": "integration switch depends on this Mac's Hermes key",
-    "hermes.api.baseURL": "connection setting paired with the per-Mac Hermes key",
-    "hermes.model": "connection setting paired with the per-Mac Hermes key",
-    "hermes.profile.name": "connection setting paired with the per-Mac Hermes key",
-    "hermes.conversation.name": "conversation identity is per Mac",
-    "hermes.timeout": "connection setting paired with the per-Mac Hermes key",
     "beeper.enabled": "integration switch depends on this Mac's Beeper Desktop and token",
     "beeper.api.baseURL": "points at this Mac's Beeper Desktop",
     "meeting.webhooks.endpoints": "paired with per-Mac Keychain secrets",
@@ -177,10 +165,8 @@ enum SettingsSyncRegistry {
     "mcp.server.retiredTokenPending": "about this Mac's Keychain token",
     // State, history and window state
     "simple.sidebar.selection": "window state",
-    "hermes.chat.maxMessages": "conversation history limit",
-    "hermes.sessions.maxSessions": "conversation history limit",
-    // Retired Codex integration: stored values stay on disk unread, and an older build's
-    // entries in the sync file are left as they are
+    // Retired Codex and Hermes integrations: stored values stay on disk unread, and an older
+    // build's entries in the sync file are left as they are
     "codex.enabled": "retired feature",
     "codex.rootFolder": "retired feature",
     "codex.shortcut.selection": "retired feature",
@@ -190,6 +176,20 @@ enum SettingsSyncRegistry {
     "codex.context.clipboard.enabled": "retired feature",
     "codex.context.clipboard.timeoutSeconds": "retired feature",
     "codex.ownedThreadIDs": "retired feature",
+    "hermes.agent.enabled": "retired feature",
+    "hermes.api.baseURL": "retired feature",
+    "hermes.model": "retired feature",
+    "hermes.profile.name": "retired feature",
+    "hermes.conversation.name": "retired feature",
+    "hermes.timeout": "retired feature",
+    "hermes.shortcut.selection": "retired feature",
+    "hermes.context.screenText.enabled": "retired feature",
+    "hermes.context.screenshot.enabled": "retired feature",
+    "hermes.context.clipboard.enabled": "retired feature",
+    "hermes.context.clipboard.timeoutSeconds": "retired feature",
+    "hermes.postProcessing.enabled": "retired feature",
+    "hermes.chat.maxMessages": "retired feature",
+    "hermes.sessions.maxSessions": "retired feature",
     // Legacy and debug
     "beeper.chat.id": "legacy, migrated into beeper.chats",
     "prompts.library": "legacy prompt library",

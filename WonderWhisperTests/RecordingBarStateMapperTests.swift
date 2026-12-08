@@ -45,7 +45,7 @@ struct RecordingBarStateMapperTests {
   }
 
   @Test func agentHandOffCountsAsDone() {
-    let states = run([(true, "Recording"), (false, "Transcribing"), (false, "Waiting for Hermes")])
+    let states = run([(true, "Recording"), (false, "Transcribing"), (false, "Sending to Beeper")])
     #expect(states.last == .done)
   }
 

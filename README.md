@@ -26,9 +26,9 @@ WonderWhisper brings dictation, meeting intelligence, and voice-driven workflows
 
 | Dictate | Meet | Connect |
 | --- | --- | --- |
-| Speak into any focused text field with a global hotkey. Clean up the result, preserve your voice, or transform selected text with Command Mode. | Record microphone and Mac system audio, follow a live transcript, take manual notes, surface Obsidian context, and export a Markdown summary. | Send messages through Beeper, or run long-lived tasks against a Hermes Agent server. |
+| Speak into any focused text field with a global hotkey. Clean up the result, preserve your voice, or transform selected text with Command Mode. | Record microphone and Mac system audio, follow a live transcript, take manual notes, surface Obsidian context, and export a Markdown summary. | Send voice messages to Beeper chats and read the replies in a floating window. |
 
-Hermes is now an optional integration—not the identity of the app. WonderWhisper is designed as a broader voice workspace that remains useful even when Hermes and Beeper are never configured.
+WonderWhisper is a voice workspace for dictation and meetings; the Beeper integration is optional and the app is fully useful without it.
 
 ## Meeting notes
 
@@ -124,7 +124,6 @@ The main window holds the things you work in, grouped in the sidebar:
 | --- | --- |
 | **Library** | History, Meetings |
 | **Modes** | Dictation, Command |
-| **Agents** | Hermes chat |
 | **Tools** | Vocabulary, Compare |
 
 Everything you configure lives in the native Settings window (**Cmd+,** or the menu bar icon),
@@ -148,7 +147,7 @@ WonderWhisper makes the local/cloud boundary explicit:
 | Manual notes and meeting history | Saved locally | Generated meeting notes are explicitly enabled. |
 | Obsidian search and ranking | Runs locally in the chosen vault | Live AI context is enabled; only bounded matching excerpts are included. |
 | Dictation text | Can remain local with Parakeet or Qwen and no cleanup | OpenRouter cleanup or a cloud STT engine is enabled. |
-| Beeper or Hermes content | Unused by default | You configure and invoke the relevant integration. |
+| Beeper content | Unused by default | You configure and invoke the relevant integration. |
 
 Local application data is stored under `~/Library/Application Support/HermesWhisper/`. The legacy internal directory name is intentionally retained so existing users keep their meetings, history, settings, and credentials after upgrading to WonderWhisper.
 
@@ -194,10 +193,6 @@ Because the application filename changed, remove the old `/Applications/HermesWh
 ### Beeper
 
 WonderWhisper can send transcribed voice messages into configured Beeper chats and monitor replies through Beeper Desktop's local API. Beeper Desktop must be running with its Desktop API enabled. Chat IDs, labels, shortcuts, and response polling are configured in **Settings → Integrations → Beeper**.
-
-### Hermes Agent
-
-The Hermes tab connects to an OpenAI-compatible Hermes Agent `/v1` server. It supports parallel sessions, voice or typed replies, persistent local conversation history, and independent response windows. Configure the server URL, bearer token, conversation prefix, and optional agent profile under **Settings → Integrations → Hermes**. Plain `http://` URLs work for servers on your local network or Tailscale (for example `http://100.x.x.x:8642/v1`).
 
 ## Build from source
 

@@ -174,7 +174,7 @@ struct UIRenderSnapshotTests {
   }
 
   /// Every main-window destination at the default (1100 × 720) and minimum (780 × 500) window
-  /// sizes, with made-up history, vocabulary and Hermes sessions, plus the Settings window at its
+  /// sizes, with made-up history and vocabulary, plus the Settings window at its
   /// real size for comparison. Images are named `main-<size>-<destination>-<appearance>`:
   /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderMainWindow()`.
   @Test(.enabled(if: outputDirectory != nil))
@@ -189,13 +189,7 @@ struct UIRenderSnapshotTests {
     let originalVocabulary = (vm.vocabCustom, vm.vocabSpelling)
     vm.vocabCustom = "WonderWhisper\nParakeet\nSoniox\nHolland Club"
     vm.vocabSpelling = "wonder whisper -> WonderWhisper\nsony ox -> Soniox"
-    let originalSessions = vm.hermesSessions
-    let originalHermesSelection = vm.selectedHermesSessionID
-    vm.hermesSessions = Self.sampleHermesSessions()
-    vm.selectedHermesSessionID = vm.hermesSessions.first?.id
     defer {
-      vm.hermesSessions = originalSessions
-      vm.selectedHermesSessionID = originalHermesSelection
       vm.vocabCustom = originalVocabulary.0
       vm.vocabSpelling = originalVocabulary.1
     }
@@ -287,59 +281,7 @@ struct UIRenderSnapshotTests {
     }
   }
 
-  private static func sampleHermesSessions() -> [HermesChatSession] {
-    let now = Date()
-    let booking = HermesChatSession(
-      title: "Book Thursday padel",
-      conversationName: "sample-1",
-      createdAt: now.addingTimeInterval(-900),
-      updatedAt: now.addingTimeInterval(-600),
-      status: .responded,
-      messages: [
-        HermesChatMessage(
-          role: .user,
-          text: "Book the court for Thursday at seven and tell the group it's doubles.",
-          createdAt: now.addingTimeInterval(-900),
-          contextLabels: ["Clipboard"],
-          clipboardText: "Thursday 7pm, court 3"
-        ),
-        HermesChatMessage(
-          role: .assistant,
-          text: "## Court booked\n\nThursday 7pm is booked for **doubles**.\n\n"
-            + "- Court 3, 90 minutes\n- Reminder set for 6pm",
-          createdAt: now.addingTimeInterval(-600)
-        )
-      ]
-    )
-    let roadmap = HermesChatSession(
-      title: "Roadmap draft",
-      conversationName: "sample-2",
-      createdAt: now.addingTimeInterval(-7200),
-      updatedAt: now.addingTimeInterval(-7000),
-      status: .waiting,
-      messages: [
-        HermesChatMessage(
-          role: .user,
-          text: "Summarise the three roadmap themes for Alex.",
-          createdAt: now.addingTimeInterval(-7200)
-        )
-      ]
-    )
-    let archived = HermesChatSession(
-      title: "Holiday packing list",
-      conversationName: "sample-3",
-      createdAt: now.addingTimeInterval(-90_000),
-      updatedAt: now.addingTimeInterval(-90_000),
-      status: .archived,
-      messages: [
-        HermesChatMessage(role: .user, text: "Packing list for a week in Bali.",
-                          createdAt: now.addingTimeInterval(-90_000))
-      ]
-    )
-    return [booking, roadmap, archived]
-  }
-
-  /// The floating overlays (streaming preview, Hermes response panel and its minimised pill) on a plain window background, with made-up text only. Builds the views
+  /// The floating overlays (streaming preview, Beeper response panel and its minimised pill) on a plain window background, with made-up text only. Builds the views
   /// directly, never the overlay controllers, so nothing shows on screen and no view model runs:
   /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderOverlays()`.
   @Test(.enabled(if: outputDirectory != nil))
@@ -373,12 +315,6 @@ struct UIRenderSnapshotTests {
       )
     }
 
-    let hermes = HermesResponseWindowState(
-      source: .hermes,
-      title: "Hermes",
-      text: "## Court booked\n\nThursday 7pm is booked for **doubles**.\n\n"
-        + "- Court 3, 90 minutes\n- Reminder set for 6pm\n\nAnything else for the group?"
-    )
     let beeper = HermesResponseWindowState(
       source: .beeper,
       title: "Padel group",
@@ -388,7 +324,7 @@ struct UIRenderSnapshotTests {
     )
     let panelSize = HermesResponseWindowLayout.defaultContentSize
     for (name, state, isComposerOpen) in [
-      ("overlay-hermes-panel", hermes, false),
+      ("overlay-beeper-panel", beeper, false),
       ("overlay-beeper-panel-reply", beeper, true)
     ] {
       let draft = HermesTextReplyDraft()
@@ -402,7 +338,6 @@ struct UIRenderSnapshotTests {
             isTextReplyVisible: isComposerOpen,
             onCopyRaw: {},
             onCopyFormatted: {},
-            onReply: {},
             onToggleTextReply: {},
             onCancelTextReply: {},
             onSendTextReply: { _ in },
@@ -430,7 +365,7 @@ struct UIRenderSnapshotTests {
       ),
       size: CGSize(width: pill.width + 48, height: pill.height + 32),
       to: directory,
-      name: "overlay-hermes-pill",
+      name: "overlay-beeper-pill",
       composited: true
     )
   }
