@@ -166,3 +166,46 @@ struct MeetingWebhookPayload: Equatable, Sendable {
     date.formatted(.iso8601)
   }
 }
+
+/// Why a webhook payload was sent. The raw value is the payload `event` field and the
+/// `X-WonderWhisper-Event` header.
+enum MeetingWebhookEvent: String, Codable, CaseIterable, Sendable {
+  case noteCompleted = "meeting.note.completed"
+  case noteResent = "meeting.note.resent"
+  case test = "webhook.test"
+}
+
+/// What a webhook receives: the full exported note, or the note without its transcript.
+enum MeetingWebhookContent: String, Codable, CaseIterable, Sendable {
+  /// The exported document without the `## Transcript` section.
+  case summary
+  /// The same document the Obsidian export writes.
+  case full
+
+  var label: String {
+    switch self {
+    case .summary: return "Summary only"
+    case .full: return "Full note (with transcript)"
+    }
+  }
+}
+
+/// The `app` block of a webhook payload, also used for the `User-Agent` header.
+struct MeetingWebhookAppInfo: Codable, Equatable, Sendable {
+  let name: String
+  let version: String
+  let build: String
+
+  static var current: MeetingWebhookAppInfo {
+    let info = Bundle.main.infoDictionary
+    return MeetingWebhookAppInfo(
+      name: "WonderWhisper",
+      version: info?["CFBundleShortVersionString"] as? String ?? "unknown",
+      build: info?["CFBundleVersion"] as? String ?? "unknown"
+    )
+  }
+
+  var userAgent: String {
+    "WonderWhisper/\(version)"
+  }
+}
