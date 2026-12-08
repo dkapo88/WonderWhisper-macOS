@@ -3786,9 +3786,9 @@ final class DictationViewModel: ObservableObject {
             retentionWindow: retentionWindow
         )
         if normalized != nil {
-            AppLog.dictation.log("Hermes clipboard context captured")
+            AppLog.dictation.log("Beeper clipboard context captured")
         } else {
-            AppLog.dictation.log("Hermes clipboard context skipped because copied text was stale or unavailable")
+            AppLog.dictation.log("Beeper clipboard context skipped because copied text was stale or unavailable")
         }
         return normalized
     }
@@ -3800,7 +3800,7 @@ final class DictationViewModel: ObservableObject {
             }
             return (result as? NSNumber)?.intValue ?? -1
         } catch {
-            AppLog.dictation.warning("Hermes clipboard change count unavailable")
+            AppLog.dictation.warning("Beeper clipboard change count unavailable")
             return -1
         }
     }

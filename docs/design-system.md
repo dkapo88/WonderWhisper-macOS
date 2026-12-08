@@ -78,7 +78,7 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   Transcription, Models, Audio; Meetings, Shortcuts; Integrations, Permissions). The window
   title is the page title. `SettingsRouter.shared.show(_:)` selects a page.
 - **Main window:** follows Settings. The sidebar has the same untitled groups (Library, Modes,
-  Agents, Tools), `SidebarItem` rows and column width; the window title is the page title, with
+  Tools), `SidebarItem` rows and column width; the window title is the page title, with
   no toolbar subtitle. Pages are `SettingsPage` forms (Dictation, Command, Vocabulary, Compare)
   or a list and detail split (History, Meetings): list rows are one line of text plus
   one muted metadata line, the detail has a `pageTitle` heading, one or two labelled actions and
