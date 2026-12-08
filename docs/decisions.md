@@ -3,6 +3,14 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Detected meetings record the call app's microphone (issue #97)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| On System default, a detected meeting records from the input the call app is using (`kAudioProcessPropertyDevices`) | Always the system default | Me should be the voice the call hears, for example AirPods picked inside Zoom. |
+| A microphone the user chose always wins | Call app first in every case | An explicit choice is respected; no new setting. |
+| Manual meetings unchanged | Guess which app is the call | Without a detected app there is no reliable call process to ask. |
+
 ## 2026-12-08: Model selection stays on each Mac (issue #83)
 
 | Choice | Rejected | Why |

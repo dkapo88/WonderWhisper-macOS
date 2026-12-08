@@ -239,11 +239,20 @@ final class MeetingCaptureService: NSObject {
        let uid = AudioDeviceManager.resolvedInputUID(for: inputSelection) {
       configuration.microphoneCaptureDeviceID = uid
     }
+    // On System default, a detected call records from the microphone the call app uses, so Me
+    // is the voice the call hears (for example AirPods picked inside Zoom). A chosen device wins.
+    var volumeSelection = inputSelection
+    if inputSelection == .systemDefault, let includedApplicationScope,
+       let uid = MeetingDetector.callInputDeviceUID(matching: includedApplicationScope) {
+      configuration.microphoneCaptureDeviceID = uid
+      volumeSelection = .deviceUID(uid)
+      AppLog.dictation.log("MeetingCapture: microphone matches the call app")
+    }
     // As dictation does: a microphone at half input volume is too quiet for the transcriber.
     // Unlike dictation this does not depend on the voice processing setting: meeting capture
     // never uses voice processing, so there is no automatic gain control to defer to.
     DispatchQueue.global(qos: .userInitiated).async {
-      _ = AudioDeviceManager.raiseInputVolumeIfNeeded(for: inputSelection)
+      _ = AudioDeviceManager.raiseInputVolumeIfNeeded(for: volumeSelection)
     }
 
     self.onChunk = onChunk
