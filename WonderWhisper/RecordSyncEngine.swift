@@ -54,7 +54,6 @@ struct RecordSyncSummary: Equatable, Sendable {
   var uploaded = 0
   var downloaded = 0
   var removedLocally = 0
-  var trimmed = 0
   var failures = 0
   var skipped = false
 
@@ -72,6 +71,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
   let cloud: any RecordSyncCloud
   private let stateURL: URL?
   private(set) var state: RecordSyncState
+  /// Records whose upload is in flight; a delete landing meanwhile must still become a tombstone.
+  private var uploading: Set<String> = []
 
   init(local: Local, cloud: any RecordSyncCloud, stateURL: URL?) {
     self.local = local
@@ -86,7 +87,9 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
   /// A user deleted a record here. Only records that ever synced need a tombstone.
   func noteDeleted(_ id: UUID, at date: Date = Date()) {
     let key = id.uuidString
-    guard state.known[key] != nil || state.cloud[key] != nil else { return }
+    guard state.known[key] != nil || state.cloud[key] != nil || uploading.contains(key) else {
+      return
+    }
     state.pendingDeletes[key] = date
     saveState()
   }
@@ -100,29 +103,12 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     defer { saveState() }
     var (fetched, downloading) = try refreshCloud()
 
-    for (key, deletedAt) in state.pendingDeletes {
-      if Task.isCancelled { break }
-      guard let id = UUID(uuidString: key) else { continue }
-      if state.cloud[key]?.deleted != true {
-        let tombstone = RecordSyncEnvelope<Local.Record>(
-          id: id, modifiedAt: deletedAt, deleted: true, record: nil
-        )
-        do {
-          let fileDate = try cloud.write(Self.encode(tombstone), to: Self.fileName(id), unless: nil)
-            ?? .distantPast
-          state.cloud[key] = .init(fileDate: fileDate, modifiedAt: deletedAt, deleted: true)
-        } catch {
-          summary.failures += 1
-          continue
-        }
-      }
-      state.known[key] = deletedAt
-      state.pendingDeletes.removeValue(forKey: key)
-    }
+    flushPendingDeletes(&summary)
 
     let inWindow = await window(localDates)
     let ids = Set(localDates.keys).union(state.cloud.keys.compactMap(UUID.init(uuidString:)))
-    for id in ids where !downloading.contains(id) {
+    // Sorted, so a pass is deterministic (and a failing test seed reproduces).
+    for id in ids.sorted(by: { $0.uuidString < $1.uuidString }) where !downloading.contains(id) {
       // Turned off mid-pass: stop here; every step so far is already consistent.
       if Task.isCancelled { break }
       let key = id.uuidString
@@ -136,14 +122,10 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
         state.known[key] = cloudEntry.modifiedAt
         continue
       }
-      guard inWindow.contains(id) else {
-        // Outside the history window: retention would drop it, so the cloud drops it too.
-        if cloudEntry != nil, (try? cloud.remove(Self.fileName(id))) != nil {
-          state.cloud.removeValue(forKey: key)
-          summary.trimmed += 1
-        }
-        continue
-      }
+      // Outside the history window: retention drops it here, so it neither uploads nor
+      // downloads. Its cloud copy stays: another Mac may still keep it, and after deletes it can
+      // come back into the window.
+      guard inWindow.contains(id) else { continue }
       switch (localDate, cloudEntry) {
       case let (localDate?, cloudEntry?):
         if localDate.timeIntervalSince(cloudEntry.modifiedAt) > Self.tolerance {
@@ -171,6 +153,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
         state.known.removeValue(forKey: key)
       }
     }
+    // Deletes made while this pass was running (including during an upload) go out now.
+    if !Task.isCancelled { flushPendingDeletes(&summary) }
     // Forget records that are gone from both sides.
     for key in state.known.keys where state.cloud[key] == nil && state.pendingDeletes[key] == nil {
       if let id = UUID(uuidString: key), localDates[id] == nil {
@@ -178,6 +162,31 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       }
     }
     return summary
+  }
+
+  /// Writes a tombstone for every user delete not yet in the cloud.
+  private func flushPendingDeletes(_ summary: inout RecordSyncSummary) {
+      for key in state.pendingDeletes.keys.sorted() {
+        guard let deletedAt = state.pendingDeletes[key] else { continue }
+        if Task.isCancelled { break }
+        guard let id = UUID(uuidString: key) else { continue }
+        if state.cloud[key]?.deleted != true {
+          let tombstone = RecordSyncEnvelope<Local.Record>(
+            id: id, modifiedAt: deletedAt, deleted: true, record: nil
+          )
+          do {
+            let fileDate = try cloud.write(Self.encode(tombstone), to: Self.fileName(id), unless: nil)
+              ?? .distantPast
+            state.cloud[key] = .init(fileDate: fileDate, modifiedAt: deletedAt, deleted: true)
+            summary.uploaded += 1
+          } catch {
+            summary.failures += 1
+            continue
+          }
+        }
+        state.known[key] = deletedAt
+        state.pendingDeletes.removeValue(forKey: key)
+      }
   }
 
   /// Re-reads cloud files whose modification date changed since the last pass, merging any
@@ -188,14 +197,14 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     var fetched: [UUID: RecordSyncEnvelope<Local.Record>] = [:]
     var downloading: Set<UUID> = []
     var present: Set<String> = []
-    for (name, fileDate) in files {
-      guard let id = Self.id(fromFileName: name) else { continue }
+    for name in files.keys.sorted() {
+      guard let fileDate = files[name], let id = Self.id(fromFileName: name) else { continue }
       let key = id.uuidString
       present.insert(key)
       if fileDate == .distantPast { downloading.insert(id) }
       if fileDate == .distantPast || state.cloud[key]?.fileDate == fileDate { continue }
-      let versions = ((try? cloud.read(name)) ?? []).compactMap { try? Self.decode($0) }
-        .filter { $0.id == id }
+      let raw = (try? cloud.read(name)) ?? []
+      let versions = raw.compactMap { try? Self.decode($0) }.filter { $0.id == id }
       guard let winner = Self.winner(versions) else {
         Logger(subsystem: AppConfig.bundleIdentifier, category: "RecordSync")
           .error("Skipped unreadable cloud record \(name, privacy: .public)")
@@ -204,15 +213,21 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       }
       var date = fileDate
       if versions.count > 1 {
-        // Make the winner the current file before dropping the losing versions.
+        // First make the winner the current file; only a later pass that reads it back as
+        // current drops the versions, and only the ones it read (never one that arrived since).
         if winner.modifiedAt != versions[0].modifiedAt || winner.deleted != versions[0].deleted {
           guard let encoded = try? Self.encode(winner),
                 let written = try? cloud.write(encoded, to: name, unless: {
                   Self.supersedes($0, winner)
-                }) else { continue }
-          date = written
+                }) else {
+            downloading.insert(id) // changed again meanwhile: settle it next pass
+            continue
+          }
+          _ = written
+          date = Date(timeIntervalSince1970: 0) // read it back next pass
+        } else {
+          cloud.resolveConflicts(name, read: Array(raw.dropFirst()))
         }
-        cloud.resolveConflicts(name)
       }
       fetched[id] = winner
       state.cloud[key] = .init(fileDate: date, modifiedAt: winner.modifiedAt, deleted: winner.deleted)
@@ -248,13 +263,25 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     versions.first(where: \.deleted) ?? versions.max { $0.modifiedAt < $1.modifiedAt }
   }
 
+  /// The newest `limit` records over local and cloud (all of them without a limit).
   private func window(_ localDates: [UUID: Date]) async -> Set<UUID> {
-    var dates = localDates
-    for (key, entry) in state.cloud where !entry.deleted {
-      guard let id = UUID(uuidString: key) else { continue }
-      dates[id] = max(dates[id] ?? .distantPast, entry.modifiedAt)
+    // Records about to be deleted don't take a place in the window.
+    var dates = localDates.filter {
+      state.cloud[$0.key.uuidString]?.deleted != true && state.pendingDeletes[$0.key.uuidString] == nil
     }
-    guard let limit = await local.windowLimit() else { return Set(dates.keys) }
+    let live = state.cloud.filter { !$0.value.deleted }
+    guard let limit = await local.windowLimit() else {
+      return Set(dates.keys).union(live.keys.compactMap(UUID.init(uuidString:)))
+    }
+    for (key, entry) in live {
+      guard let id = UUID(uuidString: key) else { continue }
+      if let localDate = dates[id], localDate.timeIntervalSince(entry.modifiedAt) > Self.tolerance,
+         let record = await local.read(id), Self.contentHash(record) == state.hashes[key] {
+        dates[id] = entry.modifiedAt // a local-only re-save doesn't make a record newer
+      } else {
+        dates[id] = max(dates[id] ?? .distantPast, entry.modifiedAt)
+      }
+    }
     let newest = dates.sorted {
       $0.value != $1.value ? $0.value > $1.value : $0.key.uuidString < $1.key.uuidString
     }
@@ -269,6 +296,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     summary: inout RecordSyncSummary
   ) async {
     let key = id.uuidString
+    uploading.insert(key)
+    defer { uploading.remove(key) }
     guard let record = await local.read(id) else { return }
     let hash = Self.contentHash(record)
     if hash == state.hashes[key] {

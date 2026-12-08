@@ -42,8 +42,13 @@ struct RecordSyncTests {
       }
     }
 
-    func resolveConflicts(_ name: String) {
-      lock.withLock { _ = conflicts.removeValue(forKey: name) }
+    func resolveConflicts(_ name: String, read: [Data]) {
+      lock.withLock {
+        for data in read {
+          if let index = conflicts[name]?.firstIndex(of: data) { conflicts[name]?.remove(at: index) }
+        }
+        if conflicts[name]?.isEmpty == true { conflicts.removeValue(forKey: name) }
+      }
     }
 
     /// Stands in for iCloud keeping both of two simultaneous writes.
@@ -71,10 +76,6 @@ struct RecordSyncTests {
         files[name] = (data, date)
         return date
       }
-    }
-
-    func remove(_ name: String) throws {
-      lock.withLock { _ = files.removeValue(forKey: name) }
     }
   }
 
@@ -298,7 +299,7 @@ struct RecordSyncTests {
       #expect(passB.uploaded == 0)
       #expect(passA.downloaded <= 1)
     }
-    #expect(cloud.names.count == 1)
+    #expect(cloud.names.count == 3) // B's records stay in the cloud for B
     #expect(macA.notes.count == 1)
     #expect(macB.notes.count == 3) // B keeps everything it has
   }
@@ -599,8 +600,6 @@ struct RecordSyncTests {
     #expect(Set(listed.keys) == ["A.lzfse", "B.lzfse"])
     #expect(listed["B.lzfse"] == .distantPast) // still downloading, not deleted
     #expect(try folder.read("A.lzfse") == [Data("x".utf8)])
-    try folder.remove("A.lzfse")
-    #expect(Set(try folder.list().keys) == ["B.lzfse"])
     let signedOut = RecordSyncFolder(
       directory: root.appendingPathComponent("missing/History"),
       iCloudRoot: root.appendingPathComponent("missing")

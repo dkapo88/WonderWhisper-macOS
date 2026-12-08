@@ -928,10 +928,12 @@ the current cloud file inside the same coordinated write (`NSFileCoordinator`, `
 never replace a tombstone or a newer edit. A download is skipped and retried when the local
 file changed during the pass. A meeting with a transcript but no local audio (recorded on another
 Mac) can't be resumed on this Mac. History syncs only the newest
-`history.maxEntries` records over local and cloud together; cloud files outside that window are
-removed, and a record this Mac once had but removed without a user delete (retention) is never
-downloaded again; a record removed from the cloud (trimmed by another Mac) is not uploaded again
-unless it changes here. Meetings sync only in a terminal status, never while recording, processing,
+`history.maxEntries` records over local and cloud together (deleted records take no place; a
+local-only re-save ranks by its agreed cloud date). Cloud files are never removed: a record outside
+the window is simply not synced, and a record this Mac once had but removed without a user delete
+(retention) is never downloaded again. When the cloud file has conflict versions, the winner is
+written first and only the versions that were read are resolved, so a version that arrives in
+between waits for the next pass. Meetings sync only in a terminal status, never while recording, processing,
 discarding or with unsaved edits.
 
 Per-Mac state lives in `HermesWhisper/Sync/history-state.json` and `meetings-state.json`

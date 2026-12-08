@@ -161,14 +161,21 @@ actor MeetingSessionStore {
     let directory = try directory(for: session.id)
     let manifest = directory.appendingPathComponent("manifest.json")
     let notes = directory.appendingPathComponent("manual-notes.md")
-    try encoder.encode(session).write(to: manifest, options: .atomic)
-    if let text = session.manualNotesMarkdown {
-      try Data(text.utf8).write(to: notes, options: .atomic)
-    } else if fileManager.fileExists(atPath: notes.path) {
-      try fileManager.removeItem(at: notes)
-    }
-    for url in [manifest, notes] where fileManager.fileExists(atPath: url.path) {
-      try fileManager.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: url.path)
+    let isNew = !fileManager.fileExists(atPath: manifest.path)
+    do {
+      try encoder.encode(session).write(to: manifest, options: .atomic)
+      if let text = session.manualNotesMarkdown {
+        try Data(text.utf8).write(to: notes, options: .atomic)
+      } else if fileManager.fileExists(atPath: notes.path) {
+        try fileManager.removeItem(at: notes)
+      }
+      for url in [manifest, notes] where fileManager.fileExists(atPath: url.path) {
+        try fileManager.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: url.path)
+      }
+    } catch {
+      // A half-imported new meeting would block every retry; remove it so the next pass can.
+      if isNew { try? fileManager.removeItem(at: directory) }
+      throw error
     }
   }
 

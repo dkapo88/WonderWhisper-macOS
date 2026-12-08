@@ -11,13 +11,13 @@ protocol RecordSyncCloud: Sendable {
   func list() throws -> [String: Date]
   /// The current file first, then any unresolved iCloud conflict versions of it.
   func read(_ name: String) throws -> [Data]
-  /// Drops the conflict versions, once the merged winner is the current file.
-  func resolveConflicts(_ name: String)
+  /// Drops the conflict versions with these contents, once the merged winner is the current
+  /// file. Versions that arrived after they were read stay for the next pass.
+  func resolveConflicts(_ name: String, read: [Data])
   /// Writes unless `superseded` says the current file must be kept, checked inside the same
   /// coordinated write. Returns the written file's modification date (so the next pass doesn't
   /// read it back), or nil when the write was skipped.
   func write(_ data: Data, to name: String, unless superseded: ((Data) -> Bool)?) throws -> Date?
-  func remove(_ name: String) throws
 }
 
 /// A folder in iCloud Drive (`iCloud Drive/WonderWhisper/History`, `.../Meetings`), read and
@@ -70,10 +70,19 @@ struct RecordSyncFolder: RecordSyncCloud {
     return [data ?? Data()] + conflicts
   }
 
-  func resolveConflicts(_ name: String) {
+  func resolveConflicts(_ name: String, read: [Data]) {
     let url = directory.appendingPathComponent(name)
-    NSFileVersion.unresolvedConflictVersionsOfItem(at: url)?.forEach { $0.isResolved = true }
-    try? NSFileVersion.removeOtherVersionsOfItem(at: url)
+    var pending = read
+    var unresolved = 0
+    for version in NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? [] {
+      if let data = try? Data(contentsOf: version.url), let index = pending.firstIndex(of: data) {
+        pending.remove(at: index)
+        version.isResolved = true
+      } else {
+        unresolved += 1
+      }
+    }
+    if unresolved == 0 { try? NSFileVersion.removeOtherVersionsOfItem(at: url) }
   }
 
   func write(
@@ -91,14 +100,6 @@ struct RecordSyncFolder: RecordSyncCloud {
         .contentModificationDate ?? .distantPast
     }
     return written
-  }
-
-  func remove(_ name: String) throws {
-    try coordinateWrite(name, options: .forDeleting) { url in
-      if FileManager.default.fileExists(atPath: url.path) {
-        try FileManager.default.removeItem(at: url)
-      }
-    }
   }
 
   private func coordinateWrite(
