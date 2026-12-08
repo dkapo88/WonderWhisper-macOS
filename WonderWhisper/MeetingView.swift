@@ -144,11 +144,13 @@ struct MeetingView: View {
               ForEach(group.sessions) { session in
                 MeetingRow(session: session, origin: coordinator.importedOrigins[session.id])
                   .tag(session.id)
+                  .neutralRowBackground(isSelected: session.id == coordinator.selectedSessionID)
               }
             }
           }
         }
         .listStyle(.inset)
+        .neutralListSelection()
       }
     }
   }

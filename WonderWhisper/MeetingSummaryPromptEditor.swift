@@ -12,7 +12,7 @@ struct MeetingSummaryPromptEditor: View {
       HStack(alignment: .top, spacing: 12) {
         Image(systemName: "text.document")
           .font(.title2)
-          .foregroundStyle(.tint)
+          .foregroundStyle(.secondary)
           .frame(width: 30, height: 30)
 
         VStack(alignment: .leading, spacing: 3) {
@@ -52,7 +52,7 @@ struct MeetingSummaryPromptEditor: View {
         Button("Cancel", action: onCancel)
           .keyboardShortcut(.cancelAction)
         Button("Save prompt", action: onSave)
-          .buttonStyle(.borderedProminent)
+          .buttonStyle(.primary)
           .keyboardShortcut(.defaultAction)
       }
       .padding(16)

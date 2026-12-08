@@ -5,9 +5,7 @@ import Foundation
 enum ShortcutFlow: String, CaseIterable, Identifiable {
   case dictation
   case command
-  case hermes
   case beeper
-  case codex
 
   var id: String { rawValue }
 
@@ -15,9 +13,7 @@ enum ShortcutFlow: String, CaseIterable, Identifiable {
     switch self {
     case .dictation: return "Dictation"
     case .command: return "Command"
-    case .hermes: return "Hermes"
     case .beeper: return "Beeper"
-    case .codex: return "Codex"
     }
   }
 
@@ -25,9 +21,7 @@ enum ShortcutFlow: String, CaseIterable, Identifiable {
     switch self {
     case .dictation: return "Hold to dictate into the focused app."
     case .command: return "Transform selected or on-screen text."
-    case .hermes: return "Talk to the Hermes agent."
     case .beeper: return "Record and send a Beeper message."
-    case .codex: return "Create or reply to a Codex task."
     }
   }
 
@@ -35,7 +29,7 @@ enum ShortcutFlow: String, CaseIterable, Identifiable {
   var isExperimental: Bool {
     switch self {
     case .dictation, .command: return false
-    case .hermes, .beeper, .codex: return true
+    case .beeper: return true
     }
   }
 

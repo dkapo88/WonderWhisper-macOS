@@ -24,7 +24,7 @@ enum DesignTokens {
     static let control: CGFloat = 6
     /// Cards and grouped content inside the main window.
     static let card: CGFloat = 10
-    /// Floating windows over other apps: the streaming preview, Hermes response panel, live
+    /// Floating windows over other apps: the streaming preview, Beeper response panel, live
     /// meeting panel and its toast. Larger than `card` to match the system window corner.
     static let panel: CGFloat = 16
   }
@@ -43,16 +43,35 @@ enum DesignTokens {
     static let caption = Font.caption
   }
 
-  /// Colour as semantic roles. Surfaces step from sidebar (material) to window to card;
-  /// colour beyond the neutrals carries meaning only.
+  /// Colour as semantic roles. A dark neutral theme: surfaces step from the black sidebar to
+  /// the window to cards, selection is a lighter tone of the surface it sits on (never the
+  /// accent), and colour beyond the neutrals carries meaning only. Values come from the Paper
+  /// page "Main window directions" (dark: the darkest level; light: the neutral light row).
   enum Palette {
+    /// The sidebar column of the main window and Settings.
+    static let sidebarBackground = dynamic(light: 0xF2F1F0, dark: 0x000000)
     /// The window and page background.
-    static let windowBackground = Color(nsColor: .windowBackgroundColor)
-    /// A card or chip resting on the window background: one step lighter in dark mode, one
-    /// step darker in light mode, and stronger with Increase Contrast.
-    static let cardFill = Color(nsColor: .quaternarySystemFill)
-    /// The one separator and hairline colour.
-    static let separator = Color(nsColor: .separatorColor)
+    static let windowBackground = dynamic(light: 0xFFFFFF, dark: 0x0A0A0B)
+    /// A card or grouped surface resting on the window background.
+    static let cardFill = dynamic(light: 0xF5F5F5, dark: 0x121214)
+    /// The one separator and hairline colour: card edges and row splits.
+    static let separator = dynamic(light: 0xE5E5EA, dark: 0x1F1F22)
+    /// A selected row on the window or a card, with semibold text.
+    static let selection = dynamic(light: 0xE8E8EA, dark: 0x1C1C1F)
+    /// A selected row in the sidebar.
+    static let sidebarSelection = dynamic(light: 0xDEDDDB, dark: 0x1C1C1E)
+    /// Unselected sidebar symbols.
+    static let sidebarSymbol = dynamic(light: 0x6E6E73, dark: 0x98989D)
+    /// The one filled action on a screen (and default buttons), with `onPrimary` text.
+    static let primary = dynamic(light: 0x1D1D1F, dark: 0xF5F5F7)
+    static let onPrimary = dynamic(light: 0xFFFFFF, dark: 0x1D1D1F)
+    /// Neutral tint for checkboxes, progress and other controls that would otherwise take the
+    /// accent colour. Switches keep the system accent: blue is only for toggles that are on.
+    static let controlTint = dynamic(light: 0x1D1D1F, dark: 0x636366)
+    /// Cards and hairlines on the floating panels (live meeting, Hermes response), which sit on
+    /// system material over other apps rather than on the window background.
+    static let panelCardFill = Color(nsColor: .quaternarySystemFill)
+    static let panelSeparator = Color(nsColor: .separatorColor)
     /// A live recording (meeting or dictation).
     static let recording = Color.red
     static let success = Color.green
@@ -60,6 +79,14 @@ enum DesignTokens {
     static let error = Color.red
     /// Experimental features.
     static let experimental = Color.orange
+
+    /// A colour that follows the light or dark appearance of the view it is drawn in.
+    static func dynamic(light: UInt32, dark: UInt32) -> Color {
+      Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return NSColor(hex: isDark ? dark : light)
+      })
+    }
   }
 
   enum Width {
@@ -73,5 +100,16 @@ enum DesignTokens {
     static let settingsSidebar: CGFloat = 172
     /// Popover text width for `InfoButton`.
     static let infoPopover: CGFloat = 280
+  }
+}
+
+private extension NSColor {
+  convenience init(hex: UInt32) {
+    self.init(
+      srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+      green: CGFloat((hex >> 8) & 0xFF) / 255,
+      blue: CGFloat(hex & 0xFF) / 255,
+      alpha: 1
+    )
   }
 }

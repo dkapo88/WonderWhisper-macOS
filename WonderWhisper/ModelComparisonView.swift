@@ -138,6 +138,7 @@ struct ModelComparisonView: View {
         }
       }
       .toggleStyle(.checkbox)
+      .tint(DesignTokens.Palette.controlTint)
       .disabled(isProcessing)
       .layoutPriority(1)
 

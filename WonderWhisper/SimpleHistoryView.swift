@@ -64,6 +64,7 @@ private struct HistoryContent: View {
               origin: history.importedOrigins[entry.id]
             )
               .tag(entry.id)
+              .neutralRowBackground(isSelected: entry.id == selectedEntryID)
               .contextMenu { contextMenu(for: entry) }
           }
         } header: {
@@ -78,6 +79,7 @@ private struct HistoryContent: View {
       }
     }
     .listStyle(.inset)
+    .neutralListSelection()
   }
 
   @ViewBuilder

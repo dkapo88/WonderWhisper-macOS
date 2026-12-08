@@ -177,7 +177,7 @@ struct SettingsSyncTests {
     let secretAliases = [
       AppConfig.groqAPIKeyAlias, AppConfig.openrouterAPIKeyAlias,
       AppConfig.vercelGatewayAPIKeyAlias, AppConfig.xaiAPIKeyAlias, AppConfig.sonioxAPIKeyAlias,
-      AppConfig.hermesAPIKeyAlias, AppConfig.beeperAccessTokenAlias
+      "HERMES_API_SERVER_KEY", AppConfig.beeperAccessTokenAlias
     ]
     for key in SettingsSyncRegistry.syncedKeys {
       #expect(!secretAliases.contains(key))
@@ -300,24 +300,58 @@ struct SettingsSyncTests {
     #expect(Set(document.entries.keys).intersection(selectionKeys) == ["llm.model"])
   }
 
+  /// Retired integrations' keys no longer sync: this Mac's stored values stay on disk unread,
+  /// and an older build's entries already in the file are written back as they are.
+  @Test func retiredIntegrationKeysStayOnTheMacAndOlderBuildEntriesStayInTheFile() async throws {
+    let harness = try Harness()
+    let defaults = try harness.makeDefaults()
+    let retired = SettingsSyncRegistry.excluded.filter { $0.value == "retired feature" }.keys
+    #expect(retired.contains("codex.shortcut.selection"))
+    #expect(retired.contains("hermes.shortcut.selection"))
+    for key in retired { #expect(!SettingsSyncRegistry.isSynced(key)) }
+    defaults.set("backslash", forKey: "codex.shortcut.selection")
+    defaults.set("f5", forKey: "hermes.shortcut.selection")
+    let mac = harness.makeService(defaults, name: "Mac A")
+    await mac.setEnabled(true)
+    var older = try harness.readDocument()
+    older.entries["codex.pinNewTasks"] = .init(value: .bool(false), counter: 50, deviceID: "OLD")
+    older.entries["hermes.postProcessing.enabled"] = .init(
+      value: .bool(false), counter: 50, deviceID: "OLD"
+    )
+    try older.encoded().write(to: harness.fileURL, options: .atomic)
+
+    harness.tick()
+    defaults.set("Made-up words", forKey: "vocab.custom")
+    await mac.syncNow()
+
+    let document = try harness.readDocument()
+    #expect(document.entries["vocab.custom"]?.value == .string("Made-up words"))
+    #expect(document.entries["codex.pinNewTasks"]?.value == .bool(false))
+    #expect(document.entries["hermes.postProcessing.enabled"]?.value == .bool(false))
+    #expect(document.entries["codex.shortcut.selection"] == nil)
+    #expect(document.entries["hermes.shortcut.selection"] == nil)
+    #expect(defaults.string(forKey: "codex.shortcut.selection") == "backslash")
+    #expect(defaults.string(forKey: "hermes.shortcut.selection") == "f5")
+  }
+
   @Test func resetToDefaultPropagatesAsRemoval() async throws {
     let harness = try Harness()
     let defaultsA = try harness.makeDefaults()
     let defaultsB = try harness.makeDefaults()
-    defaultsA.set("backslash", forKey: "hermes.shortcut.selection")
+    defaultsA.set("backslash", forKey: "beeper.shortcut.selection")
     let macA = harness.makeService(defaultsA, name: "Mac A")
     await macA.setEnabled(true)
     harness.tick()
     let macB = harness.makeService(defaultsB, name: "Mac B")
     await macB.setEnabled(true)
     await macB.resolveFirstEnable(.useCloud)
-    #expect(defaultsB.string(forKey: "hermes.shortcut.selection") == "backslash")
+    #expect(defaultsB.string(forKey: "beeper.shortcut.selection") == "backslash")
 
     harness.tick()
-    defaultsA.removeObject(forKey: "hermes.shortcut.selection")
+    defaultsA.removeObject(forKey: "beeper.shortcut.selection")
     await macA.syncNow()
     await macB.syncNow()
-    #expect(defaultsB.object(forKey: "hermes.shortcut.selection") == nil)
+    #expect(defaultsB.object(forKey: "beeper.shortcut.selection") == nil)
   }
 
   @Test func mergerBreaksExactTiesTheSameWayOnEveryMac() {
@@ -453,7 +487,7 @@ struct SettingsSyncTests {
     let defaultsA = try harness.makeDefaults()
     let defaultsB = try harness.makeDefaults()
     defaultsA.set("cloud vocab", forKey: "vocab.custom")
-    defaultsA.set("backslash", forKey: "hermes.shortcut.selection")
+    defaultsA.set("backslash", forKey: "beeper.shortcut.selection")
     let macA = harness.makeService(defaultsA, name: "Mac A")
     await macA.setEnabled(true)
 
@@ -467,8 +501,8 @@ struct SettingsSyncTests {
     harness.tick()
     await macA.syncNow()
     #expect(defaultsA.string(forKey: "vocab.custom") == "this mac vocab")
-    // B never set a Hermes hotkey, so replacing iCloud resets it on A too.
-    #expect(defaultsA.object(forKey: "hermes.shortcut.selection") == nil)
+    // B never set a Beeper hotkey, so replacing iCloud resets it on A too.
+    #expect(defaultsA.object(forKey: "beeper.shortcut.selection") == nil)
   }
 
   // MARK: - Robustness
@@ -1002,8 +1036,8 @@ struct SettingsSyncTests {
     #expect(!SettingsSyncRegistry.isValid(.double(.nan), for: "llm.temperature"))
     #expect(SettingsSyncRegistry.isValid(.int(1), for: "llm.temperature"))
     #expect(!SettingsSyncRegistry.isValid(.string("1"), for: "llm.temperature"))
-    #expect(!SettingsSyncRegistry.isValid(.string("telepathy"), for: "hermes.shortcut.selection"))
-    #expect(SettingsSyncRegistry.isValid(nil, for: "hermes.shortcut.selection"))
+    #expect(!SettingsSyncRegistry.isValid(.string("telepathy"), for: "beeper.shortcut.selection"))
+    #expect(SettingsSyncRegistry.isValid(nil, for: "beeper.shortcut.selection"))
     #expect(!SettingsSyncRegistry.isValid(.string("x"), for: "not.a.synced.key"))
     #expect(!SettingsSyncRegistry.isValid(.data(Data("[1]".utf8)), for: "beeper.chats"))
     for (index, setting) in SettingsSyncRegistry.synced.enumerated() {

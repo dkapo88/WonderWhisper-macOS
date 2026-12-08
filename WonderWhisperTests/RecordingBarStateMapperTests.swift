@@ -45,7 +45,7 @@ struct RecordingBarStateMapperTests {
   }
 
   @Test func agentHandOffCountsAsDone() {
-    let states = run([(true, "Recording"), (false, "Transcribing"), (false, "Waiting for Hermes")])
+    let states = run([(true, "Recording"), (false, "Transcribing"), (false, "Sending to Beeper")])
     #expect(states.last == .done)
   }
 
@@ -141,7 +141,7 @@ struct RecordingBarStateMapperTests {
   }
 
   @Test func idleStatusesOutsideASessionLeaveTheBarAlone() {
-    let states = run([(false, "Idle"), (false, "Transcribing"), (false, "Waiting for Codex")])
+    let states = run([(false, "Idle"), (false, "Transcribing"), (false, "Waiting for Beeper response")])
     #expect(states == [.hidden, .hidden, .hidden])
   }
 }
