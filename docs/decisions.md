@@ -13,6 +13,24 @@ in [spec.md](spec.md).
 | Focus rings, text selection and native menus keep the system accent | Override them | They are drawn by AppKit from the user's system accent; overriding them means replacing native controls. |
 | Floating panels keep system fills (`panelCardFill`, `panelSeparator`) | The window card colours | They sit on material over other apps, not on the window background. |
 
+## 2026-12-08: Meeting microphone stream restarts instead of ending the meeting (issue #97)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Restart only the ScreenCaptureKit stream on a stop that is not the user's or a permission's, 5 tries over about 9 s | Stop the meeting on any stream error | Device and route changes can end the stream while the meeting goes on; the tap, writers and timeline keep running. |
+| The restart budget resets only when the installed stream delivers a microphone buffer | Reset after a successful start, or after some uptime | A stream that starts but never delivers cannot renew its own budget. |
+| One `MeetingStreamRun` per meeting owns its stream, replacement, recovery task, stall timer and failure count behind a four-case state (running, recovering, starting, ended); start creates it, stop ends it, and an ended run ignores everything | A run token plus loose fields on the service; per-case flags | Loose fields let one run corrupt itself (a user stop that still restarted, a failed stream that kept counting, stop skipping the files); a state the run owns makes those impossible. |
+| A microphone stall (6 s without buffers) is recovered like a stream error, and running out of attempts ends the meeting with what was recorded saved | No stall check, or retry forever | Buffers flow even in silence or mute, so five failed restarts mean the microphone is not recording; saying so beats recording nothing. |
+
+## 2026-12-08: Keep microphone warm, opt-in (issue #112)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Opt-in, off by default: after a dictation keep the same engine and microphone running for 30 s, 2 or 5 minutes, with a tap that drops every buffer | Nothing open between dictations, always; keep it open from launch | A Bluetooth headset switches to call mode each time its microphone opens, which delays the start. Keeping the input running is the only thing that skips the switch; holding the device without running it does nothing. Off keeps the light default. |
+| Reuse only when the next dictation resolves to the same microphone, bound the same way, with the engine still running; a fresh file, tap, first-audio gate and session every time | Reuse whatever is open; keep the old writer | The warm path differs from a cold start only in start time. Any mismatch or failure releases it and starts cold. |
+| Any microphone, not only Bluetooth; the settings subtitle names the costs (microphone indicator on, headset music in call quality) | Bluetooth only; automatic caps when media plays | The owner picks the time; a wired mic gains little but nothing breaks. |
+| Release when the time runs out, measured from the moment capture turns warm and checked again at reuse (an expired hold always starts cold), or on sleep, display sleep, screen lock, user switch, any display change (covers a lid closed onto an external display), a route change, a meeting starting, a microphone setting change and quit | Release on the timer only | An open microphone should never outlive the reason for it. Releases run on the thread that triggers them, never behind the recording's file close. The deadline counts from just before the tap swap; a release event during the swap cancels the hold. A warm start opens its file first and only then takes the hold and swaps the tap in one short step, so an expiry during preparation wins and the start goes cold. The setting is read at the hold itself, and a meeting's start releases the microphone before it opens it and blocks new holds until it ends. With the setting Off nothing of this is built. A legacy-recorder flag set outside the app is caught at the next start; a route change that keeps the engine's format and a screen saver that neither locks nor sleeps the display wait for the timer. |
+
 ## 2026-12-08: Meeting call audio survives output changes (issue #97)
 
 | Choice | Rejected | Why |
