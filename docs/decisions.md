@@ -12,6 +12,15 @@ in [spec.md](spec.md).
 | Settings sync lists the retired keys as excluded | Keep syncing them, or strip them from the file | The merger keeps entries it does not sync, so older builds on other Macs still read their values. |
 | Keep the shared floating response window and its `Hermes*` type names for Beeper | Rename it in the same change | Renaming is churn across many files and conflicts with the main-window rebuild; it can follow on its own. |
 
+## 2026-12-08: Meeting call audio survives output changes (issue #97)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Rebuild the system audio tap after a default-output change or wake, stopping the old tap first | An overlapping in-place swap | Stop-then-start cannot duplicate audio; the short gap is padded in the saved file and stays visible in transcript times. |
+| Event triggers only | A callback or digital-silence watchdog | Telling a broken tap from a quiet call needs output-activity probes that only real hardware can validate; churn during silence would cost gaps and CPU. |
+| Keep the IOProc as is | A lock-free ring buffer rewrite | No observed defect; any glitch would touch only our own capture. |
+| Three retries, then a warning in the meeting overlay and status | Stop the meeting, or fall back to ScreenCaptureKit audio | The microphone keeps recording; a later output change or wake tries again. |
+
 ## 2026-12-08: Local server LLM cleanup (issue #94)
 
 | Choice | Rejected | Why |
