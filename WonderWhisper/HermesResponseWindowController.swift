@@ -4,30 +4,22 @@ import SwiftUI
 
 enum HermesResponseSource: CaseIterable, Equatable, Hashable {
   case beeper
-  case hermes
-  case codex
 
   var label: String {
     switch self {
     case .beeper: "Beeper"
-    case .hermes: "Hermes"
-    case .codex: "Codex"
     }
   }
 
   var symbolName: String {
     switch self {
     case .beeper: "bubble.left.and.bubble.right.fill"
-    case .hermes: "waveform"
-    case .codex: "chevron.left.forwardslash.chevron.right"
     }
   }
 
   var tint: Color {
     switch self {
     case .beeper: .blue
-    case .hermes: .purple
-    case .codex: .green
     }
   }
 }
@@ -63,7 +55,6 @@ struct HermesResponseWindowState: Equatable, Identifiable {
   var isError: Bool
   var isRecordingReply: Bool
   var supportsReply: Bool
-  var supportsVoiceReply: Bool
   var supportsTextReply: Bool
   var beeperChatID: String?
   /// nil = nothing failed. Fixed copy naming the cause, never an interpolated error description.
@@ -90,7 +81,6 @@ struct HermesResponseWindowState: Equatable, Identifiable {
        isError: Bool = false,
        isRecordingReply: Bool = false,
        supportsReply: Bool = true,
-       supportsVoiceReply: Bool? = nil,
        supportsTextReply: Bool? = nil,
        beeperChatID: String? = nil,
        replyFailure: String? = nil,
@@ -106,7 +96,6 @@ struct HermesResponseWindowState: Equatable, Identifiable {
     self.isError = isError
     self.isRecordingReply = isRecordingReply
     self.supportsReply = supportsReply
-    self.supportsVoiceReply = supportsVoiceReply ?? supportsReply
     self.supportsTextReply = supportsTextReply ?? supportsReply
     self.beeperChatID = beeperChatID
     self.replyFailure = replyFailure
@@ -116,10 +105,9 @@ struct HermesResponseWindowState: Equatable, Identifiable {
     self.burstArrivals = burstArrivals
   }
 
-  /// Beeper panels get the message glyph, the status line and the Mute control; Hermes and
-  /// Codex panels get none of them. `beeperChatID` is the discriminator and the mute payload
-  /// in one field — do not infer the source from `title` or `supportsTextReply`, Codex uses
-  /// text reply too.
+  /// Beeper chat panels get the message glyph, the status line and the Mute control; error
+  /// panels get none of them. `beeperChatID` is the discriminator and the mute payload in one
+  /// field — do not infer it from `title` or `supportsTextReply`.
   var beeperChat: String? {
     guard let beeperChatID, !beeperChatID.isEmpty else { return nil }
     return beeperChatID
@@ -164,8 +152,6 @@ enum HermesBeeperStatusLine {
 enum HermesReplyFailureCopy {
   static let beeperSendFailed = "Couldn't send to Beeper. Try again."
   static let beeperDisabled = "Beeper is off. Turn it on in Settings → Integrations to send."
-  static let hermesDisabled = "Hermes is off. Turn it on in Settings → Integrations to send."
-  static let hermesSessionNotReady = "This Hermes session isn't ready yet. Try again."
 }
 
 enum HermesResponseWindowLifecycle {
@@ -803,13 +789,10 @@ final class HermesResponseWindowController: NSObject, NSWindowDelegate {
   /// is precisely what a clean send leaves behind. Nothing needs to close it on success: every
   /// success path tears the panel down and the cleanup loop in `render(_ states:)` drops the draft.
   ///
-  /// ponytail: that invariant is load-bearing and nothing enforces it. It holds by two facts.
-  /// (1) `deleteHermesSession` removes the panel *before* dropping the session, so a live Hermes
-  /// panel always has its session and the teardown inside `sendHermesTextReply` cannot target a
-  /// remapped id. (2) `beeperResponseWindowTargets` is written and cleared only alongside the
-  /// panel, so a Beeper panel can never fall through to the Hermes branch. Add a session-removal
-  /// path that does not remove the panel first, or clear that dict outside teardown, and sent text
-  /// reappears in a reopened composer looking unsent: no crash, no failing test.
+  /// ponytail: that invariant is load-bearing and nothing enforces it. It holds because
+  /// `beeperResponseWindowTargets` is written and cleared only alongside the panel. Clear that
+  /// dict outside teardown and sent text reappears in a reopened composer looking unsent: no
+  /// crash, no failing test.
   private func sendTextReply(_ text: String, sessionID: UUID) {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
@@ -865,9 +848,6 @@ final class HermesResponseWindowController: NSObject, NSWindowDelegate {
         onCopyRaw: { [model] in HermesResponseClipboard.copyRaw(model.state.text) },
         onCopyFormatted: { [model] in
           HermesResponseClipboard.copyFormatted(model.state.text, isHTML: model.state.isHTML)
-        },
-        onReply: { [weak self] in
-          self?.viewModel?.startResponseWindowVoiceReply(to: sessionID)
         },
         onToggleTextReply: { [weak self] in self?.toggleTextReply(for: sessionID) },
         onCancelTextReply: { [weak self] in self?.cancelTextReply(for: sessionID) },
@@ -1066,7 +1046,6 @@ private struct HermesResponsePanelHost: View {
   var textReplyDraft: HermesTextReplyDraft
   var onCopyRaw: () -> Void
   var onCopyFormatted: () -> Void
-  var onReply: () -> Void
   var onToggleTextReply: () -> Void
   var onCancelTextReply: () -> Void
   var onSendTextReply: (String) -> Void
@@ -1087,7 +1066,6 @@ private struct HermesResponsePanelHost: View {
         isTextReplyVisible: model.isTextReplyVisible,
         onCopyRaw: onCopyRaw,
         onCopyFormatted: onCopyFormatted,
-        onReply: onReply,
         onToggleTextReply: onToggleTextReply,
         onCancelTextReply: onCancelTextReply,
         onSendTextReply: onSendTextReply,
@@ -1101,47 +1079,32 @@ private struct HermesResponsePanelHost: View {
 }
 
 /// Which reply control in the bottom row is the panel's primary action, and therefore the one
-/// drawn `.borderedProminent`.
+/// drawn filled (`.primary`). A control that is disabled can never be primary — a prominent
+/// button nobody can click is worse hierarchy than a flat row.
 ///
-/// Prominence follows the live action rather than a fixed control: while a voice reply is
-/// recording, the Voice Reply button reads "Send" and is what the next click is for, so it
-/// outranks Text Reply. A control that is disabled can never be primary — a prominent button
-/// nobody can click is worse hierarchy than a flat row.
-///
-/// The two `…IsDisabled` predicates are the same values the buttons pass to `.disabled`, not a
-/// second copy of them, so prominence cannot drift out of step with enablement.
+/// `textIsDisabled` is the same value the button passes to `.disabled`, not a second copy of it,
+/// so prominence cannot drift out of step with enablement.
 enum HermesPanelPrimaryAction: Equatable {
-  case voice
   case text
   case none
-
-  static func voiceIsDisabled(_ state: HermesResponseWindowState) -> Bool {
-    state.isError && !state.isRecordingReply
-  }
 
   static func textIsDisabled(_ state: HermesResponseWindowState) -> Bool {
     state.isError || state.isRecordingReply
   }
 
   static func resolve(_ state: HermesResponseWindowState) -> HermesPanelPrimaryAction {
-    let voiceAvailable = state.supportsVoiceReply && !voiceIsDisabled(state)
-    let textAvailable = state.supportsTextReply && !textIsDisabled(state)
-
-    if voiceAvailable && state.isRecordingReply { return .voice }
-    if textAvailable { return .text }
-    if voiceAvailable { return .voice }
-    return .none
+    state.supportsTextReply && !textIsDisabled(state) ? .text : .none
   }
 }
 
 private extension View {
-  /// `.borderedProminent` when this is the panel's primary action, `.bordered` otherwise.
+  /// `.primary` (neutral fill) when this is the panel's primary action, `.bordered` otherwise.
   /// A ternary inside `.buttonStyle` does not type-check — the two styles are different
   /// concrete types — so the branch has to happen at the view level.
   @ViewBuilder
   func replyProminence(isPrimary: Bool) -> some View {
     if isPrimary {
-      buttonStyle(.borderedProminent)
+      buttonStyle(.primary)
     } else {
       buttonStyle(.bordered)
     }
@@ -1155,7 +1118,6 @@ struct HermesResponsePanelView: View {
   var isTextReplyVisible: Bool
   var onCopyRaw: () -> Void
   var onCopyFormatted: () -> Void
-  var onReply: () -> Void
   var onToggleTextReply: () -> Void
   var onCancelTextReply: () -> Void
   var onSendTextReply: (String) -> Void
@@ -1214,7 +1176,7 @@ struct HermesResponsePanelView: View {
     }
     .overlay(
       RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
-        .stroke(isForeground ? Color.accentColor.opacity(0.58) : Color.secondary.opacity(0.18), lineWidth: isForeground ? 2 : 1)
+        .stroke(isForeground ? Color.primary.opacity(0.45) : Color.secondary.opacity(0.18), lineWidth: isForeground ? 2 : 1)
     )
   }
 
@@ -1290,12 +1252,13 @@ struct HermesResponsePanelView: View {
         // Telling Dane the rest are in Beeper without a way to get there manufactures the
         // friction this feature exists to remove.
         // `.link` style rendered as an unnamed AX link that no label modifier could name, so
-        // this is a plain button wearing link clothes: accent colour and the link cursor.
+        // this is a plain button wearing link clothes: primary text, underline and the link
+        // cursor (neutral, never the accent colour).
         Button(action: onOpenBeeper) {
-          Text("Open Beeper")
+          Text("Open Beeper").underline()
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(.primary)
         .pointerStyle(.link)
       }
       .font(DesignTokens.Typography.caption)
@@ -1321,17 +1284,6 @@ struct HermesResponsePanelView: View {
       }
       .fixedSize()
       .help("Copy raw text (⇧⌘C). Open for formatted.")
-
-      if state.supportsVoiceReply {
-        Button(action: onReply) {
-          Label(
-            state.isRecordingReply ? "Send" : "Voice Reply",
-            systemImage: state.isRecordingReply ? "paperplane.fill" : "mic.fill"
-          )
-        }
-        .disabled(HermesPanelPrimaryAction.voiceIsDisabled(state))
-        .replyProminence(isPrimary: primaryReplyAction == .voice)
-      }
 
       if state.supportsTextReply {
         Button(action: onToggleTextReply) {
@@ -1396,12 +1348,12 @@ struct HermesResponsePanelView: View {
   private var recordingIndicator: some View {
     Label("Recording reply", systemImage: "mic.fill")
       .font(DesignTokens.Typography.caption.weight(.semibold))
-      .foregroundColor(.accentColor)
+      .foregroundColor(DesignTokens.Palette.recording)
       .padding(.horizontal, DesignTokens.Spacing.small)
       .padding(.vertical, DesignTokens.Spacing.xxSmall)
       .background(
         Capsule(style: .continuous)
-          .fill(Color.accentColor.opacity(0.14))
+          .fill(DesignTokens.Palette.recording.opacity(0.14))
       )
   }
 
@@ -1427,7 +1379,7 @@ struct HermesResponsePanelView: View {
         )
         .overlay(
           RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-            .stroke(DesignTokens.Palette.separator)
+            .stroke(DesignTokens.Palette.panelSeparator)
         )
 
       HStack(spacing: DesignTokens.Spacing.xSmall) {

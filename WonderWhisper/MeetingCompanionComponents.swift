@@ -5,7 +5,8 @@ import SwiftUI
 // `MeetingCoordinator`, so they can be rendered in isolation and stay cheap to diff.
 
 enum MeetingCompanionStyle {
-  static let microphoneTint = Color.blue
+  /// Your own voice: neutral, since blue is kept for toggles that are on.
+  static let microphoneTint = Color(nsColor: .systemGray)
   static let remoteTint = Color.purple
   /// One colour per voice on the call, in the order they were first heard.
   static let speakerTints: [Color] = [
@@ -199,7 +200,7 @@ struct MeetingCompanionHeader: View {
             tint: isMicrophoneMuted ? MeetingCompanionStyle.recordingTint : .secondary,
             fill: isMicrophoneMuted
               ? MeetingCompanionStyle.recordingTint.opacity(0.16)
-              : DesignTokens.Palette.cardFill
+              : DesignTokens.Palette.panelCardFill
           )
         }
         .buttonStyle(.plain)
@@ -245,7 +246,7 @@ struct MeetingCompanionHeader: View {
   private func circleIcon(
     _ systemImage: String,
     tint: Color = .secondary,
-    fill: Color = DesignTokens.Palette.cardFill
+    fill: Color = DesignTokens.Palette.panelCardFill
   ) -> some View {
     Image(systemName: systemImage)
       .font(DesignTokens.Typography.caption.weight(.semibold))
@@ -412,7 +413,7 @@ struct MeetingContextCardView: View {
               .foregroundStyle(.secondary)
               .padding(.horizontal, DesignTokens.Spacing.xSmall)
               .frame(height: 20)
-              .background(DesignTokens.Palette.cardFill, in: Capsule(style: .continuous))
+              .background(DesignTokens.Palette.panelCardFill, in: Capsule(style: .continuous))
               .contentShape(Capsule(style: .continuous))
           }
           .buttonStyle(.plain)
@@ -435,7 +436,7 @@ struct MeetingContextCardView: View {
     .padding(DesignTokens.Spacing.small)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(
-      DesignTokens.Palette.cardFill,
+      DesignTokens.Palette.panelCardFill,
       in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
     )
   }
@@ -461,7 +462,7 @@ struct MeetingNoteChip: View {
       .frame(height: 22)
       .frame(maxWidth: 240)
       .fixedSize(horizontal: true, vertical: false)
-      .background(DesignTokens.Palette.cardFill, in: Capsule(style: .continuous))
+      .background(DesignTokens.Palette.panelCardFill, in: Capsule(style: .continuous))
       .contentShape(Capsule(style: .continuous))
     }
     .buttonStyle(.plain)
@@ -559,7 +560,7 @@ extension View {
     )
     .overlay {
       RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
-        .strokeBorder(DesignTokens.Palette.separator, lineWidth: 0.5)
+        .strokeBorder(DesignTokens.Palette.panelSeparator, lineWidth: 0.5)
     }
   }
 }

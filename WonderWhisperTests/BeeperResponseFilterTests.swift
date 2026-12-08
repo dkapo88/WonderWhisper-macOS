@@ -559,7 +559,7 @@ struct BeeperResponseFilterTests {
   }
 
   @Test func responseWindowSourceIsExplicitAndCarriesChatID() {
-    let generic = HermesResponseWindowState(source: .hermes, title: "Hermes", text: "Done")
+    let generic = HermesResponseWindowState(source: .beeper, title: "Beeper Error", text: "Done")
     let beeper = HermesResponseWindowState(
       source: .beeper,
       title: "Beeper - Sam",

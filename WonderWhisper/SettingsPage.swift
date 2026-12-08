@@ -23,6 +23,8 @@ struct SettingsPage<Content: View>: View {
         content
       }
       .formStyle(.grouped)
+      .scrollContentBackground(.hidden)
+      .background(DesignTokens.Palette.windowBackground)
       .contentMargins(
         .horizontal,
         Self.horizontalMargin(for: proxy.size.width),

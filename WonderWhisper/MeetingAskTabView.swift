@@ -86,7 +86,7 @@ struct MeetingAskTabView: View {
           HStack(spacing: DesignTokens.Spacing.xSmall) {
             Button("Retry", action: controller.retry)
               .controlSize(.small)
-              .buttonStyle(.borderedProminent)
+              .buttonStyle(.primary)
             Button("Dismiss", action: controller.dismissFailure)
               .controlSize(.small)
           }
@@ -157,7 +157,7 @@ struct MeetingAskTabView: View {
           .padding(.horizontal, DesignTokens.Spacing.small)
           .padding(.vertical, DesignTokens.Spacing.xSmall)
           .background(
-            DesignTokens.Palette.cardFill,
+            DesignTokens.Palette.panelCardFill,
             in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
           )
           .accessibilityLabel("Question")
@@ -174,7 +174,7 @@ struct MeetingAskTabView: View {
           Button(action: controller.send) {
             Image(systemName: "arrow.up.circle.fill")
               .font(.system(size: 20))
-              .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+              .foregroundStyle(canSend ? Color.primary : Color.secondary.opacity(0.5))
           }
           .buttonStyle(.plain)
           .disabled(!canSend)
@@ -247,7 +247,7 @@ struct MeetingAskQuestionBubble: View {
         .padding(.horizontal, DesignTokens.Spacing.small)
         .padding(.vertical, DesignTokens.Spacing.xSmall)
         .background(
-          Color.accentColor.opacity(0.14),
+          DesignTokens.Palette.selection,
           in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
         )
         .fixedSize(horizontal: false, vertical: true)
