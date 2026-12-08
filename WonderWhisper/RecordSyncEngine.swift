@@ -16,8 +16,10 @@ protocol RecordSyncLocal: Sendable {
   associatedtype Record: Codable & Sendable
   /// Nil when the records can't be listed right now, so a failed listing never reads as empty.
   func list() async -> [UUID: Date]?
-  /// Nil when unreadable or busy (recording, processing).
-  func read(_ id: UUID) async -> Record?
+  /// The record with its modification date, both from one snapshot, so an edit landing after
+  /// `list` is published under its own date, never under the older listed one. Nil when
+  /// unreadable, busy (recording, processing) or changed while being read.
+  func read(_ id: UUID) async -> (record: Record, modifiedAt: Date)?
   /// False when the record is busy and must wait for a later pass. `allowed` is checked again
   /// right before the move, so a switch-off or sign-out meanwhile stops it.
   func trash(_ id: UUID, if allowed: @escaping @Sendable () -> Bool) async -> Bool
@@ -225,12 +227,14 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       for (id, date) in own.sorted(by: { Self.order($0.key, $1.key) }) {
         let present = publishedFiles.map { $0[Self.fileName(id)] != nil } ?? true
         guard state.published[id] != date || !present, !(present && ownIsNewer(id)),
-              let record = await local.read(id) else { continue }
+              let snapshot = await local.read(id) else { continue }
         guard allowed() else { return summary }
-        let envelope = Envelope(id: id, owner: owner, modifiedAt: date, record: record)
+        let envelope = Envelope(
+          id: id, owner: owner, modifiedAt: snapshot.modifiedAt, record: snapshot.record
+        )
         do {
           try cloud.write(Self.encode(envelope), to: folderID, kind, Self.fileName(id))
-          state.published[id] = date
+          state.published[id] = snapshot.modifiedAt
           isDirty = true
           summary.published += 1
           // A quit during a long first publish keeps what is already up.

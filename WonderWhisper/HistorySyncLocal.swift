@@ -23,21 +23,31 @@ struct HistorySyncLocal: RecordSyncLocal {
         continue
       }
       // An entry whose date can't be read makes the listing incomplete, not shorter.
-      guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey])
-        .contentModificationDate else { return nil }
+      guard let date = Self.modificationDate(url) else { return nil }
       dates[id] = date
     }
     return dates
   }
 
-  func read(_ id: UUID) async -> HistoryEntry? {
-    guard var entry = load(id) else { return nil }
+  /// The date is read before and after the entry: a save in between (entries are replaced
+  /// atomically) changes it, and the entry waits for the next pass instead of being published
+  /// with a date that isn't its own.
+  func read(_ id: UUID) async -> (record: HistoryEntry, modifiedAt: Date)? {
+    guard let before = Self.modificationDate(entryURL(id)), var entry = load(id),
+          Self.modificationDate(entryURL(id)) == before else { return nil }
     entry.audioFilename = nil
     entry.screenImageFilename = nil
     entry.screenImageMimeType = nil
     entry.screenImageWidth = nil
     entry.screenImageHeight = nil
-    return entry
+    return (entry, before)
+  }
+
+  /// Uncached: `URL` keeps resource values it has read, so each call starts from a fresh copy.
+  private static func modificationDate(_ url: URL) -> Date? {
+    var url = url
+    url.removeAllCachedResourceValues()
+    return try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
   }
 
   func trash(_ id: UUID, if allowed: @escaping @Sendable () -> Bool) async -> Bool {
