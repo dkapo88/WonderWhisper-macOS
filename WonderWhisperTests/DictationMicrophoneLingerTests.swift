@@ -18,6 +18,7 @@ struct DictationMicrophoneLingerTests {
     )
     let defaults: UserDefaults
     var clock: TimeInterval = 1_000
+    var meeting = false
     var timers: [(delay: TimeInterval, work: () -> Void)] = []
     var stopped: [FakeEngine] = []
     var linger: DictationMicrophoneLinger<FakeEngine>!
@@ -27,14 +28,18 @@ struct DictationMicrophoneLingerTests {
       defaults.set(warmSeconds, forKey: DictationMicrophoneWarmth.defaultsKey)
       linger = DictationMicrophoneLinger(
         centers: centers, defaults: defaults, now: { [unowned self] in self.clock },
+        meetingClaimed: { [unowned self] in self.meeting },
         schedule: { [unowned self] delay, work in self.timers.append((delay, work)) },
         stop: { [unowned self] engine, _ in self.stopped.append(engine) }
       )
     }
 
     @discardableResult
-    func hold(_ engine: FakeEngine, _ key: DictationMicrophoneLinger<FakeEngine>.Key = headset) -> Bool {
-      linger.hold(engine, key: key, observer: nil)
+    func hold(
+      _ engine: FakeEngine, _ key: DictationMicrophoneLinger<FakeEngine>.Key = headset,
+      swap: () -> Bool = { true }
+    ) -> Bool {
+      linger.hold(engine, key: key, observer: nil, swap: swap)
     }
 
     func post(_ trigger: Trigger) {
@@ -44,7 +49,9 @@ struct DictationMicrophoneLingerTests {
       case .userSwitch: centers.workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
       case .screenLocked: centers.distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
       case .displayChanged: centers.local.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
-      case .meetingStarted: centers.local.post(name: .dictationMicrophoneClaim, object: true)
+      case .meetingStarted:
+        meeting = true
+        centers.local.post(name: MeetingMicrophoneClaim.notification, object: nil)
       case .appQuit: centers.local.post(name: NSApplication.willTerminateNotification, object: nil)
       }
     }
@@ -139,8 +146,58 @@ struct DictationMicrophoneLingerTests {
     let h = try Harness()
     h.post(.meetingStarted)
     #expect(!h.hold(FakeEngine()))
-    h.centers.local.post(name: .dictationMicrophoneClaim, object: false)
+    h.meeting = false
     #expect(h.hold(FakeEngine()))
+  }
+
+  @Test func deadlineCountsFromTheSwapEvenWhenSetupIsSlow() throws {
+    let h = try Harness(warmSeconds: 30)
+    let engine = FakeEngine()
+    #expect(h.hold(engine) {
+      h.clock += 10
+      return true
+    })
+    #expect(h.timers.map(\.delay) == [20])
+    h.clock += 20
+    #expect(h.linger.take(matching: Self.headset) == nil)
+    #expect(h.stopped.count == 1)
+  }
+
+  @Test(arguments: Trigger.allCases)
+  func releaseEventDuringTheSwapCancelsTheHold(trigger: Trigger) throws {
+    let h = try Harness()
+    #expect(!h.hold(FakeEngine()) {
+      h.post(trigger)
+      return true
+    })
+    #expect(h.linger.heldKey == nil && h.timers.isEmpty)
+  }
+
+  @Test func offChosenDuringTheSwapCancelsTheHold() throws {
+    let h = try Harness()
+    #expect(!h.hold(FakeEngine()) {
+      h.defaults.set(0, forKey: DictationMicrophoneWarmth.defaultsKey)
+      return true
+    })
+  }
+
+  @Test func failedSwapHoldsNothing() throws {
+    let h = try Harness()
+    #expect(!h.hold(FakeEngine()) { false })
+    h.post(.sleep)
+    #expect(h.stopped.isEmpty && h.linger.heldKey == nil)
+  }
+
+  @Test func expiryDuringReusePreparationSendsTheStartCold() throws {
+    let h = try Harness(warmSeconds: 30)
+    let engine = FakeEngine()
+    h.hold(engine)
+    // The next start saw the matching hold and is opening its file while the timer fires.
+    #expect(h.linger.heldKey == Self.headset)
+    h.clock += 30
+    h.timers[0].work()
+    #expect(h.stopped.count == 1 && h.stopped.first === engine)
+    #expect(h.linger.take(matching: Self.headset) == nil)
   }
 
   @Test func routeChangeReleasesOnlyTheHeldEngine() throws {
@@ -192,6 +249,16 @@ struct DictationMicrophoneLingerTests {
     #expect(DictationMicrophoneWarmth.current(defaults: defaults) == .twoMinutes)
     defaults.set(45, forKey: DictationMicrophoneWarmth.defaultsKey)
     #expect(DictationMicrophoneWarmth.current(defaults: defaults) == .off)
+  }
+
+  @Test func nothingOfTheFeatureIsBuiltWhileOff() throws {
+    let defaults = try #require(UserDefaults(suiteName: "ww-test-\(UUID().uuidString)"))
+    #expect(DictationMicrophoneWarmth.current(defaults: defaults) == .off)
+    #expect(AudioRecorder().hasWarmMicrophoneLinger == false)
+    // A meeting claim with no linger alive only sets the flag.
+    MeetingMicrophoneClaim.set(true)
+    #expect(MeetingMicrophoneClaim.isActive)
+    MeetingMicrophoneClaim.set(false)
   }
 
   @Test func warmthStaysOnEachMac() {
