@@ -100,33 +100,20 @@ struct TranscriptionChoiceSelectionTests {
     #expect(vm.sessionVoiceModel(for: nil).model == "parakeet-bark-clean")
   }
 
-  @Test func remoteEngineOnlyModelOnlyAndResetUpdatesApplySeparately() {
+  @Test func receivedSettingsNeverChangeTheTranscriptionChoice() {
     defer { clean() }
     let defaults = AppConfig.defaults
     let vm = makeViewModel(engine: .parakeetLocal, model: "unified")
+    #expect(!SettingsSyncRegistry.isSynced(Self.engineKey))
+    #expect(!SettingsSyncRegistry.isSynced(Self.modelKey))
 
-    // Engine only.
     defaults.set(SimpleVoiceEngine.xaiSpeechToText.rawValue, forKey: Self.engineKey)
-    vm.applySyncedSettings(changedKeys: [Self.engineKey])
-    #expect(vm.simpleVoiceEngine == .xaiSpeechToText)
-    #expect(defaults.string(forKey: Self.modelKey) == "unified")
-
-    // Model only, while another engine is chosen: remembered for when Parakeet is picked.
     defaults.set("ultra", forKey: Self.modelKey)
-    vm.applySyncedSettings(changedKeys: [Self.modelKey])
-    #expect(vm.transcriptionChoice == .engine(.xaiSpeechToText))
-    defaults.set(SimpleVoiceEngine.parakeetLocal.rawValue, forKey: Self.engineKey)
-    vm.applySyncedSettings(changedKeys: [Self.engineKey])
-    #expect(vm.transcriptionChoice == .parakeet(.ultra))
-
-    // A received reset of the model: back to the default, still unset.
-    defaults.removeObject(forKey: Self.modelKey)
-    vm.applySyncedSettings(changedKeys: [Self.modelKey])
-    #expect(vm.transcriptionChoice == .parakeet(.barkClean))
-    #expect(defaults.string(forKey: Self.modelKey) == nil)
+    vm.applySyncedSettings(changedKeys: [Self.engineKey, Self.modelKey])
+    #expect(vm.simpleVoiceEngine == .parakeetLocal)
   }
 
-  @Test func deferredHopsNeitherUndoAChoiceNorStampRemoteValuesAsEdits() async throws {
+  @Test func deferredHopsNeverUndoAChoice() async throws {
     defer { clean() }
     let defaults = AppConfig.defaults
     let vm = makeViewModel(engine: .groqStreaming, model: nil)
@@ -136,15 +123,6 @@ struct TranscriptionChoiceSelectionTests {
     #expect(defaults.string(forKey: Self.engineKey) == SimpleVoiceEngine.parakeetLocal.rawValue)
     #expect(defaults.string(forKey: Self.modelKey) == "ultra")
     #expect(vm.transcriptionModel == "parakeet-local")
-
-    // A received engine change: its deferred hop runs with remote provenance and writes nothing
-    // back, so the Parakeet model it doesn't mention is untouched.
-    defaults.set(SimpleVoiceEngine.groqStreaming.rawValue, forKey: Self.engineKey)
-    vm.applySyncedSettings(changedKeys: [Self.engineKey])
-    try await Task.sleep(nanoseconds: 300_000_000)
-    #expect(vm.simpleVoiceEngine == .groqStreaming)
-    #expect(defaults.string(forKey: Self.engineKey) == SimpleVoiceEngine.groqStreaming.rawValue)
-    #expect(defaults.string(forKey: Self.modelKey) == "ultra")
 
     // A genuine edit right afterwards is stored at once.
     vm.selectTranscriptionChoice(.parakeet(.barkClean))

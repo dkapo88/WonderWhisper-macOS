@@ -78,11 +78,13 @@ enum SettingsSyncTransaction {
       data.flatMap { try? SettingsSyncDocument.decode($0) }
     }
 
-    // Blocked keys: undecodable entries in the file or in any conflict version.
-    var blocked = Set(remote?.opaqueEntries.keys.map { $0 } ?? [])
-    for (key, raw) in remote?.opaqueEntries ?? [:] { plan.blockedRaw[key] = raw }
+    // Blocked keys: undecodable entries in the file or in any conflict version. Entries for
+    // keys this build doesn't sync (older builds may) aren't ours to repair: left untouched.
+    let ours = SettingsSyncRegistry.isSynced
+    var blocked = Set(remote?.opaqueEntries.keys.filter(ours) ?? [])
+    for (key, raw) in remote?.opaqueEntries ?? [:] where ours(key) { plan.blockedRaw[key] = raw }
     for version in decodedConflicts.compactMap({ $0 }) {
-      for (key, raw) in version.opaqueEntries {
+      for (key, raw) in version.opaqueEntries where ours(key) {
         blocked.insert(key)
         if plan.blockedRaw[key] == nil { plan.blockedRaw[key] = raw }
       }
@@ -100,7 +102,7 @@ enum SettingsSyncTransaction {
     // later retry. Undecodable entries for keys being repaired are dropped (they are backed up).
     for (index, decoded) in decodedConflicts.enumerated() {
       guard var version = decoded,
-            Set(version.opaqueEntries.keys).isSubset(of: repairing),
+            Set(version.opaqueEntries.keys.filter(ours)).isSubset(of: repairing),
             stillBlocked.isDisjoint(with: version.entries.keys) else {
         plan.pendingConflicts += 1
         continue
