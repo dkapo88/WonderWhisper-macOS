@@ -44,6 +44,22 @@ struct AppConfig {
     static let isTestRun: Bool = NSClassFromString("XCTestCase") != nil
         || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
+    /// Launch argument (or `WW_HEADLESS=1`) that a capture or QA harness passes so a launched
+    /// app stays entirely off screen. The unit-test host is always headless.
+    static let headlessArgument = "--headless"
+
+    /// True when nothing may reach the user's screen: no Dock icon, no activation, no main window,
+    /// no menu bar item, no overlay panels and no updater UI. See `isHeadless(...)`.
+    static let runsHeadless: Bool = isHeadless(
+        isTestRun: isTestRun,
+        arguments: CommandLine.arguments,
+        environment: ProcessInfo.processInfo.environment
+    )
+
+    static func isHeadless(isTestRun: Bool, arguments: [String], environment: [String: String]) -> Bool {
+        isTestRun || arguments.contains(headlessArgument) || environment["WW_HEADLESS"] == "1"
+    }
+
     /// Under the test runner, a fresh process-specific directory that stands in for
     /// `~/Library/Application Support`, so tests that build real stores (history, Hermes chat,
     /// meetings) can never read or write the user's data. Nil in a normal launch.
