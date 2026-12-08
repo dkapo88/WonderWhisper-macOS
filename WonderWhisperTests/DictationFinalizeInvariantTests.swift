@@ -114,8 +114,8 @@ struct DictationFinalizeInvariantTests {
     #expect(inserter.inserted == ["recovered words "])
   }
 
-  /// A stop-time prompt with its own voice model swaps the controller's transcriber mid-session.
-  /// The session must still be finalized by the Soniox stream it started, which heard the audio.
+  /// Changing the voice engine mid-dictation must not change who finishes it: the Soniox stream
+  /// the session started (and heard the audio) finalizes, and the new engine waits for the next.
   @Test func swappingTheProviderMidSessionFinalizesTheStreamThatStarted() async throws {
     let server = try Self.spokenServer()
     let port = try await server.start()
@@ -134,8 +134,8 @@ struct DictationFinalizeInvariantTests {
     await controller.toggle(userPrompt: "")
     let backup = try #require(recorder.recordingURL)
     defer { try? FileManager.default.removeItem(at: backup) }
-    // A stop-time prompt that names its own file engine replaces the session's transcriber.
-    await controller.applySessionOverride(
+    // Switching the voice engine in Settings mid-dictation sends a new configuration.
+    await controller.apply(
       DictationConfiguration(
         transcriber: swappedIn,
         transcriberSettings: TranscriptionSettings(
@@ -152,8 +152,7 @@ struct DictationFinalizeInvariantTests {
         activeTextFieldEnabled: false,
         screenImageEnabled: false,
         autoMuteEnabled: false
-      ),
-      replacingTranscriber: true
+      )
     )
     await controller.finish(userPrompt: "", trigger: nil)
 
