@@ -5,6 +5,21 @@
     <description>Most recent updates to WonderWhisper</description>
     <language>en</language>
     <item>
+      <title>2026-12-08.4</title>
+      <pubDate>Tue, 08 Dec 2026 06:25:52 +0000</pubDate>
+      <sparkle:version>2026120804</sparkle:version>
+      <sparkle:shortVersionString>2026-12-08.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul>
+<li>New on-device model "Parakeet Unified Live": your words appear in the preview overlay while you speak, about 2 seconds behind, and the text pastes almost at once on release. Opt in from the model picker; it downloads once.</li>
+<li>Dictation history and meetings now sync between your Macs through iCloud Drive when sync is on: text only, no audio. Entries from another Mac show where they came from and are read-only apart from delete.</li>
+<li>Deleting a history entry or meeting on one Mac removes it on the others. With sync on, deleted items go to the Bin.</li>
+<li>Reprocess is unavailable while a dictation is recording or finishing.</li>
+<li>Before turning sync on with two Macs for the first time, back up the History and Meetings folders on both.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/dkapo88/WonderWhisper-macOS/releases/download/2026-12-08.4/WonderWhisper-2026-12-08.4.dmg" sparkle:edSignature="f2vemAfBOAsLdxh2RR8pNKHZP1xX6c0EydzID0+nhu3OPJ68My/Qlj014RQ674o7euZC3mlu6AOQUBGADdnGCA==" length="29473868" type="application/octet-stream" />
+    </item>
+    <item>
       <title>2026-12-08.3</title>
       <pubDate>Tue, 08 Dec 2026 05:11:11 +0000</pubDate>
       <sparkle:version>2026120803</sparkle:version>
