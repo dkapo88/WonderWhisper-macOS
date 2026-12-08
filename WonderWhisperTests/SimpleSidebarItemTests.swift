@@ -26,7 +26,8 @@ struct SimpleSidebarItemTests {
     #expect(SimpleSidebarItem(rawValue: "history") == .history)
     #expect(SimpleSidebarItem.history.timelineFilter == .all)
     #expect(SimpleSidebarItem.history.pageTitle == "All activity")
-    #expect(SimpleSidebarItem.meetings.timelineFilter == nil)
+    #expect(SimpleSidebarItem.meetings.timelineFilter == .meetings)
+    #expect(SimpleSidebarItem.vocabulary.timelineFilter == nil)
   }
 
   @Test func removedSidebarItemsNoLongerDecode() {
