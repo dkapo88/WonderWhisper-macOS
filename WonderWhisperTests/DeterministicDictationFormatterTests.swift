@@ -35,6 +35,8 @@ struct DeterministicDictationFormatterTests {
     #expect(format("scratch that hello") == "Hello")
     #expect(format("hello scratch that") == "")
     #expect(format("hello new line scratch that goodbye") == "Goodbye")
+    #expect(format("book Tuesday scratch that new paragraph book Wednesday")
+      == "\n\nBook Wednesday")
     #expect(format("I will call. Send 12.50 dollars scratch that send 15 dollars")
       == "I will call. Send 15 dollars")
     #expect(format("I will call. He said \"go.\" scratch that send it tomorrow")
@@ -52,6 +54,7 @@ struct DeterministicDictationFormatterTests {
       "Add a comma here", "Export comma-separated values", "Imaging of the sigmoid colon",
       "Scratch that itch", "Comma is a mark", "He wrote \"period\" twice",
       "Put a question mark over it", "Don't scratch that", "Type the words scratch that exactly",
+      "Please don’t scratch that surface",
       "He wrote \"use new line here\" yesterday", "She said “then scratch that idea” twice"
     ] {
       #expect(format(literal) == literal, "\(literal)")

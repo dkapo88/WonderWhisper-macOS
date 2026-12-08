@@ -54,7 +54,8 @@ enum DeterministicDictationFormatter {
     ],
     "colon": ["sigmoid", "transverse", "ascending", "descending", "spastic", "irritable"],
     "scratch": [
-      "to", "don't", "not", "didn't", "can", "can't", "will", "won't", "would", "could", "should"
+      "to", "don't", "not", "didn't", "can", "can't", "will", "won't", "would", "could", "should",
+      "don’t", "didn’t", "can’t", "won’t"
     ]
   ]
 
@@ -89,12 +90,17 @@ enum DeterministicDictationFormatter {
     var out = ""
     var capitalizeNext = true
     var index = 0
+    var lastCommandEnd = -1
     while index < tokens.count {
       // A mark with nothing before it in this transcript stays a word.
-      if let (length, command) = match(at: index, tokens: tokens, cores: cores, quoted: quoted),
+      if let (length, command) = match(
+        at: index, tokens: tokens, cores: cores, quoted: quoted,
+        followsCommand: index == lastCommandEnd
+      ),
          !(out.isEmpty && command.isMark) {
         apply(command, to: &out, capitalizeNext: &capitalizeNext)
         index += length
+        lastCommandEnd = index
         continue
       }
       var word = tokens[index]
@@ -120,7 +126,7 @@ enum DeterministicDictationFormatter {
   // MARK: - Commands
 
   private static func match(
-    at index: Int, tokens: [String], cores: [String], quoted: [Bool]
+    at index: Int, tokens: [String], cores: [String], quoted: [Bool], followsCommand: Bool
   ) -> (Int, Command)? {
     guard commandFirstWords.contains(cores[index]) else { return nil }
     for phrase in phrases {
@@ -131,7 +137,8 @@ enum DeterministicDictationFormatter {
       let spoken = tokens[index..<end]
       if spoken.contains(where: { $0.first.map(quotes.contains) == true
         || $0.last.map(quotes.contains) == true }) { return nil }
-      let before = index > 0 ? cores[index - 1] : ""
+      // A word consumed by the previous command never makes this one literal.
+      let before = index > 0 && !followsCommand ? cores[index - 1] : ""
       let after = end < cores.count ? cores[end] : ""
       let first = phrase.words[0]
       if phrase.command == .scratch {
