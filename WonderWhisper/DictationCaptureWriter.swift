@@ -1,7 +1,7 @@
 import Foundation
 import AVFAudio
 
-/// Turns hardware input buffers into the dictation's 16 kHz mono Int16 audio in one pass: it
+/// Turns mono capture buffers into the dictation's 16 kHz mono Int16 audio in one pass: it
 /// appends every converted buffer to the backup WAV, hands the same bytes to an attached
 /// streaming sink, and leaves the file complete once `finish()` returns.
 /// Not thread-safe: `AudioRecorder` drives it from its serial audio queue only.
@@ -9,7 +9,11 @@ final class DictationCaptureWriter {
   private let outputFormat: AVAudioFormat
   private let file: AVAudioFile
   private var converter: AVAudioConverter?
+  /// Conversion failed: nothing more can be produced for either sink.
   private var failed = false
+  /// The WAV write failed: the file is incomplete, but the live stream carries on.
+  private var fileFailed = false
+  private var finished = false
   private(set) var framesWritten: AVAudioFramePosition = 0
 
   /// Receives PCM16 mono 16 kHz bytes in ~100 ms chunks while attached. Replacing or detaching
@@ -38,13 +42,12 @@ final class DictationCaptureWriter {
   /// Converts and stores one hardware buffer. A buffer in a new format (the route changed
   /// mid-recording) drains the old converter first, so no converted audio is lost.
   func append(_ buffer: AVAudioPCMBuffer) {
-    guard buffer.frameLength > 0, !failed else { return }
+    guard buffer.frameLength > 0, !failed, !finished else { return }
     if let converter, converter.inputFormat != buffer.format {
       drain(converter)
     }
     if converter == nil {
       converter = AVAudioConverter(from: buffer.format, to: outputFormat)
-      converter?.downmix = true
     }
     guard let converter else {
       failed = true
@@ -53,38 +56,16 @@ final class DictationCaptureWriter {
     convert(using: converter, input: buffer)
   }
 
-  /// Detaches the stream at stop: flushes the resampler first, so the stream ends on the same
-  /// frame as the file.
-  func detachStream() {
-    if let converter { drain(converter) }
-    streamSink = nil
-  }
-
-  /// The one channel rule for file, stream, meter, chime gate and tail: the average of the
-  /// channels that carry any signal in this buffer (all channels when none do). A mic on
-  /// channel 2 of an interface is recorded at full level instead of mixed down or dropped.
-  static func mono(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
-    let channels = Int(buffer.format.channelCount)
-    let frames = Int(buffer.frameLength)
-    guard channels > 1, let data = buffer.floatChannelData,
-          let format = AVAudioFormat(standardFormatWithSampleRate: buffer.format.sampleRate, channels: 1),
-          let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength),
-          let output = mono.floatChannelData?[0] else { return buffer }
-    let live = (0..<channels).filter { channel in (0..<frames).contains { data[channel][$0] != 0 } }
-    let used = live.isEmpty ? Array(0..<channels) : live
-    for index in 0..<frames {
-      output[index] = used.reduce(Float(0)) { $0 + data[$1][index] } / Float(used.count)
-    }
-    mono.frameLength = buffer.frameLength
-    return mono
-  }
-
-  /// Flushes the converter, detaches the sink and closes the file. True when every write succeeded.
+  /// The last step of stop, after the tap is removed and every queued buffer appended: flushes
+  /// the converter into the file and the stream, closes the file, then detaches the stream.
+  /// Later appends are ignored, so the file and the stream always hold the same frames.
+  /// True when every write succeeded.
   func finish() -> Bool {
     if let converter { drain(converter) }
-    streamSink = nil  // flushes the pending chunk to the attached sink
     file.close()
-    return !failed
+    streamSink = nil  // hands the attached sink its last partial chunk
+    finished = true
+    return !failed && !fileFailed
   }
 
   private func drain(_ converter: AVAudioConverter) {
@@ -125,14 +106,15 @@ final class DictationCaptureWriter {
 
   private func write(_ output: AVAudioPCMBuffer) {
     guard output.frameLength > 0 else { return }
-    do {
-      try file.write(from: output)
-    } catch {
-      failed = true
-      AppLog.dictation.error("Backup recording write failed: \(error.localizedDescription, privacy: .public)")
-      return
+    if !fileFailed {
+      do {
+        try file.write(from: output)
+        framesWritten += AVAudioFramePosition(output.frameLength)
+      } catch {
+        fileFailed = true
+        AppLog.dictation.error("Backup recording write failed: \(error.localizedDescription, privacy: .public)")
+      }
     }
-    framesWritten += AVAudioFramePosition(output.frameLength)
     if streamSink != nil, let samples = output.int16ChannelData {
       pendingStream.append(
         UnsafeBufferPointer(start: samples.pointee, count: Int(output.frameLength))
@@ -145,5 +127,55 @@ final class DictationCaptureWriter {
     guard !pendingStream.isEmpty else { return }
     streamSink?(pendingStream)
     pendingStream = Data()
+  }
+}
+
+/// The session's one mono channel, shared by the file, stream, meter, chime gate and tail.
+/// Any input is first normalised to deinterleaved Float32 at its own channel count by
+/// `AVAudioConverter`. Channel 1 is used until the first buffer with any signal; if another
+/// channel has more energy in that buffer, the session locks to it. The channel never changes
+/// after that and channels are never mixed, so nothing can cancel out or step in level.
+/// Not thread-safe: used from the audio queue only.
+final class DictationMonoInput {
+  private var normalizer: AVAudioConverter?
+  /// Zero-based; nil until a buffer with signal arrives.
+  private(set) var lockedChannel: Int?
+
+  func mono(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+    guard let planar = planarFloat(buffer), let data = planar.floatChannelData else { return nil }
+    let frames = Int(planar.frameLength)
+    let channels = Int(planar.format.channelCount)
+    if lockedChannel == nil {
+      let energy = (0..<channels).map { channel in
+        UnsafeBufferPointer(start: data[channel], count: frames).reduce(Float(0)) { $0 + $1 * $1 }
+      }
+      // `max(by:)` keeps the first of equal values, so a tie stays on channel 1.
+      if energy.contains(where: { $0 > 0 }) { lockedChannel = energy.indices.max { energy[$0] < energy[$1] } }
+    }
+    let channel = min(lockedChannel ?? 0, channels - 1)
+    guard let format = AVAudioFormat(standardFormatWithSampleRate: planar.format.sampleRate, channels: 1),
+          let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: planar.frameLength),
+          let output = mono.floatChannelData?[0] else { return nil }
+    output.update(from: data[channel], count: frames)
+    mono.frameLength = planar.frameLength
+    return mono
+  }
+
+  private func planarFloat(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+    let format = buffer.format
+    if format.commonFormat == .pcmFormatFloat32, !format.isInterleaved { return buffer }
+    if normalizer?.inputFormat != format {
+      guard let layout = format.channelLayout
+              ?? AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | format.channelCount)
+      else { return nil }
+      let target = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, interleaved: false, channelLayout: layout
+      )
+      normalizer = AVAudioConverter(from: format, to: target)
+    }
+    guard let normalizer,
+          let output = AVAudioPCMBuffer(pcmFormat: normalizer.outputFormat, frameCapacity: buffer.frameLength),
+          (try? normalizer.convert(to: output, from: buffer)) != nil else { return nil }
+    return output
   }
 }

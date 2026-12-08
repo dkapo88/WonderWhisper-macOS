@@ -30,8 +30,9 @@ enum DictationInputRoute: Equatable {
     systemDefaultUID: String?,
     lidClosed: Bool
   ) -> String? {
-    // Inputs could not be listed: follow the default as before.
-    guard !devices.isEmpty else { return systemDefaultUID }
+    // Inputs could not be listed: follow the default as before, except with the lid closed,
+    // where the default may be the disconnected built-in mic.
+    guard !devices.isEmpty else { return lidClosed ? nil : systemDefaultUID }
     func route(_ uid: String) -> DictationInputRoute? { devices.first { $0.uid == uid }?.route }
     func usable(_ uid: String) -> Bool {
       guard let route = route(uid) else { return false }
@@ -95,7 +96,9 @@ enum DictationInputRoute: Equatable {
       var rest = self
       rest.priorityUIDs.removeAll { $0 == uid }
       rest.devices.removeAll { $0.uid == uid }
-      return rest.resolved
+      // Never the same mic again (it can come back as the default when nothing else is listed).
+      guard !rest.devices.isEmpty, let next = rest.resolved, next != uid else { return nil }
+      return next
     }
 
     /// The system's inputs now, for a dictation starting with `selection`.

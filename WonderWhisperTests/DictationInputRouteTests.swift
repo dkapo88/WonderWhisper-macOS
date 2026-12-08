@@ -75,6 +75,17 @@ struct DictationInputRouteTests {
     #expect(inputs([macMic, headset], default: "headset").fallback(afterFailureOf: "mac-mic") == nil)
   }
 
+  @Test func aClosedLidWithNoListedInputsHasNoMicrophone() {
+    #expect(resolve([], default: "mac-mic", lidClosed: true) == nil)
+    #expect(resolve([], default: "mac-mic") == "mac-mic")
+  }
+
+  @Test func theMicThatFailedIsNeverRetried() {
+    // The only listed mic is the chosen default that just failed.
+    #expect(inputs([usbMic], default: "usb-mic", priorities: ["usb-mic"]).fallback(afterFailureOf: "usb-mic") == nil)
+    #expect(inputs([usbMic, headset], default: "usb-mic", priorities: ["usb-mic"]).fallback(afterFailureOf: "usb-mic") == "headset")
+  }
+
   @Test func aFailedChosenMicFallsBackByTheSameRules() {
     let chosen = inputs([macMic, headset, usbMic], default: "headset", priorities: ["usb-mic", "headset"])
     #expect(chosen.resolved == "usb-mic")

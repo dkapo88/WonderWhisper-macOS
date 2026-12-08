@@ -7,8 +7,8 @@ in [spec.md](spec.md).
 
 | Choice | Rejected | Why |
 |---|---|---|
-| Never shorter than 200 ms | Finish early after quiet around the release | A user who resumes after a pause would lose the start of the word the fixed tail keeps. |
-| Keep recording past 200 ms while speech is still running (5+ speech frames, gaps up to 40 ms), until 160 ms of contiguous quiet or 600 ms | A fixed 200 ms | A user who releases mid-word lost the end of it. Missing audio between frames never counts as quiet. |
+| Never shorter than 200 ms, compared in whole nanoseconds rounded down | Finish early after quiet around the release; a float comparison with slack | A user who resumes after a pause would lose the start of the word the fixed tail keeps. |
+| Keep recording past 200 ms while speech is still running (5+ speech frames, gaps up to 40 ms), until the last 160 ms of audio time is covered by quiet frames with strictly increasing timestamps no more than 25 ms apart, or 600 ms | A fixed 200 ms; counting quiet frames | A user who releases mid-word lost the end of it. Equal, backwards or overlapping timestamps proved 20 ms of quiet as 160 ms, so they never count. |
 | Noise floor = the clip's quietest frame with signal, a dead band between quiet (floor + 6) and speech (floor + 10) | A percentile floor, one threshold | A percentile rose onto a soft trailing "s" in tests and would have cut it; the minimum only errs towards keeping audio. |
 | Frames stamped with the tap's host time; the tail is measured from when the stop reaches the controller | Arrival time, the physical key-up | Arrival is a tap late; measuring from the stop keeps the standard path never shorter than before, even behind a chord guard. |
 | Fixed 200 ms on the legacy fallback, a custom tail, or without frame levels | Adapt everywhere | Unchanged behaviour wherever the rule has no data. |
@@ -52,9 +52,10 @@ in [spec.md](spec.md).
 | Backup WAV written incrementally on the audio queue | Keep samples in memory and hand them to the silence gate and local models | Real timing logs show audio prep at 0-1 ms; a memory path would add a second API to every engine for no measurable gain. |
 | `AVAudioEngine` on the input unit | A raw Core Audio HAL IOProc stack | The HAL route needs its own format, ring-buffer and route recovery code; the engine already handles them. |
 | Chosen mic fails to start: one retry on the system default | Retry the same mic 3 times, then walk the priority list | Unproven benefit and up to 300 ms more start latency; a dictation on the default mic beats a failed one. |
-| Route change mid-recording: restart the tap once on the new format, else stop and keep what was recorded | Stop on any change | Opening a Bluetooth mic can change its format right after start; stopping would end those dictations. |
+| Route change mid-recording: restart the tap on the new format (at most 3 times, older taps' buffers dropped); if that fails, end the dictation and keep what was recorded | Stop on any change; or leave the dictation running with no input | Opening a Bluetooth mic can change its format right after start; stopping would end those dictations, and a silent running dictation hides the failure. |
+| Stop is one sequence on the audio queue; the stream is detached only after the file is closed | Detach the stream, then stop the file | A buffer queued between the two steps reached the file but not the stream. |
 | Hidden `audio.capture.legacyRecorder` fallback for one release | A Settings row, or no fallback | Real hardware varies; this gives a way back without adding UI. |
-| Multichannel input: each buffer is the average of the channels that carry signal, and the file, stream, meter and gates all use that one mono buffer | The converter's downmix, or channel 1 only | The downmix wrote silence for discrete multichannel layouts; one rule keeps the meter and gates agreeing with the file. |
+| Multichannel input: one channel per session (channel 1, or the louder one in the first buffer with signal, then locked), after `AVAudioConverter` normalises any layout to planar Float32; the file, stream, meter and gates all use it | The converter's downmix; averaging the channels that carry signal | The downmix wrote silence for discrete layouts; averaging cancelled opposite-polarity channels and stepped in level when a channel woke up. |
 
 ## 2026-12-08: Cohere Transcribe 2 Nano on device (issue #82)
 

@@ -119,6 +119,14 @@ final class DictationViewModel: ObservableObject {
         startChimePending = false
         SoundFeedback.playStart()
     }
+
+    /// The mic stopped delivering and capture could not restart: end the dictation as if the
+    /// user had stopped it, so the audio recorded so far is still transcribed.
+    private func recorderLostCapture() {
+        guard isRecording else { return }
+        dictationError = "The microphone stopped responding, so the dictation ended early."
+        toggle()
+    }
     @Published var audioLevel: Float = 0
     @Published var sonioxPreviewText: String = ""  // Live transcript preview for Soniox streaming
     /// Last user-facing dictation failure. The live preview overlay hides on stop, so without
@@ -964,6 +972,9 @@ final class DictationViewModel: ObservableObject {
         dictationRecorder = recorder
         recorder.onFirstAudio = { [weak self] in
             Task { @MainActor in self?.recorderDeliveredFirstAudio() }
+        }
+        recorder.onCaptureLost = { [weak self] in
+            Task { @MainActor in self?.recorderLostCapture() }
         }
         Task {
             await hermesClipboardMonitor.setMonitoringEnabled(integrationClipboardContextNeeded)

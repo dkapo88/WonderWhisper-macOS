@@ -108,19 +108,8 @@ struct DictationCaptureWriterTests {
     #expect(abs(Int(try Self.readFile(url).length) - 16_000) <= 64)
   }
 
-  @Test func multiChannelInputIsMixedToMono() throws {
-    let url = DictationAudioFixtures.temporaryURL()
-    defer { try? FileManager.default.removeItem(at: url) }
-    let writer = try DictationCaptureWriter(fileURL: url, fileSettings: Self.wavSettings)
-    for buffer in Self.hardwareBuffers(seconds: 0.5, sampleRate: 44_100, channels: 2) { writer.append(buffer) }
-    #expect(writer.finish())
-
-    let analysis = try #require(DictationSilenceGate.analyze(fileURL: url))
-    #expect(abs(analysis.durationSeconds - 0.5) < 0.01)
-    #expect(!analysis.isSilent)
-  }
-
-  /// The stop order the controller uses: detach the stream, then finish the file.
+  /// The stop sequence: the stream stays attached until `finish()`, which flushes the
+  /// converter into both, closes the file and detaches the stream last.
   private static func record(
     _ buffers: [AVAudioPCMBuffer]
   ) throws -> (fileFrames: AVAudioFramePosition, streamedFrames: Int, url: URL) {
@@ -129,7 +118,6 @@ struct DictationCaptureWriterTests {
     var streamedBytes = 0
     writer.streamSink = { streamedBytes += $0.count }
     for buffer in buffers { writer.append(buffer) }
-    writer.detachStream()
     #expect(writer.finish())
     return (try Self.readFile(url).length, streamedBytes / MemoryLayout<Int16>.size, url)
   }
@@ -150,41 +138,100 @@ struct DictationCaptureWriterTests {
     #expect(result.streamedFrames == 16_000)
   }
 
-  /// Float32 buffers with the sine on `active` channels only (1-based) and zeros elsewhere.
-  private static func discreteBuffers(channels: AVAudioChannelCount, active: Set<Int>) throws -> [AVAudioPCMBuffer] {
-    let layout = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)))
+  @Test func aCallbackAtAnyPointOfStopReachesBothSinksOrNeither() throws {
+    let url = DictationAudioFixtures.temporaryURL()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let writer = try DictationCaptureWriter(fileURL: url, fileSettings: Self.wavSettings)
+    var streamedBytes = 0
+    writer.streamSink = { streamedBytes += $0.count }
+    let buffers = Self.hardwareBuffers(seconds: 1.0, sampleRate: 48_000)
+    for buffer in buffers.prefix(25) { writer.append(buffer) }  // recording
+    for buffer in buffers.dropFirst(25) { writer.append(buffer) }  // queued behind the tap removal
+    #expect(writer.finish())
+    for buffer in buffers.prefix(5) { writer.append(buffer) }  // a late callback after finish
+    #expect(try Self.readFile(url).length == 16_000)
+    #expect(streamedBytes == 16_000 * MemoryLayout<Int16>.size)
+  }
+
+  // MARK: - The session's one channel
+
+  private static let sine = (0..<960).map { Float(0.3 * sin(2 * Double.pi * 440 * Double($0) / 48_000)) }
+
+  /// A deinterleaved Float32 buffer with one array per channel.
+  private static func planar(_ channels: [[Float]]) throws -> AVAudioPCMBuffer {
+    let count = AVAudioChannelCount(channels.count)
+    let layout = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | count))
     let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channelLayout: layout)
-    return Self.hardwareBuffers(seconds: 0.5, sampleRate: 48_000).compactMap { mono in
-      guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: mono.frameLength),
-            let data = buffer.floatChannelData, let source = mono.floatChannelData?[0] else { return nil }
-      buffer.frameLength = mono.frameLength
-      for channel in 0..<Int(channels) {
-        for index in 0..<Int(mono.frameLength) {
-          data[channel][index] = active.contains(channel + 1) ? source[index] : 0
-        }
-      }
-      return buffer
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(channels[0].count)))
+    buffer.frameLength = AVAudioFrameCount(channels[0].count)
+    let data = try #require(buffer.floatChannelData)
+    for (channel, samples) in channels.enumerated() {
+      for (index, sample) in samples.enumerated() { data[channel][index] = sample }
     }
+    return buffer
   }
 
-  @Test(arguments: [2, 4, 8])
-  func aMicOnAnyChannelIsRecordedAndMetered(channels: Int) throws {
-    let buffers = try Self.discreteBuffers(channels: AVAudioChannelCount(channels), active: [channels])
-    let result = try Self.record(buffers.map(DictationCaptureWriter.mono))
+  private static func samples(_ buffer: AVAudioPCMBuffer?) -> [Float] {
+    guard let buffer, let data = buffer.floatChannelData?[0] else { return [] }
+    return Array(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
+  }
+
+  @Test(arguments: [2, 8])
+  func aMicOnTheLastChannelIsRecordedAndMetered(channels: Int) throws {
+    let silent = [Float](repeating: 0, count: Self.sine.count)
+    let buffer = try Self.planar(Array(repeating: silent, count: channels - 1) + [Self.sine])
+    let input = DictationMonoInput()
+    let mono = try #require(input.mono(buffer))
+    #expect(input.lockedChannel == channels - 1)
+    #expect(Self.samples(mono) == Self.sine)
+    #expect(AudioRecorder.meterLevels(of: mono, slices: 1).allSatisfy { $0 > 0 })
+    let result = try Self.record(Array(repeating: mono, count: 25))
     defer { try? FileManager.default.removeItem(at: result.url) }
-    let analysis = try #require(DictationSilenceGate.analyze(fileURL: result.url))
-    #expect(!analysis.isSilent)
-    let mixed = try #require(buffers.first.map(DictationCaptureWriter.mono))
-    #expect(AudioRecorder.meterLevels(of: mixed, slices: 1).allSatisfy { $0 > 0 })
+    #expect(try #require(DictationSilenceGate.analyze(fileURL: result.url)).isSilent == false)
   }
 
-  @Test func silentChannelsDoNotDiluteTheMix() throws {
-    let buffer = try #require(try Self.discreteBuffers(channels: 4, active: [2, 3]).first)
-    let mixed = DictationCaptureWriter.mono(buffer)
-    #expect(mixed.format.channelCount == 1)
-    let source = try #require(buffer.floatChannelData?[1])
-    let output = try #require(mixed.floatChannelData?[0])
-    #expect((0..<Int(buffer.frameLength)).allSatisfy { output[$0] == source[$0] })
+  @Test func interleavedStereoIsNormalisedBeforeTheChannelIsPicked() throws {
+    let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 960))
+    buffer.frameLength = 960
+    let data = try #require(buffer.floatChannelData?[0])
+    for (index, sample) in Self.sine.enumerated() {
+      data[2 * index] = 0
+      data[2 * index + 1] = sample
+    }
+    let input = DictationMonoInput()
+    #expect(Self.samples(input.mono(buffer)) == Self.sine)
+    #expect(input.lockedChannel == 1)
+  }
+
+  @Test func int16InputIsNormalisedToFloat() throws {
+    let format = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 2, interleaved: true))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 960))
+    buffer.frameLength = 960
+    let data = try #require(buffer.int16ChannelData?[0])
+    for (index, sample) in Self.sine.enumerated() {
+      data[2 * index] = Int16(sample * 32_767)
+      data[2 * index + 1] = 0
+    }
+    let output = Self.samples(DictationMonoInput().mono(buffer))
+    #expect(output.count == 960)
+    #expect(zip(output, Self.sine).allSatisfy { abs($0 - $1) < 0.001 })
+  }
+
+  @Test func oppositePolarityChannelsCannotCancel() throws {
+    let output = Self.samples(DictationMonoInput().mono(try Self.planar([Self.sine, Self.sine.map { -$0 }])))
+    #expect(output == Self.sine)
+  }
+
+  @Test func aSignalAppearingLaterOnAnotherChannelChangesNothing() throws {
+    let input = DictationMonoInput()
+    let silent = [Float](repeating: 0, count: Self.sine.count)
+    #expect(Self.samples(input.mono(try Self.planar([silent, silent]))) == silent)
+    #expect(Self.samples(input.mono(try Self.planar([Self.sine, silent]))) == Self.sine)
+    // A louder signal on channel 2 later: the session stays on channel 1, at the same level.
+    let later = try Self.planar([Self.sine, Self.sine.map { $0 * 2 }])
+    #expect(Self.samples(input.mono(later)) == Self.sine)
+    #expect(input.lockedChannel == 0)
   }
 
   @Test func aRecordingWithNoAudioStillLeavesAValidEmptyWAV() throws {

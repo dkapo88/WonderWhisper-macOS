@@ -42,6 +42,9 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     /// Called once per recording, on the audio queue, when the mic is really delivering audio
     /// (`DictationFirstAudioGate`). The start chime waits for it; recording does not.
     var onFirstAudio: (() -> Void)?
+    /// Called on the main queue when a route change left no working input (restart failed or
+    /// retries ran out). The owner ends the dictation; stopping keeps the audio recorded so far.
+    var onCaptureLost: (() -> Void)?
     /// True once the recording in progress has delivered first audio; reset at start and stop.
     var hasDeliveredFirstAudio: Bool { firstAudioLock.withLock { deliveredFirstAudio } }
     private let firstAudioLock = NSLock()
@@ -82,6 +85,9 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     private var captureURL: URL?
     private var captureConfigObserver: NSObjectProtocol?
     private var captureRestarts = 0
+    /// Bumped for every installed tap; buffers from an older tap are dropped.
+    private var captureTapGeneration = 0
+    private var monoInput = DictationMonoInput()
     private let levelLock = NSLock()
     private var pendingLevels: [Float] = []
     private var lastLevel: Float = 0
@@ -549,7 +555,8 @@ extension AudioRecorder {
     }
 
     func stopStreamingPCM16() {
-        guard usesLegacyCapture else { return detachStreamSink() }
+        // Device-bound: the stream stays attached until stop has written the last frame to it.
+        guard usesLegacyCapture else { isStreaming = false; return }
         guard isStreaming || audioEngine != nil || inputNode != nil else { return }
 
         cleanupComplete.wait()
@@ -605,23 +612,26 @@ extension AudioRecorder {
         Self.cleanupOldTemporaryFilesIfNeeded()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("dictation_\(UUID().uuidString).\(audioFormatSettings().filename)")
-        let openedUID = try openDictationMicrophone(url: url)
+        let opened = try openDictationMicrophone(url: url)
         captureURL = url
         isRecording = true
         startCaptureLevelUpdates()
 
-        // Raise the gain of the mic actually opened, asynchronously, unless voice processing (AGC) is on
-        if !AppConfig.defaults.bool(forKey: "audio.voiceProcessing.enabled") {
+        // Raise the gain only when the engine opened the intended mic, unless voice processing (AGC) is on
+        if opened.actualUID != opened.uid {
+            AppLog.dictation.warning("Capture opened a different microphone than intended; input gain left unchanged")
+        } else if !AppConfig.defaults.bool(forKey: "audio.voiceProcessing.enabled") {
             DispatchQueue.global(qos: .userInitiated).async {
-                _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: openedUID)
+                _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: opened.uid)
             }
         }
         return url
     }
 
-    /// Starts capture on the resolved mic and returns its UID. A mic the user chose gets one
-    /// fallback by the same rules; no usable mic fails the start like any unavailable mic.
-    private func openDictationMicrophone(url: URL) throws -> String {
+    /// Starts capture on the resolved mic and returns its UID and the UID the engine actually
+    /// opened. A mic the user chose gets one fallback by the same rules; no usable mic fails the
+    /// start like any unavailable mic.
+    private func openDictationMicrophone(url: URL) throws -> (uid: String, actualUID: String?) {
         let inputs = DictationInputRoute.Inputs.current(for: AudioInputSelection.load())
         var candidate = inputs.resolved
         var failedUID: String?
@@ -637,8 +647,8 @@ extension AudioRecorder {
                     return id
                 }
                 let headset = inputs.devices.first { $0.uid == uid }?.route == .bluetooth
-                try startCaptureEngine(url: url, deviceID: deviceID, waitsForSignal: headset)
-                return uid
+                let actual = try startCaptureEngine(url: url, deviceID: deviceID, waitsForSignal: headset)
+                return (uid, actual.flatMap(AudioDeviceManager.deviceUID(from:)))
             } catch where failedUID == nil {
                 AppLog.dictation.error("Capture on the resolved microphone failed: \(error.localizedDescription, privacy: .public)")
                 failedUID = uid
@@ -651,8 +661,9 @@ extension AudioRecorder {
         ])
     }
 
-    /// Builds, binds and starts the engine. Any failure tears everything down before throwing.
-    private func startCaptureEngine(url: URL, deviceID: AudioDeviceID?, waitsForSignal: Bool) throws {
+    /// Builds, binds and starts the engine, and returns the device it actually opened. Any failure
+    /// tears everything down before throwing.
+    private func startCaptureEngine(url: URL, deviceID: AudioDeviceID?, waitsForSignal: Bool) throws -> AudioDeviceID? {
         let writer = try DictationCaptureWriter(fileURL: url, fileSettings: audioFormatSettings().settings)
         let engine = AVAudioEngine()
         // Registered before start: a Bluetooth mic can change format right after it opens, and
@@ -664,7 +675,7 @@ extension AudioRecorder {
             self?.audioQueue.async { self?.restartCaptureAfterRouteChange(engine) }
         }
         captureConfigObserver = observer
-        try audioQueue.sync {
+        return try audioQueue.sync {
             do {
                 try Self.guardingObjCExceptions {
                     let input = engine.inputNode
@@ -689,12 +700,10 @@ extension AudioRecorder {
                 NotificationCenter.default.removeObserver(observer)
                 throw error
             }
-            if let deviceID, let actual = Self.boundDevice(of: engine.inputNode), actual != deviceID {
-                AppLog.dictation.warning("Capture moved to another microphone after start")
-            }
             captureEngine = engine
             captureWriter = writer
             captureRestarts = 0
+            monoInput = DictationMonoInput()
             captureSession += 1
             captureStartUptime = DictationClock.now()
             firstAudioGate = DictationFirstAudioGate(waitsForSignal: waitsForSignal)
@@ -706,6 +715,7 @@ extension AudioRecorder {
             }
             lastLevel = 0
             levelLock.lock(); pendingLevels.removeAll(); levelLock.unlock()
+            return Self.boundDevice(of: engine.inputNode)
         }
     }
 
@@ -713,17 +723,19 @@ extension AudioRecorder {
     /// release tail whole (the writer batches streaming back to ~100 ms). The format is left nil
     /// so the tap follows whatever the device delivers; the writer adapts per buffer.
     private func installCaptureTap(on input: AVAudioInputNode, sampleRate: Double) {
+        captureTapGeneration += 1
+        let generation = captureTapGeneration
         input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(sampleRate / 50), format: nil) { [weak self] buffer, when in
             // Host time says when the audio was captured, which the release tail compares with
             // the key-up time; arrival time would be a tap late.
             let capturedAt = when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: when.hostTime) : nil
-            self?.audioQueue.async { self?.consumeCaptureBuffer(buffer, capturedAt: capturedAt) }
+            self?.audioQueue.async { self?.consumeCaptureBuffer(buffer, capturedAt: capturedAt, generation: generation) }
         }
     }
 
-    private func consumeCaptureBuffer(_ input: AVAudioPCMBuffer, capturedAt: TimeInterval?) {
-        guard let writer = captureWriter else { return }
-        let buffer = DictationCaptureWriter.mono(input)
+    private func consumeCaptureBuffer(_ input: AVAudioPCMBuffer, capturedAt: TimeInterval?, generation: Int) {
+        guard let writer = captureWriter, generation == captureTapGeneration,
+              let buffer = monoInput.mono(input) else { return }
         // One meter level per ~1/30 s of audio, however large a buffer the engine delivered.
         let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
         let levels = Self.meterLevels(of: buffer, slices: max(1, Int((seconds * 30).rounded())))
@@ -770,16 +782,16 @@ extension AudioRecorder {
 
     /// A route change (AirPods switching profile, a mic unplugged) stops the engine. Restart on
     /// the new format (at most 3 times per dictation, so a flapping device cannot loop); if that
-    /// fails, stop cleanly and keep everything already written.
+    /// fails, the dictation is ended through `onCaptureLost`, keeping everything already written.
     private func restartCaptureAfterRouteChange(_ engine: AVAudioEngine?) {
         guard let engine, engine === captureEngine else { return }
-        guard captureRestarts < 3 else {
-            AppLog.dictation.error("Capture stopped after repeated route changes; keeping the audio so far")
-            try? Self.guardingObjCExceptions { engine.stop() }
-            return
-        }
-        captureRestarts += 1
         do {
+            guard captureRestarts < 3 else {
+                throw NSError(domain: "AudioRecorder", code: -8, userInfo: [
+                    NSLocalizedDescriptionKey: "Repeated route changes"
+                ])
+            }
+            captureRestarts += 1
             try Self.guardingObjCExceptions {
                 let input = engine.inputNode
                 input.removeTap(onBus: 0)
@@ -795,8 +807,9 @@ extension AudioRecorder {
             }
             AppLog.dictation.log("Capture restarted after a route change")
         } catch {
-            AppLog.dictation.error("Capture stopped after a route change; keeping the audio so far: \(error.localizedDescription, privacy: .public)")
+            AppLog.dictation.error("Capture lost after a route change; ending the dictation: \(error.localizedDescription, privacy: .public)")
             try? Self.guardingObjCExceptions { engine.stop() }
+            DispatchQueue.main.async { [weak self] in self?.onCaptureLost?() }
         }
     }
 
@@ -808,7 +821,8 @@ extension AudioRecorder {
             NotificationCenter.default.removeObserver(observer)
             captureConfigObserver = nil
         }
-        var finished = false
+        // One sequence on the audio queue: remove the tap, let every buffer it already queued
+        // reach the file and the stream, then finish the writer, which detaches the stream last.
         audioQueue.sync {
             if let engine = captureEngine {
                 try? Self.guardingObjCExceptions {
@@ -817,10 +831,12 @@ extension AudioRecorder {
                 }
             }
             captureEngine = nil
+        }
+        let finished: Bool = audioQueue.sync {
             firstAudioGate = nil
             setDeliveredFirstAudio(false)
-            finished = captureWriter?.finish() ?? false
-            captureWriter = nil
+            defer { captureWriter = nil }
+            return captureWriter?.finish() ?? false
         }
         isRecording = false
         isStreaming = false
@@ -843,11 +859,6 @@ extension AudioRecorder {
             ])
         }
         isStreaming = true
-    }
-
-    private func detachStreamSink() {
-        audioQueue.sync { captureWriter?.detachStream() }
-        isStreaming = false
     }
 
     /// Same 30 fps cadence as the legacy meter timer. Each tick shows the next queued slice

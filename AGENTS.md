@@ -35,11 +35,15 @@ had to be activated.
 
 Dictation capture (`AudioRecorder`) opens one `AVAudioEngine` per dictation and binds its input
 unit to the chosen microphone (`kAudioOutputUnitProperty_CurrentDevice`), so the macOS default
-input never changes. One ~20 ms tap (short, so stopping loses no release tail) feeds
-`DictationCaptureWriter` on the audio queue: the 16 kHz mono Int16 backup WAV, the Soniox/xAI
-PCM16 sink in ~100 ms chunks (attached by `startStreamingPCM16`, never a second stream) and the
-30 fps meter. Stop closes the WAV and reports success, so the file-stable
-poll is skipped. A route change mid-recording restarts the tap once, else keeps what was written.
+input never changes. One ~20 ms tap (short, so stopping loses no release tail) is reduced to one
+mono channel per session (`DictationMonoInput`: normalised to planar Float32, channel 1 unless
+the first buffer with signal is louder on another, then locked) and feeds `DictationCaptureWriter`
+on the audio queue: the 16 kHz mono Int16 backup WAV, the Soniox/xAI PCM16 sink in ~100 ms chunks
+(attached by `startStreamingPCM16`, never a second stream) and the 30 fps meter. Stop is one
+sequence on the queue (remove the tap, drain queued buffers, finish the writer, detach the
+stream last), so the file and stream hold the same frames; it reports success, so the
+file-stable poll is skipped. A route change restarts the tap (at most 3 times, buffers from an
+older tap dropped); if that fails, `onCaptureLost` ends the dictation, keeping what was written.
 The hidden `audio.capture.legacyRecorder` default restores the old `AVAudioRecorder` path.
 `DictationInputRoute` picks the mic: an explicit choice always wins (except a closed MacBook's
 built-in mic, which records silence); following the system default, a Bluetooth headset is passed

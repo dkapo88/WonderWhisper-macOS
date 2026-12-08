@@ -5,10 +5,10 @@ import Testing
 @testable import WonderWhisper
 
 /// The adaptive release tail, driven by made-up 20 ms frame levels (no microphone).
-/// Release is at t = 10 s; "speech" is -20 dBFS, the room -70 dBFS.
+/// Release is at t = 0; "speech" is -20 dBFS, the room -70 dBFS.
 struct DictationReleaseTailTests {
   private typealias Tail = DictationReleaseTail
-  private let release: TimeInterval = 10
+  private let release: TimeInterval = 0
   private let speech: Float = -20
   private let room: Float = -70
 
@@ -24,12 +24,12 @@ struct DictationReleaseTailTests {
   /// Steps the clock in 10 ms ticks, delivering each frame 20 ms after it ends (a tap late), and
   /// returns how long after release the tail finished.
   private func finishTime(_ all: [Tail.Frame], latency: TimeInterval = 0.02) -> TimeInterval {
-    var now = release
-    while true {
+    for tick in 0... {
+      let now = release + Double(tick) / 100
       let delivered = all.filter { $0.start + Tail.frameSeconds + latency <= now }
       if Tail.decide(frames: delivered, releasedAt: release, now: now) == .finish { return now - release }
-      now += 0.01
     }
+    return .infinity
   }
 
   @Test func aWordAfterAPauseIsKept() {
@@ -37,7 +37,7 @@ struct DictationReleaseTailTests {
     // ends before the fixed 200 ms, so the start of the word is recorded.
     let after = repeated(room, 5) + repeated(speech, 4) + repeated(room, 40)
     let all = frames(repeated(speech, 50) + repeated(room, 12) + after, secondsBeforeRelease: 1.24)
-    #expect(finishTime(all) >= 0.199)
+    #expect(finishTime(all) >= 0.2)
   }
 
   @Test func stillTalkingAtTwoHundredMillisecondsExtendsUntilQuiet() {
@@ -75,6 +75,22 @@ struct DictationReleaseTailTests {
     #expect(abs(finishTime(all) - 0.58) < 0.011)
   }
 
+  @Test func irregularTimestampsNeverProveQuiet() {
+    // Speech past the mark, then 8 quiet frames with one timestamp (20 ms of audio, not 160 ms),
+    // or running backwards: quiet is not proven, so the tail runs to the cap.
+    let speaking = frames(repeated(room, 20) + repeated(speech, 50) + repeated(speech, 12), secondsBeforeRelease: 1.4)
+    let same = speaking + Array(repeating: Tail.Frame(start: 0.24, levelDBFS: room), count: 8)
+    #expect(finishTime(same) == 0.6)
+    let backwards = speaking + (0..<8).map { Tail.Frame(start: 0.40 - Double($0) * Tail.frameSeconds, levelDBFS: room) }
+    #expect(finishTime(backwards) == 0.6)
+  }
+
+  @Test func theTailNeverEndsBeforeExactlyTwoHundredMilliseconds() {
+    #expect(Tail.decide(frames: [], releasedAt: release, now: release + 0.199_999_5) == .keepRecording)
+    #expect(Tail.decide(frames: [], releasedAt: release, now: release + 0.2) == .finish)
+    #expect(Tail.decide(frames: [], releasedAt: 1_000, now: 1_000.199_999_5) == .keepRecording)
+  }
+
   @Test func noFramesMeansTheFixedTailAndAStalledStreamCannotHang() {
     #expect(Tail.decide(frames: [], releasedAt: release, now: release + 0.19) == .keepRecording)
     #expect(Tail.decide(frames: [], releasedAt: release, now: release + 0.2) == .finish)
@@ -98,7 +114,7 @@ struct DictationReleaseTailTests {
         pattern += repeated(levels[Int(next() % UInt64(levels.count))], 1 + Int(next() % 8))
       }
       let finished = finishTime(frames(pattern, secondsBeforeRelease: 1.4))
-      #expect(finished >= 0.199 && finished <= 0.601)
+      #expect(finished >= 0.2 && finished <= 0.6)
     }
   }
 
