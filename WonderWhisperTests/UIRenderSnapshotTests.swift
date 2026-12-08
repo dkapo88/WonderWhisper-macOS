@@ -583,12 +583,15 @@ struct UIRenderSnapshotTests {
     } else {
       window.contentView = host
     }
-    // A composited capture reads the window server's image, which is the only way materials
-    // such as the vibrant sidebar render. It needs screen capture access already granted (it
-    // never asks) and keeps the window off every display; otherwise the view is drawn directly.
-    let usesWindowServer = composited && CGPreflightScreenCaptureAccess()
-    window.orderFrontRegardless()
-    window.alphaValue = usesWindowServer ? 1 : 0.01
+    // A titled window is never ordered in: AppKit moves a titled window onto a display when it
+    // is ordered front, so it is drawn directly. A borderless window is ordered in far off every
+    // display. A composited capture reads the window server's image (the only way materials
+    // render); it needs screen capture access already granted and never asks.
+    let usesWindowServer = !includeTitlebar && composited && CGPreflightScreenCaptureAccess()
+    if !includeTitlebar {
+      window.orderFrontRegardless()
+      window.alphaValue = usesWindowServer ? 1 : 0.01
+    }
     try await Task.sleep(nanoseconds: includeTitlebar ? 2_500_000_000 : 1_200_000_000)
 
     if usesWindowServer, let image = try? await windowServerImage(of: window) {
