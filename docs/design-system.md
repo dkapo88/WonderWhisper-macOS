@@ -46,7 +46,7 @@ page.
 | | `success` | green | Saved, enabled |
 | | `warning`, `experimental` | orange | Needs attention, experimental features |
 | Width | `settingsWindow` × `settingsWindowHeight` | 840 × 620 | Settings window, sidebar included |
-| | `settingsSidebar` | 172 | Settings sidebar column (applied as a minimum width; the column width alone is ignored in the fixed window) |
+| | `settingsSidebar` | 172 | Settings and main window sidebar column (in Settings applied as a minimum width; the column width alone is ignored in the fixed window) |
 | | `settingsContent` | 720 | Readable width for forms and meeting text |
 
 The surfaces step from the sidebar (system material) to the window background to cards. The
@@ -68,6 +68,7 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 | `PillChip` | `PillChip.swift` | One key fact (key, date, app), optionally a button |
 | `EmptyStateView` | `EmptyStateView.swift` | Symbol, short title, at most one line, optional action |
 | `SidebarItem` | `SidebarItem.swift` | A row in the main window or Settings sidebar |
+| `.iconOnlyLabel(_:)` | `MeetingView.swift` | Inside `ViewThatFits`, drops a row of labelled actions to icons (title kept for VoiceOver) instead of clipping |
 | `MeetingNoteChip` | `MeetingCompanionComponents.swift` | A note the live meeting panel drew on (context cards, Ask answers) |
 | `.meetingPanelSurface()` | `MeetingCompanionComponents.swift` | Material on the panel radius with a hairline, for the live meeting panel and toast |
 
@@ -76,8 +77,12 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 - **Settings window:** a sidebar of pages in `SettingsTab.sidebarGroups` (General;
   Transcription, Models, Audio; Meetings, Shortcuts; Integrations, Permissions). The window
   title is the page title. `SettingsRouter.shared.show(_:)` selects a page.
-- **Main window:** a sidebar of work surfaces with no toolbar subtitle. Pages are `SettingsPage`
-  forms, or a list and detail split.
+- **Main window:** follows Settings. The sidebar has the same untitled groups (Library, Modes,
+  Agents, Tools), `SidebarItem` rows and column width; the window title is the page title, with
+  no toolbar subtitle. Pages are `SettingsPage` forms (Dictation, Command, Vocabulary, Compare)
+  or a list and detail split (History, Meetings, Hermes): list rows are one line of text plus
+  one muted metadata line, the detail has a `pageTitle` heading, one or two labelled actions and
+  an `ellipsis.circle` menu for the rest, and text on `CardSurface` cards.
 - **Meetings:** the list is grouped by day, each row a title plus one metadata line. The meeting
   page has a title, chips, attendees and speakers, then Notes / Transcript for finished
   meetings with notes.
@@ -99,7 +104,9 @@ TEST_RUNNER_WW_RENDER_DIR=/path/to/out xcodebuild -project WonderWhisper.xcodepr
   test -only-testing:WonderWhisperTests/UIRenderSnapshotTests
 ```
 
-`renderOverlays` (in the same suite) and `LiveMeetingRenderTests` render the floating overlays
+`renderMainWindow` (in the same suite) renders every main-window page at the default
+(1100 × 720) and minimum (780 × 500) sizes with made-up history, vocabulary and Hermes
+sessions, beside the Settings window. `renderOverlays` and `LiveMeetingRenderTests` render the floating overlays
 and each live meeting tab at its default and minimum sizes, with made-up data and no overlay
 controller running.
 
@@ -109,5 +116,4 @@ show. They never ask for access. Keep output folders out of Git (`ui-audit/` is 
 
 ## Still to move onto the system
 
-Nothing in issue #54. History's header still clips its Reprocess button at the 780 pt minimum
-and needs a layout change of its own.
+Nothing in issues #54 and #80.
