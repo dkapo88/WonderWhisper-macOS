@@ -438,6 +438,28 @@ final class MCPServerController: ObservableObject {
     sessions.close().forEach { $0.stopNow() }
   }
 
+  /// Whether a Funnel process (running, or still being stopped) is alive.
+  var hasRunningFunnel: Bool { sessions.hasRunning }
+
+  /// For a normal quit: ends every Funnel and waits until each has exited (the watchdog kills
+  /// it within about 3 seconds), with the listener still bound meanwhile. Gives up after
+  /// `limit` so a quit can never hang.
+  func endPublicAccessBeforeQuit(limit: TimeInterval = 10) async {
+    allowPublicRequests(false)
+    let ending = sessions.close()
+    guard !ending.isEmpty else { return }
+    await withTaskGroup(of: Void.self) { group in
+      group.addTask {
+        for session in ending { await session.stop() }
+      }
+      group.addTask {
+        try? await Task.sleep(nanoseconds: UInt64(limit * 1e9))
+      }
+      await group.next()
+      group.cancelAll()
+    }
+  }
+
   /// The listener has already gone (it failed): end Funnel at once and let no start under way
   /// launch it.
   private func endPublicAccessWithoutListener() {
@@ -654,6 +676,13 @@ final class MCPFunnelSessionSlot: @unchecked Sendable {
       retire(candidate)
       session = nil
       return true
+    }
+  }
+
+  /// Whether the current session or one being stopped is still running.
+  var hasRunning: Bool {
+    lock.withLock {
+      (session?.isRunning ?? false) || stopping.contains { $0.isRunning }
     }
   }
 

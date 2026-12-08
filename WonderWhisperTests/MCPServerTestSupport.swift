@@ -248,6 +248,19 @@ enum MCPRawHTTP {
     return fd
   }
 
+  /// Holds a port the system picks, with no gap in which another socket could take it.
+  static func occupyFreePort() -> (port: Int, socket: Int32)? {
+    guard let fd = occupy(port: 0) else { return nil }
+    var bound = sockaddr_in()
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &bound) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        getsockname(fd, $0, &length)
+      }
+    }
+    return (Int(UInt16(bigEndian: bound.sin_port)), fd)
+  }
+
   /// This Mac's first IPv4 address that is not loopback, if any.
   static func nonLoopbackIPv4() -> String? {
     var pointer: UnsafeMutablePointer<ifaddrs>?

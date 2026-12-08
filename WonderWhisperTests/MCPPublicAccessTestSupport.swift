@@ -25,8 +25,17 @@ final class FakeTailscale: MCPProcessRunning, @unchecked Sendable {
   var startHangs = false
   /// How long each status command takes, so a start can be caught while under way.
   var statusDelay: TimeInterval = 0
-  /// How long a started Funnel takes to end after being asked to stop.
-  var stopDelay: TimeInterval = 0
+  private var _stopsHeld = false
+  private var _stopRequests = 0
+
+  /// While held, a started Funnel asked to stop (not `stopNow`) keeps running until
+  /// `releaseStops()`: a Funnel that is slow to end, without depending on timing.
+  func holdStops() { lock.withLock { _stopsHeld = true } }
+  func releaseStops() { lock.withLock { _stopsHeld = false } }
+  var stopsHeld: Bool { lock.withLock { _stopsHeld } }
+  /// How many times a started Funnel was asked to stop.
+  var stopRequests: Int { lock.withLock { _stopRequests } }
+  fileprivate func noteStopRequest() { lock.withLock { _stopRequests += 1 } }
 
   var calls: [[String]] { lock.withLock { _calls } }
   /// The running foreground Funnel the app started, if any.
@@ -78,7 +87,7 @@ final class FakeTailscale: MCPProcessRunning, @unchecked Sendable {
     } else {
       output = "Available on the internet:\n\nhttps://\(Self.hostname)/\n"
     }
-    let process = FakeFunnelProcess(output: output, target: arguments[2], stopDelay: stopDelay)
+    let process = FakeFunnelProcess(output: output, target: arguments[2], tailscale: self)
     lock.withLock { _process = process }
     return process
   }
@@ -128,13 +137,13 @@ final class FakeFunnelProcess: MCPRunningProcess, @unchecked Sendable {
   private let lock = NSLock()
   private let text: String
   private var running = true
-  private let stopDelay: TimeInterval
+  private weak var tailscale: FakeTailscale?
   private var handler: (@Sendable () -> Void)?
 
-  init(output: String, target: String, stopDelay: TimeInterval = 0) {
+  init(output: String, target: String, tailscale: FakeTailscale? = nil) {
     self.text = output
     self.target = target
-    self.stopDelay = stopDelay
+    self.tailscale = tailscale
   }
 
   var output: String { text }
@@ -151,7 +160,10 @@ final class FakeFunnelProcess: MCPRunningProcess, @unchecked Sendable {
 
   func stopNow() { end() }
   func stop() async {
-    if stopDelay > 0 { try? await Task.sleep(nanoseconds: UInt64(stopDelay * 1e9)) }
+    tailscale?.noteStopRequest()
+    while tailscale?.stopsHeld == true {
+      try? await Task.sleep(nanoseconds: 10_000_000)
+    }
     end()
   }
 

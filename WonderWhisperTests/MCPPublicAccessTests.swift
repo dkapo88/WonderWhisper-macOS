@@ -553,8 +553,9 @@ struct MCPPublicAccessControllerTests {
     let fake = FakeTailscale()
     let (controller, cleanUp) = try makeController(fake: fake)
     defer { cleanUp() }
-    let holder = try #require(MCPRawHTTP.occupy(port: controller.port))
+    let (port, holder) = try #require(MCPRawHTTP.occupyFreePort())
     defer { close(holder) }
+    controller.setPort(port)
     controller.setEnabled(true)
     await waitUntil { controller.status == .portInUse(port: controller.port) }
     #expect(controller.status == .portInUse(port: controller.port))
@@ -587,18 +588,20 @@ struct MCPPublicAccessControllerTests {
     defer { cleanUp() }
     await start(controller)
     let port = controller.port
-    fake.stopDelay = 0.5
+    fake.holdStops()
     controller.turnOnPublicAccess()
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess.isOn)
 
     controller.setEnabled(false)
     // Funnel is still ending: the port stays ours, so no other program can take it.
+    await waitUntil { fake.stopRequests > 0 }
     #expect(fake.process != nil)
     let early = MCPRawHTTP.occupy(port: port)
     if let early { close(early) }
     #expect(early == nil)
 
+    fake.releaseStops()
     await controller.waitForRetiredListeners()
     #expect(fake.process == nil)
     var holder: Int32?
@@ -610,13 +613,15 @@ struct MCPPublicAccessControllerTests {
     if let holder { close(holder) }
     #expect(holder != nil)
 
-    // Turning the server back on during that window starts it once the old listener is gone.
-    fake.stopDelay = 0.3
+    // A restart on the same port during that window starts once the old listener is gone.
     await start(controller)
+    fake.holdStops()
     controller.turnOnPublicAccess()
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess.isOn)
     controller.restart()
+    #expect(controller.status == .starting)
+    fake.releaseStops()
     await controller.waitForRetiredListeners()
     await waitUntil { controller.status == .running(port: port) }
     #expect(controller.status == .running(port: port))
@@ -629,20 +634,22 @@ struct MCPPublicAccessControllerTests {
     defer { cleanUp() }
     await start(controller)
     let port = controller.port
-    fake.stopDelay = 0.6
     controller.turnOnPublicAccess()
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess.isOn)
 
     // Turn Off has taken the session and is waiting for Funnel to end when the server stops.
+    fake.holdStops()
     controller.turnOffPublicAccess()
-    try await Task.sleep(nanoseconds: 150_000_000)
+    await waitUntil { fake.stopRequests > 0 }
+    #expect(fake.stopRequests > 0)
     #expect(fake.process != nil)
     controller.setEnabled(false)
     let early = MCPRawHTTP.occupy(port: port)
     if let early { close(early) }
     #expect(early == nil)
 
+    fake.releaseStops()
     await controller.waitForRetiredListeners()
     #expect(fake.process == nil)
     await controller.waitForPublicAccessWork()
@@ -720,6 +727,33 @@ struct MCPPublicAccessControllerTests {
     let process = try #require(fake.process)
     controller.endPublicAccessForQuit()
     #expect(!process.isRunning)
+  }
+
+  @Test func aNormalQuitWaitsForFunnelToEndWithTheListenerStillBound() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await start(controller)
+    let port = controller.port
+    #expect(!controller.hasRunningFunnel)
+    controller.turnOnPublicAccess()
+    await controller.waitForPublicAccessWork()
+    #expect(controller.hasRunningFunnel)
+
+    fake.holdStops()
+    let quitting = Task { await controller.endPublicAccessBeforeQuit() }
+    await waitUntil { fake.stopRequests > 0 }
+    // Funnel is still ending: the app has not let go of the port.
+    #expect(controller.hasRunningFunnel)
+    let early = MCPRawHTTP.occupy(port: port)
+    if let early { close(early) }
+    #expect(early == nil)
+
+    fake.releaseStops()
+    await quitting.value
+    #expect(!controller.hasRunningFunnel)
+    #expect(fake.process == nil)
+    #expect(controller.status == .running(port: port))
   }
 }
 

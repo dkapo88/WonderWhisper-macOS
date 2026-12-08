@@ -43,6 +43,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   /// Quitting mid-dictation must not leave the speakers lowered, and a public MCP Funnel must
   /// not outlive the server.
+  /// A running Funnel must end before the app (and its listener) goes away, or Tailscale
+  /// would briefly forward to a free port another program could take.
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    let mcp = MCPServerController.shared
+    guard mcp.hasRunningFunnel else { return .terminateNow }
+    Task { @MainActor in
+      await mcp.endPublicAccessBeforeQuit()
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
+  }
+
   func applicationWillTerminate(_ notification: Notification) {
     SystemAudioController.shared.restoreImmediatelyForQuit()
     MCPServerController.shared.endPublicAccessForQuit()

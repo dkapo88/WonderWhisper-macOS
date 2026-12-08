@@ -179,8 +179,7 @@ struct MCPServerControllerTests {
   @Test func aTakenPortShowsInUseAndKeepsThePort() async throws {
     let (defaults, suite) = try makeDefaults()
     defer { UserDefaults().removePersistentDomain(forName: suite) }
-    let port = MCPRawHTTP.freePort()
-    let holder = try #require(MCPRawHTTP.occupy(port: port))
+    let (port, holder) = try #require(MCPRawHTTP.occupyFreePort())
     defer { close(holder) }
     defaults.set(port, forKey: MCPServerController.DefaultsKey.port)
     let controller = MCPServerController(defaults: defaults, tokenStore: MCPInMemoryTokenStore(),

@@ -312,8 +312,7 @@ struct MCPServerSecurityTests {
   // MARK: - Port and threading
 
   @Test func aTakenPortIsReportedNotSwapped() async throws {
-    let port = MCPRawHTTP.freePort()
-    let holder = try #require(MCPRawHTTP.occupy(port: port))
+    let (port, holder) = try #require(MCPRawHTTP.occupyFreePort())
     defer { close(holder) }
     let gate = MCPRequestGate(policy: MCPHostPolicy(port: port, tailscaleHostname: nil),
                               authenticator: MCPBearerTokenAuthenticator(token: "x"))
