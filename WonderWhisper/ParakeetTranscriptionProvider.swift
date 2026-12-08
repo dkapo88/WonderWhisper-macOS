@@ -11,6 +11,8 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         case unified(UnifiedAsrManager)
         /// Ultra or Bark Clean (`ParakeetModelKind.tdtVersion`).
         case tdt(AsrManager)
+        /// Unified Live.
+        case streaming(any StreamingAsrManager)
     }
     typealias BackendLoader = @Sendable (ParakeetModelKind) async throws -> LoadedBackend
     /// Test seam: stands in for the silent prewarm decode (nil in production).
@@ -97,6 +99,14 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         },
         log: { AppLog.dictation.log("[ParakeetVocab] \($0)") }
     )
+    // Unified Live backend (`StreamingUnifiedAsrManager`). Its decodes share the Unified lock.
+    private var streamingManager: (any StreamingAsrManager)?
+    // The live dictation in progress: recorder audio in, the session's final text out.
+    private nonisolated let liveAudio = OSAllocatedUnfairLock<AsyncStream<Data>.Continuation?>(
+        initialState: nil
+    )
+    private var liveTask: Task<String, Error>?
+    private var onLivePreview: (@Sendable (String) -> Void)?
     // An unboosted Unified manager loading in the background after boosting
     // was turned off; swapped in only once loaded.
     private var replacementTask: Task<Void, Never>?
@@ -264,7 +274,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     // capture.
     /// - Parameter requestedAt: when the dictation that wants this warm-up started (uptime). A
     ///   warm-up requested before the latest unload is stale and does nothing.
-    func warmUp(requestedAt: TimeInterval? = nil) async {
+    func warmUp(requestedAt: TimeInterval? = nil, settings: TranscriptionSettings? = nil) async {
         // A dictation engine that is no longer selected (a warm-up queued before an engine
         // switch) never loads in the background; a real transcription still can.
         if residency == .whileSelected, !isSelected { return }
@@ -275,7 +285,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         memoryPressureHold = false
         let generation = residencyGeneration
         do {
-            let kind = effectiveKind(for: nil)
+            let kind = effectiveKind(for: settings) // the dictation's model, not the global one
             let wasResident = loadedKind == kind && isLoaded(kind)
             try await ensureModelsLoaded(kind: kind)
             // Deselected or under memory pressure while this load ran: never keep the engine.
@@ -323,7 +333,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
 
     private func performIdleUnload(after seconds: TimeInterval) async {
         // Nothing loaded: nothing to release (a load in flight restarts the clock when done).
-        guard asrManager != nil || unifiedManager != nil else { return }
+        guard asrManager != nil || unifiedManager != nil || streamingManager != nil else { return }
         // Never during a recording, meeting or transcription: wait another idle period.
         if await isBusy() {
             if !Task.isCancelled { scheduleIdleUnload() }
@@ -341,7 +351,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         lastUnloadAt = DictationClock.now()
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
-        let hadModels = (asrManager != nil) || (unifiedManager != nil)
+        let hadModels = (asrManager != nil) || (unifiedManager != nil) || (streamingManager != nil)
         retireTdtBoostingSlot()
         if hadModels {
             log.notice("[Parakeet] Unloading models: \(reason, privacy: .public)")
@@ -349,6 +359,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         }
         // UnifiedAsrManager releases its CoreML models when deallocated.
         unifiedManager = nil
+        streamingManager = nil
         if hadModels { loadedKind = nil }
         await releaseTdtManager()
         if hadModels { publishRuntime() }
@@ -390,7 +401,8 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     }
 
     private func ensureResidentInBackground() {
-        guard isSelected, !memoryPressureHold else { return }
+        // During a live dictation nothing loads, now or later; a new model loads on next use.
+        guard isSelected, !memoryPressureHold, liveTask == nil else { return }
         let kind = effectiveKind(for: nil)
         let generation = residencyGeneration
         if preloadTask != nil, let key = preloadKey, key.generation == generation, key.kind == kind {
@@ -465,6 +477,9 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
                 guard let buffer = Self.silentPrewarmBuffer() else { return }
                 _ = try? await mgr.transcribe(buffer)
             }
+        case .unifiedLive:
+            // Its first decode runs while the user is still speaking: nothing to hide.
+            return
         case .ultra, .barkClean:
             guard let mgr = asrManager else { return }
             await tdtBoosting.exclusive {
@@ -516,6 +531,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         switch kind {
         case .unified, .nemotronUnified: return unifiedManager != nil
         case .ultra, .barkClean: return asrManager != nil
+        case .unifiedLive: return streamingManager != nil
         }
     }
 
@@ -572,6 +588,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
             switch try await backendLoader(kind) {
             case .unified(let manager): unifiedManager = manager
             case .tdt(let manager): asrManager = manager
+            case .streaming(let manager): streamingManager = manager
             }
         } else {
             switch kind {
@@ -579,6 +596,8 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
                 try await loadTdtModel(kind: kind)
             case .unified, .nemotronUnified:
                 try await loadUnifiedModel(kind: kind)
+            case .unifiedLive:
+                try await loadUnifiedLiveModel()
             }
         }
         loadedKind = kind
@@ -596,6 +615,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         if !kind.usesUnifiedBackend || (loadedKind != nil && loadedKind != kind) {
             unifiedManager = nil
         }
+        if kind != .unifiedLive { streamingManager = nil }
     }
 
     private func loadTdtModel(kind: ParakeetModelKind) async throws {
@@ -697,6 +717,15 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
             lastInferenceAt = DictationClock.now()
             handleBoostingOutcome(outcome, manager: mgr)
             return text
+        case .unifiedLive:
+            // A saved recording (the empty-stream fallback, history): one pass of the streaming
+            // decoder over the whole file, so no second model loads.
+            guard let mgr = streamingManager else { throw ProviderError.notImplemented }
+            let text = try await boosting.exclusiveThrowing {
+                try await Self.transcribeLive(mgr: mgr, fileURL: fileURL)
+            }
+            lastInferenceAt = DictationClock.now()
+            return text
         case .nemotronUnified:
             guard let mgr = unifiedManager else { throw ProviderError.notImplemented }
             // Vocabulary boosting uses an English CTC model, so it is not applied here. The
@@ -734,6 +763,120 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
             logTdtBoostingOutcome(outcome)
             return BarkTranscriptCleanup.clean(raw)
         }
+    }
+
+    // MARK: - Live dictation (Unified Live)
+
+    /// Receives the live text of a streaming dictation ("" when one starts).
+    func setOnLivePreview(_ callback: (@Sendable (String) -> Void)?) {
+        onLivePreview = callback
+    }
+
+    /// Starts streaming when the dictation's model is Unified Live and downloaded; audio then goes
+    /// to `enqueuePCM16` and queues while the model loads. Returns whether it started.
+    func beginLiveStream(settings: TranscriptionSettings) -> Bool {
+        let kind = effectiveKind(for: settings)
+        guard kind == .unifiedLive, isInstalled(kind) else { return false }
+        abortLiveStream()
+        let (audio, continuation) = AsyncStream.makeStream(of: Data.self)
+        liveAudio.withLock { $0 = continuation }
+        onLivePreview?("")
+        liveTask = Task { try await self.runLiveSession(audio: audio) }
+        return true
+    }
+
+    /// 16 kHz mono PCM16 from the recorder, in order.
+    nonisolated func enqueuePCM16(_ data: Data) {
+        guard !data.isEmpty else { return }
+        _ = liveAudio.withLock { $0 }?.yield(data)
+    }
+
+    /// Final text after the recorder stopped; throws when the stream failed (WAV fallback runs).
+    func endLiveStream() async throws -> String {
+        liveAudio.withLock { $0?.finish(); $0 = nil }
+        guard let task = liveTask else { return "" }
+        let text = try await task.value
+        lastInferenceAt = DictationClock.now()
+        scheduleIdleUnload()
+        return text
+    }
+
+    /// Drops a live dictation (silent clip, cancel, failed start) and its text.
+    func abortLiveStream() {
+        liveAudio.withLock { $0?.finish(); $0 = nil }
+        liveTask?.cancel()
+    }
+
+    /// Its dictation is over (final text and WAV fallback settled, or cancelled): ends the hold.
+    func endLiveDictation() async {
+        abortLiveStream()
+        guard let task = liveTask else { return }
+        _ = try? await task.value
+        if liveTask == task { liveTask = nil }
+    }
+
+    private func runLiveSession(audio: AsyncStream<Data>) async throws -> String {
+        try await ensureModelsLoaded(kind: .unifiedLive)
+        guard let mgr = streamingManager else { throw ProviderError.notImplemented }
+        let preview = onLivePreview
+        let started = DictationClock.now()
+        let text = try await boosting.exclusiveThrowing {
+            try await mgr.reset()
+            await mgr.setPartialTranscriptCallback { preview?($0) }
+            for await chunk in audio {
+                guard let buffer = Self.liveBuffer(pcm16: chunk) else { continue }
+                try await mgr.appendAudio(buffer)
+                try await mgr.processBufferedAudio()
+            }
+            try Task.checkCancellation()
+            return try await mgr.finish()
+        }
+        let seconds = String(format: "%.1f", DictationClock.now() - started)
+        AppLog.dictation.log("[Parakeet] live session done length=\(text.count) sessionSeconds=\(seconds)")
+        return text
+    }
+
+    private static func transcribeLive(mgr: any StreamingAsrManager, fileURL: URL) async throws -> String {
+        let file = try AVAudioFile(forReading: fileURL)
+        guard file.length > 0,
+              let buffer = AVAudioPCMBuffer(
+                pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)
+              ) else { return "" }
+        try file.read(into: buffer)
+        try await mgr.reset()
+        await mgr.setPartialTranscriptCallback { _ in }
+        try await mgr.appendAudio(buffer)
+        return try await mgr.finish()
+    }
+
+    private static func liveBuffer(pcm16 data: Data) -> AVAudioPCMBuffer? {
+        let frames = data.count / MemoryLayout<Int16>.size
+        guard frames > 0,
+              let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let samples = buffer.floatChannelData?[0] else { return nil }
+        data.withUnsafeBytes { raw in
+            for index in 0..<frames {
+                let value = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))
+                samples[index] = Float(value) / 32_768
+            }
+        }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        return buffer
+    }
+
+    /// Loads Unified Live from disk, downloading only missing files first. A load failure never
+    /// deletes the files: it shows in Settings, and Retry loads them again.
+    private func loadUnifiedLiveModel() async throws {
+        let kind = ParakeetModelKind.unifiedLive
+        let directory = ParakeetManager.modelDirectory(for: kind)
+        AppLog.dictation.log("[Parakeet] ensureModelsLoaded (\(kind.rawValue)) dir=\(directory.path)")
+        if !isInstalled(kind) {
+            try await ParakeetManager.downloadUnifiedLive(progress: downloadProgressHandler(for: kind))
+        }
+        let mgr = StreamingUnifiedAsrManager()
+        try await mgr.loadModels(from: directory)
+        streamingManager = mgr
     }
 
     // MARK: - Model fallback (Bark Clean not downloaded)
@@ -927,6 +1070,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     }
 
     var loadedKindForTesting: ParakeetModelKind? { loadedKind }
+    var liveDictationActiveForTesting: Bool { liveTask != nil }
 
     func effectiveKindForTesting(_ settings: TranscriptionSettings?) -> ParakeetModelKind {
         effectiveKind(for: settings)
@@ -1160,6 +1304,12 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     func setRuntimeObserver(_ observer: (@Sendable (ParakeetRuntimeSnapshot) -> Void)?) {}
     func setSelected(_ selected: Bool) async {}
     func handleMemoryPressure() async {}
+    func setOnLivePreview(_ callback: (@Sendable (String) -> Void)?) {}
+    func beginLiveStream(settings: TranscriptionSettings) -> Bool { false }
+    nonisolated func enqueuePCM16(_ data: Data) {}
+    func endLiveStream() async throws -> String { "" }
+    func abortLiveStream() {}
+    func endLiveDictation() async {}
     func transcribe(fileURL: URL, settings: TranscriptionSettings) async throws -> String {
         throw ProviderError.notImplemented
     }

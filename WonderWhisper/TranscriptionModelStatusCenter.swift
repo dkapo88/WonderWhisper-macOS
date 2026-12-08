@@ -213,7 +213,14 @@ final class TranscriptionModelStatusCenter: ObservableObject {
     case .parakeet(let kind):
       #if canImport(FluidAudio)
       let handler: ProgressHandler = { progress($0.fractionCompleted) }
-      if let version = kind.tdtVersion {
+      if kind == .unifiedLive {
+        // Fetches only what is missing; Retry never replaces files (the provider reloads them).
+        try await ParakeetManager.downloadUnifiedLive(progress: handler)
+        let missing = ParakeetManager.missingFiles(
+          kind.requiredFiles, in: ParakeetManager.modelDirectory(for: kind)
+        )
+        guard missing.isEmpty else { throw UnifiedDownloadIncomplete(kind: kind, missing: missing) }
+      } else if let version = kind.tdtVersion {
         // Download only; the provider loads it.
         _ = try await AsrModels.download(
           to: ParakeetManager.modelDirectory(for: kind),

@@ -24,7 +24,7 @@ struct DictationControllerConfigurationTests {
     TranscriptionSettings(endpoint: URL(string: "https://localhost")!, model: model)
   }
 
-  private func configuration(_ transcriber: NamedTranscriber, model: String) -> DictationConfiguration {
+  func configuration(_ transcriber: NamedTranscriber, model: String) -> DictationConfiguration {
     DictationConfiguration(
       transcriber: transcriber,
       transcriberSettings: settings(model),

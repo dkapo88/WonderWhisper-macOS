@@ -202,6 +202,7 @@ enum SettingsSyncRegistry {
     "insertion.useAppleScriptPaste": "debug flag",
     // Sync's own state
     SettingsSyncStateKey.enabled: "sync metadata",
+    "sync.historyAndMeetings.enabled": "sync metadata (per-Mac opt-in)",
     SettingsSyncStateKey.deviceID: "sync metadata",
     SettingsSyncStateKey.localState: "sync metadata",
     SettingsSyncStateKey.lastSyncedAt: "sync metadata",

@@ -446,7 +446,7 @@ erDiagram
 
 | Case | Description | Underlying Model |
 |------|-------------|------------------|
-| `parakeet-local` | On-device Parakeet: Bark Clean (English, removes fillers), Unified (English), Ultra (multilingual) or Nemotron Unified (multilingual, punctuated), per `parakeet.version` | `parakeet-local` |
+| `parakeet-local` | On-device Parakeet: Bark Clean (English, removes fillers), Unified (English), Ultra (multilingual), Nemotron Unified (multilingual, punctuated) or Unified Live (English, live text), per `parakeet.version` | `parakeet-local` |
 | `qwen-local` | On-device Qwen3-ASR 0.6B (MLX 4-bit), offline file decode | `qwen-local` |
 | `groq-streaming` | Groq Whisper Large V3 Turbo over HTTPS chunks | `whisper-large-v3-turbo` (via Groq) |
 | `openrouter-transcription` | OpenRouter speech-to-text endpoint for cloud voice models | `openai/gpt-transcribe` by default; retired OpenAI ids (`gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, `whisper-1` and their snapshots, with or without the `openai/` prefix) are moved to it on load and at request time |
@@ -677,6 +677,7 @@ QA Debug builds (see Overview) use the same layout under `$WW_QA_ROOT/Applicatio
 │   └── conversations/
 │       ├── <promptID>_messages.json    # PromptConversationMessage[]
 │       └── <promptID>_metadata.json    # ConversationHistoryMetadata
+├── Sync/                  # iCloud Records state (identity.json, *-state.json, deletes.log)
 ├── HermesChat/
     ├── sessions.json      # Last retained HermesChatSession[] rows
     └── messages.json      # Legacy flat HermesChatMessage[] rows, migrated on load
@@ -742,7 +743,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `clipboardContext.enabled` | Bool | Clipboard context enabled |
 | `vocab.custom` | String | Custom vocabulary list |
 | `vocab.spelling` | String | Text replacement rules |
-| `parakeet.version` | String | Dictation Parakeet model: `bark-clean`, `unified`, `ultra` or `nemotron-unified`; legacy `v3` reads as `ultra`, unknown values as `unified`. Unset means `parakeet.unsetDefault` when present (existing installs: `unified`), else `bark-clean` (new installs). Per-Mac, not synced (model selection stays on each Mac); never written by the launch migration. Meetings always use Unified. |
+| `parakeet.version` | String | Dictation Parakeet model: `bark-clean`, `unified`, `ultra`, `nemotron-unified` or `unified-live` (Unified streamed live; an older version reads it as `unified`); legacy `v3` reads as `ultra`, unknown values as `unified`. Unset means `parakeet.unsetDefault` when present (existing installs: `unified`), else `bark-clean` (new installs). Per-Mac, not synced (model selection stays on each Mac); never written by the launch migration. Meetings always use Unified. |
 | `parakeet.unsetDefault` | String | Per-Mac, not synced. What an unset `parakeet.version` means on an install that ran a version before Bark Clean became the default: `unified`. Written once by the launch migration (`ParakeetModelDefaults`); absent on new installs. |
 | `parakeet.barkCleanDefault.migrated` | Bool | Per-Mac, not synced. Set once the Bark Clean default migration has run on this Mac (new or existing install). |
 | `parakeet.barkCleanRecommendation.pending` | Bool | Per-Mac, not synced. Shows the one-time "New recommended model" note in Settings → Transcription; set for existing installs not on Bark Clean, cleared by Dismiss or by choosing Bark Clean. |
@@ -833,6 +834,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `settingsSync.counter` | Int | Round-3 standalone counter, now part of `localState`; deleted on launch. Was: highest counter issued or accepted. Each edit is stamped `max(counter, highest seen in the file) + 1`. Out-of-range values reset to 0; cleared when sync is turned off. Never synced |
 | `settingsSync.clock` | Int (ms) | Schema-1 wall clock. No longer used; deleted on launch |
 | `settingsSync.firstEnableMode` | String | Unfinished explicit choice (`preferCloud`, `preferLocal`, `initialUpload`), kept until a sync succeeds so a download wait, IO failure or relaunch can't change it. Never synced |
+| `sync.historyAndMeetings.enabled` | Bool | Sync history and meetings is on for this Mac (opt-in, default off). See iCloud Records. Never synced |
 
 ### iCloud Settings File
 
@@ -895,6 +897,48 @@ are never promoted after another Mac's Replace. `settingsSync.localState` persis
 
 Display dates must be finite and within ±10^15 ms. Only read and incorporated conflict versions
 are resolved, after a successful write; remaining versions are removed only when none is pending.
+
+### iCloud Records (history and meetings)
+
+When **Sync history and meetings** is on (`sync.historyAndMeetings.enabled`, per Mac, default
+off), each Mac publishes its own history entries and meetings, text and metadata only, to its own
+folder in iCloud Drive and shows the other Macs' as imported copies:
+
+```
+~/Library/Mobile Documents/com~apple~CloudDocs/WonderWhisper/Records/
+└── <folder id>/              # one per installation; only that Mac writes here
+    ├── history/<uuid>.json   # envelope around a HistoryEntry (no audio or screenshot fields)
+    ├── meetings/<uuid>.json  # envelope around a finished MeetingSession (no audio files or export path)
+    └── tombstones/<uuid>.json # {"schema":1,"kind":"tombstone","id":"<uuid>"}: a user deleted it; never removed
+```
+
+Envelope (`RecordSyncEnvelope`, JSON, sorted keys):
+`{"schema": 1, "id": "<uuid>", "owner": "<Mac name>", "modifiedAt": <date>, "record": {...}}`.
+A file with a newer `schema` is ignored and never rewritten. A file that isn't downloaded
+(`ubiquitousItemDownloadingStatus` is `notDownloaded`, or an older `.<name>.icloud`
+placeholder) or can't be read keeps the copy already shown; only a readable listing without the
+file drops it.
+
+Local state, never synced, under `Application Support/HermesWhisper/Sync/`:
+- `identity.json`: `{folderID, hardwareID}`. A copy on other hardware (Migration Assistant)
+  mints a new folder id.
+- `history-state.json`, `meetings-state.json`: `published` (own record id to the local date last
+  published) and `imported` (other Macs' copies with their folder and file date). Imported copies
+  are a cache: never written into `History/` or `Meetings/`, never counted by the history limit
+  (at most `history.maxEntries` of the newest are shown), cleared when the switch is turned off.
+  `tombstones`: ids of valid tombstones already seen, kept so an unlistable folder can't bring a
+  deleted record back.
+- `deletes.log`: one record id per line, appended (on a new line) and flushed before a user's
+  delete removes anything while sync is on, then published as a tombstone. Append-only; lines
+  that aren't an id are skipped.
+
+Only a regular, downloaded tombstone file whose contents decode with the matching id counts;
+anything else is ignored and left in place. A tombstone from any Mac hides the record
+everywhere; the owner moves its own copy (with audio and screenshots) to the Bin and removes its
+published file. A user's delete of an own record while sync is on also moves it to the Bin. If
+the History or Meetings folder can't be fully listed or read, that kind is skipped for the pass. Retention, cleanup or a missing file
+never creates a tombstone. Off, signed out (no iCloud Drive folder), offline or out of space,
+nothing is written and nothing is shown.
 
 ### Keychain Storage
 
@@ -1005,6 +1049,13 @@ struct AppConfig {
 
 ### Changelog
 
+- **v1.35 (December 8, 2026)**: Added Parakeet Unified Live (issue #93), a new `parakeet.version`
+  value `unified-live` that streams dictation on device. No new keys and no schema change; an
+  older version reads the value as `unified`.
+- **v1.34 (December 8, 2026)**: History and meetings sync one way through iCloud Drive (issue
+  #83): new key `sync.historyAndMeetings.enabled`, the `Records/<folder id>/` layout with
+  `history`, `meetings` and `tombstones`, and local state in `Sync/`. See iCloud Records. No
+  change to `History/` or `Meetings/`.
 - **v1.33 (December 8, 2026)**: Settings sync no longer carries which model each Mac has
   selected (issue #83): the nine selection keys moved from `SettingsSyncRegistry.synced` to
   `excluded`. Added models, prompt templates and prompts in use still sync.
