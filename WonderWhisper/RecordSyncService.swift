@@ -109,6 +109,11 @@ final class RecordSyncService: ObservableObject {
 
   func syncNow() async {
     isICloudAvailable = cloud.isAvailable
+    if isEnabled, !isICloudAvailable {
+      // Signed out or iCloud Drive gone: other Macs' copies aren't shown (they stay cached).
+      history.setImported([])
+      meetings.setImportedSessions([])
+    }
     guard isEnabled, isICloudAvailable, !isSyncing else { return }
     isSyncing = true
     defer { isSyncing = false }

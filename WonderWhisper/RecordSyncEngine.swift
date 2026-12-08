@@ -42,6 +42,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     /// Own records: the local modification date last published.
     var published: [UUID: Date] = [:]
     var imported: [UUID: Imported] = [:]
+    /// Every tombstone seen, so a folder that can't be listed later can't bring a record back.
+    var tombstones: Set<UUID> = []
   }
 
   struct Summary: Sendable {
@@ -97,7 +99,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     let folders = try? cloud.folders()
 
     // 1. Deletes from every Mac. The journal counts at once, even before its tombstone lands.
-    var deleted = journal
+    var deleted = journal.union(state.tombstones)
     var mine: Set<UUID>?
     for folder in Set((folders ?? []) + [folderID]).sorted() {
       guard let files = try? cloud.list(folder, Self.tombstones) else { continue }
@@ -105,6 +107,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       deleted.formUnion(ids)
       if folder == folderID { mine = ids }
     }
+    state.tombstones = deleted
     for id in journal.subtracting(mine ?? journal).sorted(by: Self.order) {
       guard allowed() else { return summary }
       do { try cloud.write(Data(), to: folderID, Self.tombstones, Self.fileName(id)) } catch {
@@ -126,7 +129,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       let publishedFiles = try? cloud.list(folderID, kind)
       for (id, date) in own.sorted(by: { Self.order($0.key, $1.key) }) {
         let present = publishedFiles.map { $0[Self.fileName(id)] != nil } ?? true
-        guard state.published[id] != date || !present,
+        guard state.published[id] != date || !present, !(present && ownIsNewer(id)),
               let record = await local.read(id) else { continue }
         guard allowed() else { return summary }
         let envelope = Envelope(id: id, owner: owner, modifiedAt: date, record: record)
@@ -139,7 +142,9 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
         }
       }
       for name in (publishedFiles ?? [:]).keys.sorted() {
-        guard let id = Self.id(fromFileName: name), own[id] == nil else { continue }
+        guard let id = Self.id(fromFileName: name), own[id] == nil, !ownIsNewer(id) else {
+          continue
+        }
         guard allowed() else { return summary }
         do {
           try cloud.remove(folderID, kind, name)
@@ -185,6 +190,15 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     guard isOn() else { return summary }
     state.imported = next.filter { !deleted.contains($0.key) && own?[$0.key] == nil }
     return summary
+  }
+
+  /// A file in this Mac's own folder from a newer build (before a downgrade): left as it is.
+  private func ownIsNewer(_ id: UUID) -> Bool {
+    guard let data = try? cloud.read(folderID, kind, Self.fileName(id)),
+          let header = try? JSONDecoder().decode(RecordSyncSchemaHeader.self, from: data) else {
+      return false
+    }
+    return header.schema > Envelope.currentSchema
   }
 
   private func save() {

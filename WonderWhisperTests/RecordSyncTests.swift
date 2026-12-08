@@ -142,6 +142,66 @@ struct RecordSyncTests {
     #expect(await reader.engine.importedRecords.map(\.record) == [Note(text: "new copy")])
   }
 
+  @Test func aSeenTombstoneStaysAppliedWhenItsFolderCantBeListed() async {
+    let world = SyncWorld()
+    let a = world.mac("Mac A"), b = world.mac("Mac B"), c = world.mac("Mac C")
+    let id = a.create("deleted elsewhere")
+    for mac in [a, b, c] { _ = await mac.engine.sync() }
+    a.cloud.configure { $0.available = false }
+    #expect(b.userDelete(id))
+    _ = await b.engine.sync()
+    _ = await c.engine.sync()
+    #expect(await c.engine.importedRecords.isEmpty)
+    c.cloud.configure { $0.failing.insert(b.folderID) }
+    c.relaunch()
+    _ = await c.engine.sync()
+    #expect(await c.engine.importedRecords.isEmpty)
+  }
+
+  @Test func aNewerSchemaFileInTheOwnFolderIsNeverReplacedOrRemoved() async {
+    let world = SyncWorld()
+    let a = world.mac("Mac A")
+    let kept = a.create("local copy")
+    let orphan = UUID()
+    let future = { (id: UUID) in
+      Data(#"{"schema":2,"id":"\#(id.uuidString)","owner":"Mac A","modifiedAt":0}"#.utf8)
+    }
+    world.put(future(kept), a.folderID, "notes", kept)
+    world.put(future(orphan), a.folderID, "notes", orphan)
+    a.edit(kept, "edited locally")
+    _ = await a.engine.sync()
+    #expect(world.file(a.folderID, "notes", kept) == future(kept))
+    #expect(world.file(a.folderID, "notes", orphan) == future(orphan))
+  }
+
+  @MainActor
+  @Test func signedOutHidesImportedCopiesButKeepsOwnRecords() async throws {
+    let base = SyncWorld.temporaryDirectory()
+    let suite = "RecordSyncTests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: RecordSyncService.enabledKey)
+    let history = HistoryStore()
+    let meetings = MeetingCoordinator(
+      store: MeetingSessionStore(rootDirectory: base.appendingPathComponent("Meetings"))
+    )
+    let service = RecordSyncService(
+      history: history, meetings: meetings, defaults: defaults,
+      iCloudRoot: base.appendingPathComponent("signed-out"),
+      stateDirectory: base.appendingPathComponent("Sync"), hardwareID: "hardware-1",
+      observesChanges: false
+    )
+    let own = history.entries
+    history.setImported([(
+      record: HistoryEntry(id: UUID(), date: Date(), transcript: "t", output: "o"),
+      owner: "Mac B"
+    )])
+    await service.syncNow()
+    #expect(!service.isICloudAvailable)
+    #expect(history.importedEntries.isEmpty)
+    #expect(history.entries == own)
+  }
+
   @Test func offSignedOutOrSwitchedOffMidPassWritesNothing() async {
     let world = SyncWorld()
     let a = world.mac("Mac A")
