@@ -95,13 +95,14 @@ struct SettingsSidebar: View {
       ForEach(Array(SettingsTab.sidebarGroups.enumerated()), id: \.offset) { _, group in
         Section {
           ForEach(group) { tab in
-            SidebarItem(tab.title, systemImage: tab.systemImage)
+            SidebarItem(tab.title, systemImage: tab.systemImage, isSelected: tab == selection)
               .tag(tab)
           }
         }
       }
     }
     .listStyle(.sidebar)
+    .sidebarSurface()
     .accessibilityLabel("Settings pages")
   }
 
