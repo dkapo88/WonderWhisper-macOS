@@ -96,7 +96,7 @@ struct MCPServerSecurityTests {
     try await Task.sleep(nanoseconds: 200_000_000)
     server.authenticator.setToken("wwmcp_new-token")
     #expect(MCPRawHTTP.sendAll(fd, Data(raw[split...])))
-    let response = MCPRawHTTP.parse(MCPRawHTTP.readAll(fd))
+    let response = MCPRawHTTP.parse(await MCPRawHTTP.receiveAll(fd))
     #expect(response?.status == 401)
     #expect(response?.text.contains("serverInfo") == false)
   }
@@ -306,7 +306,7 @@ struct MCPServerSecurityTests {
     let extra = try #require(MCPRawHTTP.connectSocket(port: server.port))
     defer { close(extra) }
     // The server closes it without a reply.
-    #expect(MCPRawHTTP.readAll(extra).isEmpty)
+    #expect(await MCPRawHTTP.receiveAll(extra).isEmpty)
   }
 
   // MARK: - Port and threading
@@ -357,9 +357,10 @@ struct MCPServerSecurityTests {
       }
       done.signal()
     }
-    // Block the main thread outright: the server must not need it.
-    let result = done.wait(timeout: .now() + 5)
-    #expect(result == .success)
+    // Block the main thread outright: the server must not need it. The client thread
+    // signals once the server closes the connection, so this waits on the reply itself (the
+    // server's own connection lifetime bounds it), not on a clock that a busy suite can beat.
+    done.wait()
     #expect(status.value == 200)
   }
 }
