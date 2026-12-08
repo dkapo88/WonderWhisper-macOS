@@ -3159,7 +3159,7 @@ final class DictationViewModel: ObservableObject {
         )
     }
 
-    private func postProcessBeeperTranscriptIfNeeded(
+    func postProcessBeeperTranscriptIfNeeded(
         _ rawTranscript: String,
         turn: DictationController.TranscriptionOnlyResult
     ) async -> String {
