@@ -470,6 +470,13 @@ private struct MeetingOverlayView: View {
           .padding(.horizontal, DesignTokens.Spacing.small)
           .padding(.bottom, DesignTokens.Spacing.xSmall)
 
+        // Outside the tabs and the scroll view, so it stays in sight on every tab.
+        if let warning = coordinator.captureWarning {
+          MeetingCompanionStatusRow(text: warning)
+            .padding(.horizontal, DesignTokens.Spacing.small)
+            .padding(.bottom, DesignTokens.Spacing.xSmall)
+        }
+
         Divider()
           .opacity(0.6)
 
@@ -622,7 +629,7 @@ private struct MeetingManualNotesView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(
-        DesignTokens.Palette.cardFill,
+        DesignTokens.Palette.panelCardFill,
         in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
       )
     }
@@ -673,7 +680,7 @@ struct MeetingAutoStartToastView: View {
         .controlSize(.small)
       Button("Keep", action: onKeep)
         .controlSize(.small)
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.primary)
     }
     .padding(.horizontal, DesignTokens.Spacing.small)
     .padding(.vertical, DesignTokens.Spacing.small)

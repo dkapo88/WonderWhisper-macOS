@@ -61,7 +61,7 @@ struct AppConfig {
     }
 
     /// Under the test runner, a fresh process-specific directory that stands in for
-    /// `~/Library/Application Support`, so tests that build real stores (history, Hermes chat,
+    /// `~/Library/Application Support`, so tests that build real stores (history,
     /// meetings) can never read or write the user's data. Nil in a normal launch.
     static let testScratchApplicationSupport: URL? = testScratchRoot.map {
         scratchDirectory($0.appendingPathComponent("Application Support", isDirectory: true))
@@ -184,6 +184,11 @@ struct AppConfig {
     /// Endpoint, Keychain alias, and the on-the-wire model ID for one stored model string.
     static func llmRoute(for model: String)
         -> (endpoint: URL, keyAlias: String, requestModel: String) {
+        if model.hasPrefix(LocalLLMServer.modelPrefix) {
+            return (LocalLLMServer.chatCompletions(),
+                    LocalLLMServer.keyAlias,
+                    String(model.dropFirst(LocalLLMServer.modelPrefix.count)))
+        }
         if model.hasPrefix(vercelModelPrefix) {
             return (vercelGatewayChatCompletions,
                     vercelGatewayAPIKeyAlias,
@@ -229,11 +234,6 @@ struct AppConfig {
     static let sonioxAPIKeyAlias = "SONIOX_API_KEY"
     // Keychain alias for the Cohere API key
     static let cohereAPIKeyAlias = "COHERE_API_KEY"
-    // Keychain alias for the Hermes API server bearer token
-    static let hermesAPIKeyAlias = "HERMES_API_SERVER_KEY"
-    static let defaultHermesBaseURLString = ""
-    static let defaultHermesModel = "hermes-agent"
-    static let defaultHermesConversationName = "wonderwhisper-mac"
     // Keychain alias for the Beeper Desktop API access token
     static let beeperAccessTokenAlias = "BEEPER_ACCESS_TOKEN"
     static let defaultBeeperBaseURLString = "http://localhost:23373"

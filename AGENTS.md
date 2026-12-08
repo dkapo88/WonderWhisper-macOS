@@ -122,7 +122,7 @@ saved as `settings.backup-<milliseconds>-<uuid>.json`; backup failure aborts the
 Writes that view models make as a side effect of applying received settings
 (including deferred `Task` hops, however late they run) carry task-local provenance with no time
 window and are dropped by `AppConfig.defaults` (`SyncProvenanceUserDefaults`), so they never count
-as edits; long-lived workers a `didSet` starts (Beeper/Codex monitors) are created through
+as edits; long-lived workers a `didSet` starts (the Beeper monitor) are created through
 `SettingsSyncProvenance.withoutRemoteApply`. The logic lives
 in the pure `SettingsSyncEngine` and `SettingsSyncTransaction`, which `SettingsSyncSimulationTests`
 drives through thousands of seeded multi-Mac histories checked against an independent operation
@@ -143,7 +143,7 @@ view model caches it, re-read it in `SettingsSyncLiveApply.swift`. Tests use tem
 Under the test runner (`AppConfig.isTestRun`), `AppConfig.defaults` is a wiped scratch suite and
 `AppStoragePaths.appSupportRoot()` resolves to a process-specific scratch directory
 (`$TMPDIR/WonderWhisperTests-<pid>/Application Support/HermesWhisper`), so tests that build real
-stores (history, Hermes chat, meetings) never touch the user's data. Preference helpers default
+stores (history, meetings) never touch the user's data. Preference helpers default
 to `AppConfig.defaults`, never `.standard`. `TestIsolationTests` guards this; keep new storage
 under `appSupportRoot()`. Parakeet providers built by the view model and the meeting recovery
 transcriber get an empty scratch models folder (`AppConfig.testScratchParakeetModels`) instead of
@@ -175,11 +175,10 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
 
 ## Feature Scope & Providers
 - The main window sidebar holds work surfaces only, grouped as Library (History, Meetings),
-  Modes (Dictation, Command), Agents (Hermes chat) and Tools (Vocabulary, Compare).
+  Modes (Dictation, Command) and Tools (Vocabulary, Compare).
   Configuration lives in a native Settings window (Cmd+, / menu bar "Settings…") with a
   sidebar of pages (`SettingsTab.sidebarGroups`): General; Transcription, Models, Audio;
-  Meetings, Shortcuts; Integrations (Codex, Beeper,
-  Hermes connection, MCP server) and Permissions. Settings
+  Meetings, Shortcuts; Integrations (Beeper, MCP server) and Permissions. Settings
   surfaces use `SettingsPage` (grouped `Form`) and the shared components (`SettingsRow`,
   `SettingsToggleRow`, `InfoButton`, `StatusBadge`, `APIKeyRow`, `NumberStepperRow`,
   `ModelPickerRow`, `FolderPickerRow`); other surfaces use `CardSurface`, `SectionHeader`,
@@ -380,15 +379,19 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   partial resends check the same limit. `Scripts/webhook-receiver/assemble_meeting_note.py`
   (Python standard library, tests beside it) reassembles parts on the receiving side; see
   `docs/webhooks.md`.
-- All LLM requests route through OpenRouter or the Vercel AI Gateway
+- Cloud LLM requests route through OpenRouter or the Vercel AI Gateway
   (`https://ai-gateway.vercel.sh/v1`, OpenAI-compatible), decided per model: the model browser
   offers both catalogs, and favorites saved from the Vercel catalog carry a `vercel:` ID prefix.
   `AppConfig.llmRoute(for:)` resolves endpoint, Keychain alias (`OPENROUTER_API_KEY` /
   `AI_GATEWAY_API_KEY`), and the on-the-wire model from that one string, so mixed favorites
   work with both keys saved. OpenRouter-only request fields (routing priority, reasoning) are
   omitted on Vercel-routed requests; OpenRouter speech-to-text keeps the OpenRouter key.
-  Additional providers (Groq Chat, Cerebras, Ollama, etc.) are no longer part of the shipping
-  build, so any new integration must be justified and added here.
+  The one local route: favorites with a `local:` prefix go to a local OpenAI-compatible server
+  (Ollama, LM Studio) at `llm.localServer.baseURL` (per Mac, not synced; plain http only to
+  localhost, 127.0.0.1 or ::1). The route type, not the URL, decides that no key, app headers
+  or OpenRouter-only fields are sent, and local requests refuse redirects (`LocalLLMServer`;
+  issue #94 in `docs/decisions.md`). Other providers (Groq Chat, Cerebras, etc.) are not part of
+  the shipping build, so any new integration must be justified and added here.
 
 ## Build, Test, and Development Commands
 **Single check:** run `Scripts/check.sh` before every push. It runs a grep-based secret scan of tracked files, the Python script tests, the Debug build and the full test suite with the standard flags below, prints a pass/fail summary with test counts, and exits non-zero on any failure. Derived data goes to `build/check` (override with `WW_CHECK_DERIVED_DATA`); `WW_CHECK_CI=1` builds without a signing identity and skips package macro validation, for CI runners. CI (`.github/workflows/check.yml`, Xcode 27.2 on the `xcode-27` runner) runs the same script on every pull request; it is advisory, not a required check. The individual commands below are for narrower runs.
@@ -454,6 +457,17 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-08: Retired the Hermes integration (issue #120): the Agents › Hermes page, its
+  Settings pane and Shortcuts row, the Hermes API client, chat session stores, the menu bar
+  pending-response count and the Hermes source and Voice Reply button of the floating response
+  window are gone. The response window (`HermesResponseWindowController`, `HermesMarkdownView`,
+  `HermesClipboardContextPolicy`) stays for Beeper and Meetings under its old names. Stored
+  `hermes.*` defaults, chat files under `HermesWhisper/` and the `HERMES_API_SERVER_KEY` Keychain
+  item stay in place unread; settings sync lists the keys as excluded.
+- 2026-12-08: Retired the Codex integration (issue #120): its Settings pane, Shortcuts row,
+  App Server and Desktop IPC clients, task monitor and the Codex response-window source are gone.
+  Stored `codex.*` defaults stay on disk unread; settings sync lists them as excluded, so an older
+  build's entries in the sync file are kept. A key that was bound to Codex is free for other flows.
 - 2026-12-08: Replaced the dictation overlay's equaliser with the handwriting recording bar
   (issue #68, `WonderWhisper/RecordingBar/`): a pen whose strokes follow the voice level, set
   into type while transcribing, then a tick, an error with a short reason, or a wipe on cancel.

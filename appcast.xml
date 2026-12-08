@@ -5,6 +5,20 @@
     <description>Most recent updates to WonderWhisper</description>
     <language>en</language>
     <item>
+      <title>2026-12-08.5</title>
+      <pubDate>Tue, 08 Dec 2026 08:33:08 +0000</pubDate>
+      <sparkle:version>2026120805</sparkle:version>
+      <sparkle:shortVersionString>2026-12-08.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul>
+<li>Sync: history entries and meetings from your other Mac now appear in the lists within seconds of opening the app, in date order. Every synced history entry is listed, not only as many as this Mac's history limit. Earlier they could stay hidden until a full upload finished, and quitting during the first upload lost the progress.</li>
+<li>New option to keep the microphone warm between dictations for 30 seconds, 2 or 5 minutes, so the next dictation starts faster (for example, a Bluetooth headset no longer has to switch modes first). It is off by default.</li>
+<li>Meeting recording now restarts its audio stream when the audio device or route changes (for example headphones connecting) instead of ending the meeting. Call audio keeps recording after an output change or waking from sleep, the saved call audio stays in time with the transcript, and the meeting overlay warns you if call audio cannot be recovered.</li>
+<li>New: clean up dictation with a model on a local server such as Ollama or LM Studio. Set the server address and add its models under Settings &gt; Models &gt; Local server. Plain http is accepted only for this Mac, and if the server is down you get the raw transcript.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/dkapo88/WonderWhisper-macOS/releases/download/2026-12-08.5/WonderWhisper-2026-12-08.5.dmg" sparkle:edSignature="ISsVq+logFSLqCmlQHK0NvIqyZEGkYdLnSdZ35xH9+bDbiSROFBA2RCE8C9uiItwd1uC/DN4t0jphdctvHlYBQ==" length="29377647" type="application/octet-stream" />
+    </item>
+    <item>
       <title>2026-12-08.4</title>
       <pubDate>Tue, 08 Dec 2026 06:25:52 +0000</pubDate>
       <sparkle:version>2026120804</sparkle:version>

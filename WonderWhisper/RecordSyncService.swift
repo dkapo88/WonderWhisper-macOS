@@ -89,7 +89,16 @@ final class RecordSyncService: ObservableObject {
   func start() {
     guard observesChanges else { return }
     updateTimer()
-    Task { await syncNow() }
+    Task {
+      await showCachedImports()
+      await syncNow()
+    }
+  }
+
+  /// The cached copies from the last pass, shown at launch without waiting for a pass.
+  func showCachedImports() async {
+    showImported(history: await historyEngine.importedRecords)
+    showImported(meetings: await meetingEngine.importedRecords)
   }
 
   func setEnabled(_ enabled: Bool) async {
@@ -119,6 +128,8 @@ final class RecordSyncService: ObservableObject {
       // Signed out or iCloud Drive gone: other Macs' copies aren't shown (they stay cached).
       history.setImported([])
       meetings.setImportedSessions([])
+      await historyEngine.resendImports()
+      await meetingEngine.resendImports()
     }
     guard isEnabled, isICloudAvailable, !isSyncing else { return }
     isSyncing = true
@@ -129,16 +140,30 @@ final class RecordSyncService: ObservableObject {
     passTask = nil
   }
 
+  /// Other Macs' records reach the lists as soon as each engine knows them, before this
+  /// Mac's own records are published (minutes for a large library on first enable).
   private func runPass() async {
-    let historyResult = await historyEngine.sync()
+    let historyResult = await historyEngine.sync { [weak self] imported in
+      await self?.showImported(history: imported)
+    }
     if historyResult.trashed > 0 { history.refresh() }
     guard isEnabled, cloud.isAvailable, !Task.isCancelled else { return }
-    history.setImported(await historyEngine.importedRecords)
-    let meetingResult = await meetingEngine.sync()
+    let meetingResult = await meetingEngine.sync { [weak self] imported in
+      await self?.showImported(meetings: imported)
+    }
     guard isEnabled, cloud.isAvailable, !Task.isCancelled else { return }
-    meetings.setImportedSessions(await meetingEngine.importedRecords)
     let text = "history \(historyResult), meetings \(meetingResult)"
     Self.log.info("Record sync: \(text, privacy: .public)")
+  }
+
+  private func showImported(history imported: [(record: HistoryEntry, owner: String)]) {
+    guard isEnabled, cloud.isAvailable, !Task.isCancelled else { return }
+    history.setImported(imported)
+  }
+
+  private func showImported(meetings imported: [(record: MeetingSession, owner: String)]) {
+    guard isEnabled, cloud.isAvailable, !Task.isCancelled else { return }
+    meetings.setImportedSessions(imported)
   }
 
   /// Journaled and flushed before anything is removed, so a quit can't lose the delete.

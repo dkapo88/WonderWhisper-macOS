@@ -13,6 +13,8 @@ struct ParakeetModelCreditView: View {
         Link("Licence: \(credit.licenseName)", destination: credit.licenseURL)
       }
       .font(.caption)
+      // Links read as primary text rather than the accent colour.
+      .tint(.primary)
     } label: {
       SettingsRowLabel(title: "Credit", info: credit.summary)
     }

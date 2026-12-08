@@ -1,7 +1,7 @@
 import Foundation
 
 /// Webhook URL rules: `https` everywhere; plain `http` only for this Mac, private networks
-/// and the Tailscale range `100.64.0.0/10` (the same rule Hermes uses).
+/// and the Tailscale range `100.64.0.0/10`.
 enum MeetingWebhookURLValidator {
   enum Result: Equatable, Sendable {
     case valid(URL)

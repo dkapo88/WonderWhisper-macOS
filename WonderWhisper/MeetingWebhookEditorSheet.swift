@@ -246,7 +246,7 @@ struct MeetingWebhookEditorSheet: View {
       Button("Cancel", action: onClose)
         .keyboardShortcut(.cancelAction)
       Button("Save", action: save)
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.primary)
         .keyboardShortcut(.defaultAction)
     }
   }

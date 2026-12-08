@@ -21,7 +21,12 @@ struct HermesBeeperStatusLineTests {
   }
 
   @Test func beeperChatDiscriminatesTheSource() {
-    let hermes = HermesResponseWindowState(source: .hermes, title: "Hermes", text: "hi")
+    let errorPanel = HermesResponseWindowState(
+      source: .beeper,
+      title: "Beeper Error",
+      text: "hi",
+      isError: true
+    )
     let beeper = HermesResponseWindowState(
       source: .beeper,
       title: "Beeper - Sam",
@@ -35,7 +40,7 @@ struct HermesBeeperStatusLineTests {
       text: "hi",
       beeperChatID: ""
     )
-    #expect(hermes.beeperChat == nil)
+    #expect(errorPanel.beeperChat == nil)
     #expect(beeper.beeperChat == "chat1")
     #expect(blank.beeperChat == nil)
   }

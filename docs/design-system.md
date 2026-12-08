@@ -10,8 +10,9 @@ page.
 ## Rules
 
 1. **Native first.** Use system text styles, SF Symbols, standard controls (`Toggle`, `Picker`,
-   `Stepper`, `Menu`), sidebar `List`s and system colours. No custom fonts and no hard-coded sRGB
-   outside `OverlayPalette`. Accent colour, Increase Contrast and light/dark come for free.
+   `Stepper`, `Menu`), sidebar `List`s and system text colours. No custom fonts and no
+   hard-coded sRGB outside `DesignTokens.Palette` and `OverlayPalette`. Light and dark come
+   from the palette's paired values; the accent colour is kept off everything but switches.
 2. **Text budget.** A row has one title (a few words) and at most one short muted subtitle (one
    line, saying what it does). Longer help goes in an `InfoButton`, never in a footer or a
    second subtitle line. Cut status lines that only say "Ready". Copy is British English with
@@ -22,7 +23,9 @@ page.
 4. **One system.** Every value comes from `DesignTokens`, and every surface is built from the
    components below. If something is missing, add it here before making a one-off.
 5. **Calm colour.** Use neutral surfaces. Colour carries meaning only: recording, success,
-   warning, error, experimental.
+   warning, error, experimental. Selection is a lighter tone of the surface it sits on (in
+   light, a slightly darker grey) with semibold text, never the accent. Blue appears only on
+   switches that are on; red only for recording and errors.
 6. **No behaviour change from restyling.** Moving or hiding a control never changes its
    UserDefaults or Keychain key, and every option stays reachable.
 
@@ -33,15 +36,22 @@ page.
 | Spacing | `xxSmall` / `xSmall` / `small` / `medium` / `large` / `xLarge` | 4 / 8 / 12 / 16 / 24 / 32 | Gaps within a row use 4 to 8, padding inside a card 16, gaps between cards 24 |
 | Radius | `control` | 6 | Inline controls |
 | | `card` | 10 | Cards, grouped content |
-| | `panel` | 16 | Floating windows over other apps (streaming preview, Hermes panel, live meeting panel) |
+| | `panel` | 16 | Floating windows over other apps (streaming preview, Beeper response panel, live meeting panel) |
 | Type | `pageTitle` | `.title2` semibold | One heading per page (meeting title) |
 | | `headline` | `.headline` | Section titles |
 | | `body` | `.body` | Row titles, body text |
 | | `secondary` | `.callout` | The one subtitle line, chips, badges |
 | | `caption` | `.caption` | Metadata, timestamps |
-| Colour | `windowBackground` | `windowBackgroundColor` | Page background |
-| | `cardFill` | `quaternarySystemFill` | Cards and chips on the window |
-| | `separator` | `separatorColor` | The one hairline |
+| Colour (dark / light) | `sidebarBackground` | #000000 / #F2F1F0 | Sidebar column (main window and Settings) |
+| | `windowBackground` | #0A0A0B / #FFFFFF | Page background, Settings forms included |
+| | `cardFill` | #121214 / #F5F5F5 | Cards and chips on the window |
+| | `separator` | #1F1F22 / #E5E5EA | The one hairline: card edges, row splits |
+| | `selection` | #1C1C1F / #E8E8EA | A selected row on the window or a card |
+| | `sidebarSelection` | #1C1C1E / #DEDDDB | A selected sidebar row |
+| | `sidebarSymbol` | #98989D / #6E6E73 | Unselected sidebar symbols |
+| | `primary` on `onPrimary` | #F5F5F7 on #1D1D1F / #1D1D1F on #FFFFFF | The one filled action, default buttons |
+| | `controlTint` | #636366 / #1D1D1F | Checkboxes, progress bars, anything else that would take the accent |
+| | `panelCardFill`, `panelSeparator` | system fills | Cards and hairlines on floating panels (material over other apps) |
 | | `recording`, `error` | red | Live recording, failures |
 | | `success` | green | Saved, enabled |
 | | `warning`, `experimental` | orange | Needs attention, experimental features |
@@ -49,7 +59,7 @@ page.
 | | `settingsSidebar` | 172 | Settings and main window sidebar column (in Settings applied as a minimum width; the column width alone is ignored in the fixed window) |
 | | `settingsContent` | 720 | Readable width for forms and meeting text |
 
-The surfaces step from the sidebar (system material) to the window background to cards. The
+The surfaces step from the sidebar (black in dark) to the window background to cards. The
 grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 
 ## Components
@@ -67,7 +77,9 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 | `SectionHeader` | `CardSurface.swift` | A section title outside a `Form` |
 | `PillChip` | `PillChip.swift` | One key fact (key, date, app), optionally a button |
 | `EmptyStateView` | `EmptyStateView.swift` | Symbol, short title, at most one line, optional action |
-| `SidebarItem` | `SidebarItem.swift` | A row in the main window or Settings sidebar |
+| `SidebarItem` / `.sidebarSurface()` | `SidebarItem.swift` | A row in the main window or Settings sidebar, and the black sidebar list under it |
+| `.neutralListSelection()` / `.neutralRowBackground(isSelected:)` | `NeutralSelection.swift` | Neutral selection for any selectable `List`: the list keeps native selection, rows draw the tone |
+| `PrimaryButtonStyle` (`.buttonStyle(.primary)`) | `PrimaryButtonStyle.swift` | The one filled action on a screen and the default button of a sheet |
 | `.iconOnlyLabel(_:)` | `MeetingView.swift` | Inside `ViewThatFits`, drops a row of labelled actions to icons (title kept for VoiceOver) instead of clipping |
 | `MeetingNoteChip` | `MeetingCompanionComponents.swift` | A note the live meeting panel drew on (context cards, Ask answers) |
 | `.meetingPanelSurface()` | `MeetingCompanionComponents.swift` | Material on the panel radius with a hairline, for the live meeting panel and toast |
@@ -78,9 +90,9 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   Transcription, Models, Audio; Meetings, Shortcuts; Integrations, Permissions). The window
   title is the page title. `SettingsRouter.shared.show(_:)` selects a page.
 - **Main window:** follows Settings. The sidebar has the same untitled groups (Library, Modes,
-  Agents, Tools), `SidebarItem` rows and column width; the window title is the page title, with
+  Tools), `SidebarItem` rows and column width; the window title is the page title, with
   no toolbar subtitle. Pages are `SettingsPage` forms (Dictation, Command, Vocabulary, Compare)
-  or a list and detail split (History, Meetings, Hermes): list rows are one line of text plus
+  or a list and detail split (History, Meetings): list rows are one line of text plus
   one muted metadata line, the detail has a `pageTitle` heading, one or two labelled actions and
   an `ellipsis.circle` menu for the rest, and text on `CardSurface` cards.
 - **Meetings:** the list is grouped by day, each row a title plus one metadata line. The meeting
@@ -88,7 +100,7 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   meetings with notes.
 - **Floating overlays:** the streaming preview draws from `OverlayPalette` (a dark surface that
   sits over any app). The dictation recording bar (`WonderWhisper/RecordingBar/`) keeps its own
-  light and dark palette in `RecordingBarPalette` over system blur. The Hermes response panel and the live meeting panel
+  light and dark palette in `RecordingBarPalette` over system blur. The Beeper response panel and the live meeting panel
   are system material on `Radius.panel` with token type and spacing. The live meeting header
   keeps the title on the controls row when it fits and gives it its own row otherwise, so the
   meeting name is whole at the 300 pt minimum.
@@ -105,8 +117,8 @@ TEST_RUNNER_WW_RENDER_DIR=/path/to/out xcodebuild -project WonderWhisper.xcodepr
 ```
 
 `renderMainWindow` (in the same suite) renders every main-window page at the default
-(1100 × 720) and minimum (780 × 500) sizes with made-up history, vocabulary and Hermes
-sessions, beside the Settings window. `renderOverlays` and `LiveMeetingRenderTests` render the floating overlays
+(1100 × 720) and minimum (780 × 500) sizes with made-up history and vocabulary,
+beside the Settings window. `renderOverlays` and `LiveMeetingRenderTests` render the floating overlays
 and each live meeting tab at its default and minimum sizes, with made-up data and no overlay
 controller running.
 
