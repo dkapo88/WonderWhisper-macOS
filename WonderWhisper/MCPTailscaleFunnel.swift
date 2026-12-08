@@ -113,6 +113,8 @@ enum MCPFunnelError: Error, Equatable, Sendable {
   case conflict(hostname: String)
   case commandFailed(String)
   case notConfirmed
+  /// The listener went away (or public access was turned off) before Funnel launched.
+  case cancelled
 
   var message: String {
     switch self {
@@ -128,6 +130,8 @@ enum MCPFunnelError: Error, Equatable, Sendable {
       return detail.isEmpty ? "The tailscale command failed." : detail
     case .notConfirmed:
       return "Tailscale didn't confirm the change. Check `tailscale funnel status`."
+    case .cancelled:
+      return "Public access was turned off before Funnel started."
     }
   }
 }
@@ -200,7 +204,12 @@ struct MCPTailscaleFunnel: Sendable {
 
   /// Starts a foreground Funnel for the MCP port and waits until Tailscale says it is public.
   /// A persistent route to the port is removed first; one for something else is a conflict.
-  func start(port: Int) async -> Result<MCPFunnelSession, MCPFunnelError> {
+  /// The Funnel process is launched through `slot`, and only while `ticket` is still open: once
+  /// the listener goes away the slot is closed, so a start already under way never publishes
+  /// the port afterwards.
+  func start(
+    port: Int, in slot: MCPFunnelSessionSlot, ticket: Int
+  ) async -> Result<MCPFunnelSession, MCPFunnelError> {
     switch await readState(port: port) {
     case let .success(.unavailable(reason)):
       return .failure(.unavailable(reason))
@@ -217,30 +226,46 @@ struct MCPTailscaleFunnel: Sendable {
           let hostname else {
       return .failure(.notConfirmed)
     }
-    guard let executable,
-          let process = runner.launch(executable, Self.foregroundArguments(port: port)) else {
+    guard let executable else { return .failure(.unavailable(Self.notInstalled)) }
+    let launched = slot.launch(ticket: ticket) {
+      runner.launch(executable, Self.foregroundArguments(port: port))
+        .map { MCPFunnelSession(hostname: hostname, process: $0) }
+    }
+    let session: MCPFunnelSession
+    switch launched {
+    case .closed:
+      return .failure(.cancelled)
+    case .failed:
       return .failure(.unavailable("Couldn't run the tailscale command."))
+    case let .launched(started):
+      session = started
     }
     let deadline = Date().addingTimeInterval(startTimeout)
     while true {
-      let output = process.output
+      let output = session.output
       if Self.isNotEnabled(output) {
-        await process.stop()
+        await Self.discard(session, from: slot)
         return .failure(.notEnabled)
       }
       if output.lowercased().contains("available on the internet") {
-        return .success(MCPFunnelSession(hostname: hostname, process: process))
+        return .success(session)
       }
-      if !process.isRunning {
+      if !session.isRunning {
+        _ = slot.take(ifCurrent: session)
         return .failure(Self.failure(of: MCPProcessResult(exitCode: 1, output: output))
           ?? .commandFailed("Tailscale Funnel stopped."))
       }
       if Date().isOnOrAfter(deadline) {
-        await process.stop()
+        await Self.discard(session, from: slot)
         return .failure(.commandFailed("Tailscale Funnel didn't start in time."))
       }
       try? await Task.sleep(nanoseconds: 50_000_000)
     }
+  }
+
+  private static func discard(_ session: MCPFunnelSession, from slot: MCPFunnelSessionSlot) async {
+    _ = slot.take(ifCurrent: session)
+    await session.stop()
   }
 
   /// Removes a persistent Funnel route to the MCP port. Does nothing when none exists, so a
@@ -377,6 +402,8 @@ final class MCPFunnelSession: @unchecked Sendable {
   }
 
   var isRunning: Bool { process.isRunning }
+
+  var output: String { process.output }
 
   func onExit(_ handler: @escaping @Sendable () -> Void) {
     process.setExitHandler(handler)

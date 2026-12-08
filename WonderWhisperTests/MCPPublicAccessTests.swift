@@ -135,29 +135,63 @@ struct MCPPublicAccessTests {
     #expect(fake.funnelPort == 7373)
   }
 
+  @Test func aClosedOrReopenedSlotRefusesToLaunch() {
+    let slot = MCPFunnelSessionSlot()
+    var launches = 0
+    let make: () -> MCPFunnelSession? = {
+      launches += 1
+      return MCPFunnelSession(hostname: FakeTailscale.hostname,
+                              process: FakeFunnelProcess(output: "", target: "t"))
+    }
+    let stale = slot.open()
+    _ = slot.close()
+    guard case .closed = slot.launch(ticket: stale, make) else {
+      Issue.record("A closed slot must not launch")
+      return
+    }
+    let fresh = slot.open()
+    guard case .closed = slot.launch(ticket: stale, make) else {
+      Issue.record("An older ticket must not launch after a reopen")
+      return
+    }
+    guard case let .launched(session) = slot.launch(ticket: fresh, make) else {
+      Issue.record("An open ticket launches")
+      return
+    }
+    #expect(launches == 1)
+    #expect(slot.current === session)
+    #expect(slot.close() === session)
+    #expect(slot.current == nil)
+  }
+
   @Test func theWatchdogEndsTheProgramWhenItsPipeCloses() async throws {
     // A real child under the real watchdog, with /bin/sleep standing in for tailscale.
     let process = try #require(MCPWatchedProcess(
-      executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"]
+      executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["600"]
     ))
     try await Task.sleep(nanoseconds: 200_000_000)
     #expect(process.isRunning)
     let ended = MCPTestFlag()
     process.setExitHandler { ended.set() }
-    let start = Date()
+    // Left alone the program runs for 10 minutes; the wide margin keeps a stalled test machine
+    // from failing this, while still proving the watchdog ended it.
+    let deadline = Date().addingTimeInterval(60)
     process.stopNow()
-    for _ in 0..<50 where process.isRunning {
+    while process.isRunning, !Date().isOnOrAfter(deadline) {
       try await Task.sleep(nanoseconds: 100_000_000)
     }
     #expect(!process.isRunning)
-    #expect(Date().timeIntervalSince(start) < 5)
+    for _ in 0..<100 where !ended.isSet {
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
     #expect(ended.isSet)
 
     // Arguments reach the program as they are, never through the shell.
     let echo = try #require(MCPWatchedProcess(
       executable: URL(fileURLWithPath: "/bin/echo"), arguments: ["$HOME;", "`id`"]
     ))
-    for _ in 0..<50 where echo.isRunning {
+    let echoDeadline = Date().addingTimeInterval(60)
+    while echo.isRunning, !Date().isOnOrAfter(echoDeadline) {
       try await Task.sleep(nanoseconds: 100_000_000)
     }
     try await Task.sleep(nanoseconds: 200_000_000)
@@ -504,6 +538,63 @@ struct MCPPublicAccessControllerTests {
     await controller.waitForPublicAccessWork()
     #expect(!controller.publicAccess.isOn)
     #expect(!fake.calls.contains(MCPTailscaleFunnel.foregroundArguments(port: controller.port)))
+    #expect(fake.process == nil)
+  }
+
+  @Test func aStartUnderWayNeverLaunchesFunnelOnceTheServerIsOff() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await start(controller)
+    // Tailscale is slow to answer, so the start is still checking state when the server stops.
+    fake.statusDelay = 0.2
+    controller.turnOnPublicAccess()
+    controller.setEnabled(false)
+    await controller.waitForPublicAccessWork()
+    #expect(!controller.publicAccess.isOn)
+    #expect(!fake.calls.contains(MCPTailscaleFunnel.foregroundArguments(port: controller.port)))
+    #expect(fake.process == nil)
+  }
+
+  @Test func theListenerStaysBoundUntilFunnelHasEnded() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await start(controller)
+    let port = controller.port
+    fake.stopDelay = 0.5
+    controller.turnOnPublicAccess()
+    await controller.waitForPublicAccessWork()
+    #expect(controller.publicAccess.isOn)
+
+    controller.setEnabled(false)
+    // Funnel is still ending: the port stays ours, so no other program can take it.
+    #expect(fake.process != nil)
+    let early = MCPRawHTTP.occupy(port: port)
+    if let early { close(early) }
+    #expect(early == nil)
+
+    await controller.waitForRetiredListeners()
+    #expect(fake.process == nil)
+    var holder: Int32?
+    for _ in 0..<100 {
+      holder = MCPRawHTTP.occupy(port: port)
+      if holder != nil { break }
+      try? await Task.sleep(nanoseconds: 20_000_000)
+    }
+    if let holder { close(holder) }
+    #expect(holder != nil)
+
+    // Turning the server back on during that window starts it once the old listener is gone.
+    fake.stopDelay = 0.3
+    await start(controller)
+    controller.turnOnPublicAccess()
+    await controller.waitForPublicAccessWork()
+    #expect(controller.publicAccess.isOn)
+    controller.restart()
+    await controller.waitForRetiredListeners()
+    await waitUntil { controller.status == .running(port: port) }
+    #expect(controller.status == .running(port: port))
     #expect(fake.process == nil)
   }
 

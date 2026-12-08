@@ -85,6 +85,10 @@ final class MCPServerController: ObservableObject {
   private var funnelGeneration = 0
   private var gate: MCPRequestGate?
   private var server: MCPHTTPServer?
+  /// Listeners kept bound until the Funnel that forwarded to them has ended, so Funnel never
+  /// points at a free port another program could take.
+  private var retiringServers: [MCPHTTPServer] = []
+  private var startWhenRetired = false
   private var generation = 0
 
   init(
@@ -305,10 +309,12 @@ final class MCPServerController: ObservableObject {
     publicAccess = .working(turningOn: true)
     let port = self.port
     let sessions = self.sessions
+    // Launching is allowed only until the listener goes away (see `stopServer()`).
+    let ticket = sessions.open()
     runFunnelTask { funnel in
-      let result = await funnel.start(port: port)
-      // Held at once, so a Turn Off queued meanwhile stops it even if this result is dropped.
-      if case let .success(session) = result { sessions.replace(with: session) }
+      // The session is held in `sessions` from launch, so a Turn Off queued meanwhile stops it
+      // even if this result is dropped.
+      let result = await funnel.start(port: port, in: sessions, ticket: ticket)
       return {
         switch result {
         case let .success(session):
@@ -429,7 +435,15 @@ final class MCPServerController: ObservableObject {
   /// it too, through the watchdog.)
   func endPublicAccessForQuit() {
     allowPublicRequests(false)
-    sessions.take()?.stopNow()
+    sessions.close()?.stopNow()
+  }
+
+  /// The listener has already gone (it failed): end Funnel at once and let no start under way
+  /// launch it.
+  private func endPublicAccessWithoutListener() {
+    allowPublicRequests(false)
+    sessions.close()?.stopNow()
+    turnOffPublicAccessIfOn()
   }
 
   private func apply(funnelState state: MCPFunnelState, port: Int) {
@@ -466,6 +480,13 @@ final class MCPServerController: ObservableObject {
   }
 
   private func startServer() {
+    guard retiringServers.isEmpty else {
+      // The old listener may still hold this port; start once it is gone.
+      startWhenRetired = true
+      status = .starting
+      return
+    }
+    startWhenRetired = false
     loadToken()
     let gate = MCPRequestGate(policy: hostPolicy, authenticator: authenticator,
                               limiter: limiter, publicLimiter: publicLimiter,
@@ -489,12 +510,45 @@ final class MCPServerController: ObservableObject {
     server.start()
   }
 
+  /// Stops the listener. Funnel must not outlive it: launching is closed at once, and when a
+  /// Funnel is running the listener stays bound (refusing public requests) until that Funnel
+  /// has ended, so the port is never published while it is free.
   private func stopServer() {
     generation += 1
-    server?.stop()
+    startWhenRetired = false
+    allowPublicRequests(false)
+    let session = sessions.close()
+    let old = server
     server = nil
     gate = nil
     status = .stopped
+    guard let old else {
+      session?.stopNow()
+      return
+    }
+    guard let session else {
+      old.stop()
+      return
+    }
+    retiringServers.append(old)
+    Task.detached(priority: .userInitiated) { [weak self] in
+      await session.stop()
+      await MainActor.run {
+        old.stop()
+        guard let self else { return }
+        self.retiringServers.removeAll { $0 === old }
+        if self.retiringServers.isEmpty, self.startWhenRetired, self.isEnabled {
+          self.startServer()
+        }
+      }
+    }
+  }
+
+  /// Waits until every retiring listener is released, for tests.
+  func waitForRetiredListeners() async {
+    while !retiringServers.isEmpty {
+      try? await Task.sleep(nanoseconds: 20_000_000)
+    }
   }
 
   private func apply(_ state: MCPHTTPServer.State) {
@@ -512,17 +566,17 @@ final class MCPServerController: ObservableObject {
       server = nil
       gate = nil
       // Another program has the port: Funnel must not publish it.
-      turnOffPublicAccessIfOn()
+      endPublicAccessWithoutListener()
     case let .failed(.invalidPort(port)):
       status = .failed("Port \(port) is not valid.")
       server = nil
       gate = nil
-      turnOffPublicAccessIfOn()
+      endPublicAccessWithoutListener()
     case let .failed(.other(message)):
       status = .failed(message)
       server = nil
       gate = nil
-      turnOffPublicAccessIfOn()
+      endPublicAccessWithoutListener()
     }
   }
 }
@@ -534,13 +588,46 @@ final class MCPFunnelSessionSlot: @unchecked Sendable {
 
   var current: MCPFunnelSession? { lock.withLock { session } }
 
-  /// Holds a new session, stopping any older one.
-  func replace(with newSession: MCPFunnelSession) {
-    let old: MCPFunnelSession? = lock.withLock {
-      defer { session = newSession }
+  private var ticket = 0
+  private var isOpen = false
+
+  enum Launch {
+    /// The slot was closed (the listener went away) or reopened since the ticket was issued.
+    case closed
+    case failed
+    case launched(MCPFunnelSession)
+  }
+
+  /// Allows one more launch, for a Turn On. Earlier tickets stop working.
+  func open() -> Int {
+    lock.withLock {
+      ticket += 1
+      isOpen = true
+      return ticket
+    }
+  }
+
+  /// Refuses every launch until the next `open()`, and hands back the running session.
+  func close() -> MCPFunnelSession? {
+    lock.withLock {
+      ticket += 1
+      isOpen = false
+      defer { session = nil }
       return session
     }
-    if let old, old !== newSession { old.stopNow() }
+  }
+
+  /// Launches and holds a session, but only while `ticket` is open. The check and the launch
+  /// happen under one lock, so a `close()` can never slip between them.
+  func launch(ticket: Int, _ make: () -> MCPFunnelSession?) -> Launch {
+    let (result, old): (Launch, MCPFunnelSession?) = lock.withLock {
+      guard isOpen, ticket == self.ticket else { return (.closed, nil) }
+      guard let started = make() else { return (.failed, nil) }
+      defer { session = started }
+      return (.launched(started), session)
+    }
+    old?.stopNow()
+    return result
   }
 
   func take() -> MCPFunnelSession? {

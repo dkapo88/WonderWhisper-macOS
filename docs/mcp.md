@@ -143,6 +143,10 @@ How it works:
   only the app can write to, and the path and port are passed to it as arguments, never as
   script text. So after a quit or crash no route points at the freed port for another program
   to take. Turn Off ends the process.
+- **Funnel never outlives the listener.** When the server is turned off, its port changes or it
+  fails, a Turn On still under way can no longer launch Funnel. While a Funnel is running, the
+  old listener stays bound (refusing public requests) until that Funnel has ended, and a
+  restart on the same port waits for it.
 - **Persistent routes are removed, never trusted.** A `--bg` Funnel to the MCP port (set up by
   hand, for example) would outlive the app. When the app finds one, it removes it with
   `tailscale funnel --https=443 off`. Status checks run `tailscale status --json` and
