@@ -28,7 +28,7 @@ struct SettingsWindowTests {
 
   @Test func settingsNoticeClassifiesSaveAndFailureMessages() {
     #expect(SettingsNotice.kind(for: "Groq API key saved.") == .ok)
-    #expect(SettingsNotice.kind(for: "Beeper Desktop API reachable and token accepted.") == .ok)
+    #expect(SettingsNotice.kind(for: "Local server is ready.") == .ok)
     #expect(SettingsNotice.kind(for: "Could not save Soniox API key: denied") == .error)
     #expect(SettingsNotice.kind(for: "Groq API keys should start with gsk_ and must not include spaces or extra text.") == .error)
     #expect(SettingsNotice.kind(for: "That shortcut is already assigned to Hermes.") == .error)
