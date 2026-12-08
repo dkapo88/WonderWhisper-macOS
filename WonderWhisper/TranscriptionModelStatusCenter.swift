@@ -27,6 +27,7 @@ final class TranscriptionModelStatusCenter: ObservableObject {
   @Published private(set) var downloadFailures: [LocalTranscriptionModel: String] = [:]
   @Published private(set) var parakeetRuntime = ParakeetRuntimeSnapshot()
   @Published private(set) var qwenRuntime = QwenRuntimeSnapshot()
+  @Published private(set) var cohereNanoRuntime = CohereNanoRuntimeSnapshot()
   /// Bumped when files may have changed on disk, so views re-read presence.
   @Published private(set) var diskRevision = 0
 
@@ -62,7 +63,8 @@ final class TranscriptionModelStatusCenter: ObservableObject {
       download: downloads[model],
       downloadFailure: downloadFailures[model],
       runtime: visibleRuntime(for: model),
-      qwen: visibleQwenRuntime
+      qwen: visibleQwenRuntime,
+      cohereNano: cohereNanoRuntime
     )
   }
 
@@ -118,18 +120,26 @@ final class TranscriptionModelStatusCenter: ObservableObject {
     if snapshot.loaded || loadedSinceFailure { downloadFailures[.qwen] = nil }
   }
 
+  /// What the shared Cohere Nano provider reports (read while Settings shows it).
+  func apply(_ snapshot: CohereNanoRuntimeSnapshot) {
+    guard snapshot != cohereNanoRuntime else { return }
+    cohereNanoRuntime = snapshot
+    if snapshot.loaded { downloadFailures[.cohereNano] = nil }
+  }
+
   func refreshDisk() { diskRevision += 1 }
 
   // MARK: - Downloads
 
   /// Starts downloading `model` unless it is already downloading. Each model has its own
   /// operation, so switching the selection mid-download never relabels another model.
-  func download(_ model: LocalTranscriptionModel) {
+  /// `replacing` is Cohere Nano's explicit Download again. Its Retry never replaces files.
+  func download(_ model: LocalTranscriptionModel, replacing: Bool = false) {
     guard downloads[model] == nil, Self.isLinked(model), Self.unsupportedReason(model) == nil else {
       return
     }
-    let force: Bool
-    if case .loadFailed = status(for: model) { force = true } else { force = false }
+    var force = replacing
+    if model != .cohereNano, case .loadFailed = status(for: model) { force = true }
     let operation = DownloadOperation(id: UUID(), progress: nil)
     downloads[model] = operation
     downloadFailures[model] = nil
@@ -170,6 +180,7 @@ final class TranscriptionModelStatusCenter: ObservableObject {
     switch model {
     case .parakeet(let kind): failureMaskedThrough[kind] = parakeetRuntime.sequence
     case .qwen: qwenFailureMaskedThrough = qwenRuntime.loadsStarted
+    case .cohereNano: cohereNanoRuntime.failure = nil
     }
     onDownloadFinished?(model)
   }
@@ -180,6 +191,7 @@ final class TranscriptionModelStatusCenter: ObservableObject {
     switch model {
     case .parakeet: return ParakeetManager.isLinked
     case .qwen: return QwenASRManager.isLinked
+    case .cohereNano: return CohereNanoTranscriptionProvider.isLinked
     }
   }
 
@@ -192,6 +204,7 @@ final class TranscriptionModelStatusCenter: ObservableObject {
     switch model {
     case .parakeet(let kind): return ParakeetManager.modelsPresent(for: kind)
     case .qwen: return QwenASRManager.modelsPresent()
+    case .cohereNano: return CohereNanoTranscriptionProvider.modelsPresent()
     }
   }
 
@@ -224,6 +237,10 @@ final class TranscriptionModelStatusCenter: ObservableObject {
       #else
       throw QwenASRError.frameworkMissing
       #endif
+    case .cohereNano:
+      try await CohereNanoTranscriptionProvider.installOrReload(replacing: force) {
+        try await CohereNanoTranscriptionProvider.download(progress: progress)
+      }
     }
   }
 

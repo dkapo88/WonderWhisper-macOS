@@ -40,10 +40,15 @@ struct TranscriptionSettingsPane: View {
       qwenSection
     }
     .task(id: choice.localModel) {
-      // Qwen's runtime owns its loaded and health state; re-read it while Settings shows Qwen.
-      guard choice.localModel == .qwen else { return }
+      // Qwen's and Cohere Nano's runtimes own their loaded state; re-read it while Settings
+      // shows that model.
+      guard choice.localModel == .qwen || choice.localModel == .cohereNano else { return }
       while !Task.isCancelled {
-        vm.modelStatus.apply(await QwenASRRuntime.shared.statusSnapshot())
+        if choice.localModel == .qwen {
+          vm.modelStatus.apply(await QwenASRRuntime.shared.statusSnapshot())
+        } else {
+          vm.modelStatus.apply(await CohereNanoTranscriptionProvider.shared.statusSnapshot())
+        }
         try? await Task.sleep(nanoseconds: 1_000_000_000)
       }
     }
@@ -101,7 +106,8 @@ struct TranscriptionSettingsPane: View {
         LocalModelStatusRow(model: model, status: vm.modelStatus, language: vm.transcriptionLanguage)
       }
 
-      if choice.parakeetModel != nil || choice.localModel == .qwen {
+      if choice.parakeetModel != nil || choice.localModel == .qwen
+        || choice.localModel == .cohereNano {
         Picker(selection: $keepModelInMemory) {
           ForEach(ParakeetKeepInMemory.allCases) { option in
             Text(option.title).tag(option.rawValue)
@@ -122,7 +128,7 @@ struct TranscriptionSettingsPane: View {
       } label: {
         SettingsRowLabel(
           title: "Language",
-          subtitle: "For Grok STT and Qwen.",
+          subtitle: "For Grok STT, Qwen and Cohere Nano.",
           info: "Auto-detect sends no language hint."
         )
       }

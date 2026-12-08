@@ -487,8 +487,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/FluidInference/FluidAudio";
 			requirement = {
-				kind = exactVersion;
-				version = 0.18.5;
+				kind = revision;
+				revision = 5ce731476a5e815c42635ea79e58bf37642fcb5c;
 			};
 		};
 		0AE740522E69E14A007001CC /* XCRemoteSwiftPackageReference "Sparkle" */ = {
