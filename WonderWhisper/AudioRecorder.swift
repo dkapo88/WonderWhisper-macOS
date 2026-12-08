@@ -219,11 +219,6 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
         return url
     }
 
-    // Wait until AVAudioRecorder flushes and finishes writing before returning the URL
-    func stopRecordingAndWait() async -> URL? {
-        await stopRecordingAndWaitForFinish().url
-    }
-
     /// Stops and waits for `AVAudioRecorder` to finish writing. `finishedSuccessfully` is true
     /// only when its finish delegate reported success; the safety timeout reports false.
     func stopRecordingAndWaitForFinish() async -> DictationCaptureStop {

@@ -127,8 +127,6 @@ final class TranscriptionModelStatusCenter: ObservableObject {
     if snapshot.loaded { downloadFailures[.cohereNano] = nil }
   }
 
-  func refreshDisk() { diskRevision += 1 }
-
   // MARK: - Downloads
 
   /// Starts downloading `model` unless it is already downloading. Each model has its own
