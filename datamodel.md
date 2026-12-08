@@ -923,7 +923,9 @@ fields and sets the local files' modification date to `modifiedAt`.
 Rules: newer `modifiedAt` wins per record; a tombstone always wins, also against unresolved
 iCloud conflict versions of a file (the winner is written as the current file before the other
 versions are resolved). A file iCloud has not downloaded yet (`.<uuid>.lzfse.icloud`) is left
-alone, cached state included, until it arrives. A download is skipped and retried when the local
+alone, cached state included, until it arrives; so is a file this Mac can't read. Uploads check
+the current cloud file inside the same coordinated write (`NSFileCoordinator`, `.forMerging`) and
+never replace a tombstone or a newer edit. A download is skipped and retried when the local
 file changed during the pass. A meeting with a transcript but no local audio (recorded on another
 Mac) can't be resumed on this Mac. History syncs only the newest
 `history.maxEntries` records over local and cloud together; cloud files outside that window are
@@ -935,7 +937,9 @@ discarding or with unsaved edits.
 Per-Mac state lives in `HermesWhisper/Sync/history-state.json` and `meetings-state.json`
 (`RecordSyncState`): `known` (record id → agreed `modifiedAt`), `cloud` (id → file date,
 `modifiedAt`, `deleted`; files are re-read only when their date changes) and `pendingDeletes`
-(user deletes not yet written as tombstones).
+(user deletes not yet written as tombstones) and `hashes` (id → SHA-256 of the synced fields
+last agreed, JSON with sorted keys and ISO 8601 dates). A local file date that moved without a
+change to those fields (an export path, audio) never uploads.
 
 ### Keychain Storage
 

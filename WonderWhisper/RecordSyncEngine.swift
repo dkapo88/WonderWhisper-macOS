@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OSLog
 
@@ -44,6 +45,9 @@ struct RecordSyncState: Codable, Equatable {
   var cloud: [String: CloudEntry] = [:]
   /// User deletes not yet written to the cloud as tombstones.
   var pendingDeletes: [String: Date] = [:]
+  /// Hash of the synced fields last agreed per id: a re-save that changes only local fields
+  /// (an export path, audio) moves the file date but must not upload.
+  var hashes: [String: String] = [:]
 }
 
 struct RecordSyncSummary: Equatable, Sendable {
@@ -104,7 +108,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
           id: id, modifiedAt: deletedAt, deleted: true, record: nil
         )
         do {
-          let fileDate = try cloud.write(Self.encode(tombstone), to: Self.fileName(id))
+          let fileDate = try cloud.write(Self.encode(tombstone), to: Self.fileName(id), unless: nil)
+            ?? .distantPast
           state.cloud[key] = .init(fileDate: fileDate, modifiedAt: deletedAt, deleted: true)
         } catch {
           summary.failures += 1
@@ -142,7 +147,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       switch (localDate, cloudEntry) {
       case let (localDate?, cloudEntry?):
         if localDate.timeIntervalSince(cloudEntry.modifiedAt) > Self.tolerance {
-          await upload(id, modifiedAt: localDate, summary: &summary)
+          await upload(id, modifiedAt: localDate, cloudEntry: cloudEntry, fetched: &fetched,
+                       summary: &summary)
         } else if cloudEntry.modifiedAt.timeIntervalSince(localDate) > Self.tolerance {
           await download(id, entry: cloudEntry, expected: localDate, fetched: &fetched,
                          summary: &summary)
@@ -154,7 +160,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
         // window. Uploading it again would loop between Macs with different limits.
         if let agreed = state.known[key],
            abs(localDate.timeIntervalSince(agreed)) <= Self.tolerance { continue }
-        await upload(id, modifiedAt: localDate, summary: &summary)
+        await upload(id, modifiedAt: localDate, cloudEntry: nil, fetched: &fetched,
+                     summary: &summary)
       case let (nil, cloudEntry?):
         if state.known[key] == nil {
           await download(id, entry: cloudEntry, expected: nil, fetched: &fetched,
@@ -192,13 +199,17 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       guard let winner = Self.winner(versions) else {
         Logger(subsystem: AppConfig.bundleIdentifier, category: "RecordSync")
           .error("Skipped unreadable cloud record \(name, privacy: .public)")
+        downloading.insert(id) // unknown content: never overwrite it
         continue
       }
       var date = fileDate
       if versions.count > 1 {
         // Make the winner the current file before dropping the losing versions.
         if winner.modifiedAt != versions[0].modifiedAt || winner.deleted != versions[0].deleted {
-          guard let written = try? cloud.write(Self.encode(winner), to: name) else { continue }
+          guard let encoded = try? Self.encode(winner),
+                let written = try? cloud.write(encoded, to: name, unless: {
+                  Self.supersedes($0, winner)
+                }) else { continue }
           date = written
         }
         cloud.resolveConflicts(name)
@@ -210,6 +221,24 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       state.cloud.removeValue(forKey: key)
     }
     return (fetched, downloading)
+  }
+
+  /// True when the cloud file now holds something `incoming` must not replace: a tombstone, a
+  /// newer edit, or content this Mac can't read.
+  static func supersedes(_ current: Data, _ incoming: RecordSyncEnvelope<Local.Record>) -> Bool {
+    if incoming.deleted { return false }
+    guard let existing = try? decode(current) else { return true }
+    return existing.deleted
+      || existing.modifiedAt.timeIntervalSince(incoming.modifiedAt) > tolerance
+  }
+
+  /// Hash of exactly the fields that travel (dates at the second, as meetings are saved).
+  static func contentHash(_ record: Local.Record) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    encoder.dateEncodingStrategy = .iso8601
+    guard let data = try? encoder.encode(record) else { return "" }
+    return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
   }
 
   /// A tombstone beats any edit, whatever the clocks say; otherwise the newest edit wins.
@@ -232,13 +261,35 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     return Set(newest.prefix(max(0, limit)).map(\.key))
   }
 
-  private func upload(_ id: UUID, modifiedAt: Date, summary: inout RecordSyncSummary) async {
+  private func upload(
+    _ id: UUID,
+    modifiedAt: Date,
+    cloudEntry: RecordSyncState.CloudEntry?,
+    fetched: inout [UUID: RecordSyncEnvelope<Local.Record>],
+    summary: inout RecordSyncSummary
+  ) async {
+    let key = id.uuidString
     guard let record = await local.read(id) else { return }
+    let hash = Self.contentHash(record)
+    if hash == state.hashes[key] {
+      // Only local fields changed here. Take a newer edit from another Mac, if any.
+      if let cloudEntry, let agreed = state.known[key],
+         cloudEntry.modifiedAt.timeIntervalSince(agreed) > Self.tolerance {
+        await download(id, entry: cloudEntry, expected: modifiedAt, fetched: &fetched,
+                       summary: &summary)
+      }
+      return
+    }
     let envelope = RecordSyncEnvelope(id: id, modifiedAt: modifiedAt, deleted: false, record: record)
     do {
-      let fileDate = try cloud.write(Self.encode(envelope), to: Self.fileName(id))
-      state.cloud[id.uuidString] = .init(fileDate: fileDate, modifiedAt: modifiedAt, deleted: false)
-      state.known[id.uuidString] = modifiedAt
+      // Checked inside the coordinated write: a tombstone or newer edit that reached the cloud
+      // since this pass read it is never overwritten; the next pass picks it up.
+      guard let fileDate = try cloud.write(
+        Self.encode(envelope), to: Self.fileName(id), unless: { Self.supersedes($0, envelope) }
+      ) else { return }
+      state.cloud[key] = .init(fileDate: fileDate, modifiedAt: modifiedAt, deleted: false)
+      state.known[key] = modifiedAt
+      state.hashes[key] = hash
       summary.uploaded += 1
     } catch {
       summary.failures += 1
@@ -259,6 +310,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     guard await local.write(record, id: id, modifiedAt: entry.modifiedAt, expected: expected)
     else { return }
     state.known[id.uuidString] = entry.modifiedAt
+    state.hashes[id.uuidString] = Self.contentHash(record)
     summary.downloaded += 1
   }
 

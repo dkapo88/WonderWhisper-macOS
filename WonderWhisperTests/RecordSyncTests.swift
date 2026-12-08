@@ -57,8 +57,11 @@ struct RecordSyncTests {
 
     func current(_ name: String) -> Data? { lock.withLock { files[name]?.data } }
 
-    func write(_ data: Data, to name: String) throws -> Date {
+    func write(
+      _ data: Data, to name: String, unless superseded: ((Data) -> Bool)?
+    ) throws -> Date? {
       try lock.withLock {
+        if let superseded, let current = files[name]?.data, superseded(current) { return nil }
         if let remaining = writesBeforeFailure {
           guard remaining > 0 else { throw CocoaError(.fileWriteOutOfSpace) }
           writesBeforeFailure = remaining - 1
@@ -83,6 +86,8 @@ struct RecordSyncTests {
     var limit: Int?
     /// Runs inside `write` before its check, standing in for a local edit landing mid-pass.
     var beforeWrite: (() -> Void)?
+    /// Runs inside `read`, standing in for another Mac writing while this pass reads.
+    var duringRead: (() -> Void)?
 
     var notes: [UUID: String] { lock.withLock { records.mapValues(\.note.text) } }
 
@@ -96,7 +101,10 @@ struct RecordSyncTests {
 
     func list() async -> [UUID: Date]? { lock.withLock { records.mapValues(\.date) } }
     func windowLimit() async -> Int? { lock.withLock { limit } }
-    func read(_ id: UUID) async -> Note? { lock.withLock { records[id]?.note } }
+    func read(_ id: UUID) async -> Note? {
+      duringRead?()
+      return lock.withLock { records[id]?.note }
+    }
 
     func write(_ record: Note, id: UUID, modifiedAt: Date, expected: Date?) async -> Bool {
       beforeWrite?()
@@ -331,7 +339,7 @@ struct RecordSyncTests {
     let editedName = RecordSyncEngine<FakeMac>.fileName(edited)
     let deletedName = RecordSyncEngine<FakeMac>.fileName(deleted)
     cloud.addConflict(editedName, try envelope(edited, "newer edit", at: 300))
-    _ = try cloud.write(try envelope(deleted, "edited after", at: 400), to: deletedName)
+    _ = try cloud.write(try envelope(deleted, "edited after", at: 400), to: deletedName, unless: nil)
     cloud.addConflict(deletedName, try envelope(deleted, nil, at: 200))
 
     _ = try await syncA.sync()
@@ -428,6 +436,68 @@ struct RecordSyncTests {
     #expect(cloud.names.isEmpty)
   }
 
+  @Test func unreadableCloudFilesAreNeverOverwritten() async throws {
+    let cloud = FakeCloud()
+    let mac = FakeMac()
+    let id = UUID()
+    mac.put(id, "original", at: 100)
+    let sync = engine(mac, cloud)
+    _ = try await sync.sync()
+    let name = RecordSyncEngine<FakeMac>.fileName(id)
+    _ = try cloud.write(Data("written by a newer version".utf8), to: name, unless: nil)
+    mac.put(id, "local edit", at: 200)
+    #expect(try await sync.sync().uploaded == 0)
+    #expect(cloud.current(name) == Data("written by a newer version".utf8))
+  }
+
+  @Test func aTombstoneArrivingDuringUploadIsKept() async throws {
+    let cloud = FakeCloud()
+    let macA = FakeMac(), macB = FakeMac()
+    let id = UUID()
+    macA.put(id, "original", at: 100)
+    let syncA = engine(macA, cloud), syncB = engine(macB, cloud)
+    _ = try await syncA.sync()
+    _ = try await syncB.sync()
+
+    // B's delete lands in the cloud while A is reading its own edit to upload.
+    macA.put(id, "edit on A", at: 300)
+    macB.drop(id)
+    macA.duringRead = {
+      let name = RecordSyncEngine<FakeMac>.fileName(id)
+      _ = try? cloud.write(try! self.envelope(id, nil, at: 200), to: name, unless: nil)
+    }
+    #expect(try await syncA.sync().uploaded == 0)
+    macA.duringRead = nil
+    _ = try await syncA.sync()
+    #expect(macA.notes.isEmpty)
+    let fresh = FakeMac()
+    _ = try await engine(fresh, cloud).sync()
+    #expect(fresh.notes.isEmpty)
+  }
+
+  @Test func onlyRealEditsUpload() async throws {
+    let cloud = FakeCloud()
+    let macA = FakeMac(), macB = FakeMac()
+    let id = UUID()
+    macA.put(id, "original", at: 100)
+    let syncA = engine(macA, cloud), syncB = engine(macB, cloud)
+    _ = try await syncA.sync()
+    _ = try await syncB.sync()
+
+    macA.put(id, "real edit on A", at: 150)
+    _ = try await syncA.sync()
+    // B re-saves its older copy for a local reason (an export): newer date, same synced fields.
+    macB.put(id, "original", at: 200)
+    let passB = try await syncB.sync()
+    #expect(passB.uploaded == 0)
+    #expect(macB.notes[id] == "real edit on A")
+    // A real edit on B still uploads.
+    macB.put(id, "real edit on B", at: 300)
+    #expect(try await syncB.sync().uploaded == 1)
+    _ = try await syncA.sync()
+    #expect(macA.notes[id] == "real edit on B")
+  }
+
   // MARK: - File adapters
 
   private func temporaryDirectory() throws -> URL {
@@ -500,6 +570,12 @@ struct RecordSyncTests {
       .historyDirectory.appendingPathComponent("entries/\(id).json")))
     #expect(rawA.output == "edited on B")
     #expect(rawA.audioFilename == audio.lastPathComponent)
+    // A local-only change (screenshot metadata) with a newer date doesn't upload.
+    var localOnly = rawA
+    localOnly.screenImageWidth = 640
+    let entryA = macA.historyDirectory.appendingPathComponent("entries/\(id).json")
+    try JSONEncoder().encode(localOnly).write(to: entryA)
+    #expect(try await syncA.sync().uploaded == 0)
 
     // A delete on B removes A's entry and its audio.
     #expect(await macB.remove(id))
@@ -515,7 +591,8 @@ struct RecordSyncTests {
     defer { try? FileManager.default.removeItem(at: root) }
     let folder = RecordSyncFolder(directory: root.appendingPathComponent("History"), iCloudRoot: root)
     #expect(folder.isAvailable)
-    _ = try folder.write(Data("x".utf8), to: "A.lzfse")
+    _ = try folder.write(Data("x".utf8), to: "A.lzfse", unless: nil)
+    #expect(try folder.write(Data("y".utf8), to: "A.lzfse", unless: { _ in true }) == nil)
     try Data().write(to: folder.directory.appendingPathComponent(".B.lzfse.icloud"))
     try Data().write(to: folder.directory.appendingPathComponent("notes.txt"))
     let listed = try folder.list()

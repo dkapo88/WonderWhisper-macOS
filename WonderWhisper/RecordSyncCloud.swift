@@ -13,8 +13,10 @@ protocol RecordSyncCloud: Sendable {
   func read(_ name: String) throws -> [Data]
   /// Drops the conflict versions, once the merged winner is the current file.
   func resolveConflicts(_ name: String)
-  /// Returns the written file's modification date, so the next pass doesn't read it back.
-  func write(_ data: Data, to name: String) throws -> Date
+  /// Writes unless `superseded` says the current file must be kept, checked inside the same
+  /// coordinated write. Returns the written file's modification date (so the next pass doesn't
+  /// read it back), or nil when the write was skipped.
+  func write(_ data: Data, to name: String, unless superseded: ((Data) -> Bool)?) throws -> Date?
   func remove(_ name: String) throws
 }
 
@@ -74,10 +76,16 @@ struct RecordSyncFolder: RecordSyncCloud {
     try? NSFileVersion.removeOtherVersionsOfItem(at: url)
   }
 
-  func write(_ data: Data, to name: String) throws -> Date {
+  func write(
+    _ data: Data, to name: String, unless superseded: ((Data) -> Bool)?
+  ) throws -> Date? {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    var written = Date.distantPast
-    try coordinateWrite(name, options: .forReplacing) { url in
+    var written: Date? = .distantPast
+    try coordinateWrite(name, options: .forMerging) { url in
+      if let superseded, let current = try? Data(contentsOf: url), superseded(current) {
+        written = nil
+        return
+      }
       try data.write(to: url, options: .atomic)
       written = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
         .contentModificationDate ?? .distantPast
