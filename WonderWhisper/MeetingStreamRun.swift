@@ -27,6 +27,8 @@ final class MeetingStreamRun {
 
   private let makeStream: () throws -> MeetingCaptureStream
   private let retryDelays: [TimeInterval]
+  private let sleep: (TimeInterval) async -> Void
+  private let recoveries: MeetingStreamRecoveryActivity
   private let stallTimeout: TimeInterval
   private let stallQueue: DispatchQueue
   private let onGap: () -> Void
@@ -34,10 +36,13 @@ final class MeetingStreamRun {
 
   /// `makeStream` builds a stream with the meeting's outputs; recovery calls it for each
   /// replacement. `onGap` ends partial frames before a restart. `onFatal` is called at most once,
-  /// when the run ends on its own.
+  /// when the run ends on its own. `sleep` waits out each backoff; `recoveries` counts this run's
+  /// recoveries while they run.
   init(
     makeStream: @escaping () throws -> MeetingCaptureStream,
     retryDelays: [TimeInterval],
+    sleep: @escaping (TimeInterval) async -> Void = MeetingStreamRecovery.sleep,
+    recoveries: MeetingStreamRecoveryActivity = MeetingStreamRecoveryActivity(),
     stallTimeout: TimeInterval,
     stallQueue: DispatchQueue,
     onGap: @escaping () -> Void,
@@ -45,6 +50,8 @@ final class MeetingStreamRun {
   ) {
     self.makeStream = makeStream
     self.retryDelays = retryDelays
+    self.sleep = sleep
+    self.recoveries = recoveries
     self.stallTimeout = stallTimeout
     self.stallQueue = stallQueue
     self.onGap = onGap
@@ -57,6 +64,8 @@ final class MeetingStreamRun {
       return nil
     }
   }
+
+  var isWatchingForStall: Bool { lock.withLock { stallTimer != nil } }
 
   /// Installs and starts the first stream. A throw leaves the run for the caller to end.
   func start() async throws {
@@ -128,7 +137,12 @@ final class MeetingStreamRun {
     lock.withLock {
       guard case .running(let stream) = state, stream === failed else { return }
       state = .recovering
-      recoveryTask = Task { [weak self] in await self?.recover(from: failed, error: error) }
+      let recoveries = recoveries
+      recoveries.begin()
+      recoveryTask = Task { [weak self] in
+        defer { recoveries.end() }
+        await self?.recover(from: failed, error: error)
+      }
     }
   }
 
@@ -158,7 +172,7 @@ final class MeetingStreamRun {
       }
       guard next.stillRecovering else { return }
       guard let delay = next.delay else { return fail(error) }
-      try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+      await sleep(delay)
       guard !isEnded else { return }
       onGap()
       guard let replacement = try? makeStream() else { continue }
