@@ -4992,7 +4992,8 @@ final class DictationViewModel: ObservableObject {
             var cleaned = try await provider.process(
                 text: userMessage,
                 userPrompt: prompt?.userPrompt ?? "",
-                settings: settings
+                settings: settings,
+                isDictationCleanup: true
             )
             let rules = vocabSpelling.trimmingCharacters(in: .whitespacesAndNewlines)
             if !rules.isEmpty {
@@ -6354,13 +6355,22 @@ extension DictationViewModel {
            var decoded = try? JSONDecoder().decode(SimplePromptSettings.self, from: data) {
             // An unedited earlier default gains the new default rules once; the upgraded text
             // is saved so it is not re-evaluated. Edited rules and every other field stay.
+            var upgradedAny = false
             if kind == .dictation,
                let upgraded = SimpleModeDefaults.upgradedDictationRules(decoded.rules) {
                 decoded.rules = upgraded
-                if let upgradedData = try? JSONEncoder().encode(decoded) {
-                    defaults.set(upgradedData, forKey: key)
-                }
+                upgradedAny = true
                 AppLog.dictation.log("SimpleSettings: upgraded unedited default dictation rules")
+            }
+            // The same for an unedited default footer; an edited footer is never touched.
+            if kind == .dictation,
+               let upgraded = SimpleModeDefaults.upgradedDictationFooter(decoded.footer) {
+                decoded.footer = upgraded
+                upgradedAny = true
+                AppLog.dictation.log("SimpleSettings: upgraded unedited default dictation footer")
+            }
+            if upgradedAny, let upgradedData = try? JSONEncoder().encode(decoded) {
+                defaults.set(upgradedData, forKey: key)
             }
             // An emptied part loads empty; its default applies when the prompt is composed.
             return SimpleModeDefaults.editableSettings(decoded, for: kind)

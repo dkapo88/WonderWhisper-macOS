@@ -29,7 +29,15 @@ final class OpenRouterLLMProvider {
         let error: APIError
     }
 
-    func process(text: String, userPrompt: String, settings: LLMSettings, imageAttachment: LLMImageAttachment?) async throws -> String {
+    /// `isDictationCleanup`: drop a reasoning model's leaked leading `<think>` blocks. Only
+    /// dictation cleanup asks for it; Command, meetings and other callers keep the answer as is.
+    func process(
+        text: String,
+        userPrompt: String,
+        settings: LLMSettings,
+        imageAttachment: LLMImageAttachment?,
+        isDictationCleanup: Bool = false
+    ) async throws -> String {
         let startTime = Date()
         let hasImage = imageAttachment != nil
         // The gateway travels with the model: a `vercel:` prefix routes to the Vercel AI
@@ -92,7 +100,8 @@ final class OpenRouterLLMProvider {
             )
             let elapsed = Date().timeIntervalSince(startTime)
             os_log("LLM request completed in %.2fs", log: OpenRouterLLMProvider.log, type: .debug, elapsed)
-            return try Self.decodeContent(from: aggregated)
+            let sentText = isDictationCleanup ? text + "\n" + userPrompt : nil
+            return try Self.decodeContent(from: aggregated, dictationInput: sentText)
         } catch {
             let elapsed = Date().timeIntervalSince(startTime)
             os_log("LLM request failed after %.2fs: %{public}@", log: OpenRouterLLMProvider.log, type: .error, elapsed, error.localizedDescription)
@@ -100,12 +109,18 @@ final class OpenRouterLLMProvider {
         }
     }
 
-    func process(text: String, userPrompt: String, settings: LLMSettings) async throws -> String {
+    func process(
+        text: String,
+        userPrompt: String,
+        settings: LLMSettings,
+        isDictationCleanup: Bool = false
+    ) async throws -> String {
         try await process(
             text: text,
             userPrompt: userPrompt,
             settings: settings,
-            imageAttachment: nil
+            imageAttachment: nil,
+            isDictationCleanup: isDictationCleanup
         )
     }
 
@@ -142,10 +157,12 @@ final class OpenRouterLLMProvider {
         return (provider, reasoningOptions(for: reasoningMode))
     }
 
-    static func decodeContent(from data: Data) throws -> String {
+    /// `dictationInput`: the cleanup message sent, set only for dictation cleanup. Leaked
+    /// leading `<think>` blocks are dropped then, unless that message itself has a think tag.
+    static func decodeContent(from data: Data, dictationInput: String? = nil) throws -> String {
         if let decoded = try? JSONDecoder().decode(ChatResponse.self, from: data),
            let content = decoded.choices.first?.message.content {
-            return extractFormattedText(from: content)
+            return extractFormattedText(from: content, dictationInput: dictationInput)
         }
         if let decoded = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
             throw ProviderError.http(
@@ -158,12 +175,29 @@ final class OpenRouterLLMProvider {
            let first = choices.first,
            let message = first["message"] as? [String: Any],
            let content = message["content"] as? String {
-            return extractFormattedText(from: content)
+            return extractFormattedText(from: content, dictationInput: dictationInput)
         }
         throw ProviderError.decodingFailed
     }
 
-    private static func extractFormattedText(from response: String) -> String {
+    /// Strips leading think blocks only when the sent text has no think tag, the answer starts
+    /// with one or more `<think>…</think>` blocks containing no "<", and what follows is
+    /// non-empty with no think tag; otherwise the answer is returned untouched.
+    static func strippingLeadingThinkBlocks(from response: String, input: String) -> String {
+        let tags = ["<think", "</think"]
+        func hasTag(_ text: String) -> Bool {
+            tags.contains { text.range(of: $0, options: .caseInsensitive) != nil }
+        }
+        guard !hasTag(input),
+              let blocks = response.range(of: #"^\s*(<think>[^<]*</think>\s*)+"#, options: .regularExpression)
+        else { return response }
+        let answer = response[blocks.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return answer.isEmpty || hasTag(answer) ? response : answer
+    }
+
+    private static func extractFormattedText(from rawResponse: String, dictationInput: String?) -> String {
+        let response = dictationInput.map { strippingLeadingThinkBlocks(from: rawResponse, input: $0) }
+            ?? rawResponse
         // Try OUTPUT tag first
         if let o = response.range(of: "<OUTPUT>", options: .caseInsensitive),
            let c = response.range(of: "</OUTPUT>", options: .caseInsensitive) {
