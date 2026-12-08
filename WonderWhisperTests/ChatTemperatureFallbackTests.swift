@@ -88,6 +88,101 @@ struct ChatTemperatureFallbackTests {
     #expect(stub.bodies.map(sentTemperature) == [true])
   }
 
+  private func json(_ body: Data) -> NSDictionary {
+    ((try? JSONSerialization.jsonObject(with: body)) as? NSDictionary) ?? [:]
+  }
+
+  @Test func unrelatedBadRequestMentioningTemperatureIsNotRetried() async throws {
+    let bodies = [
+      // The word only in metadata.
+      #"{"error":{"message":"Maximum context length exceeded","metadata":{"input":"temperature"}}}"#,
+      // The message echoes the user's own word.
+      #"{"error":{"message":"Maximum context length exceeded for input: what is the temperature today"}}"#,
+    ]
+    for errorBody in bodies {
+      let model = "vendor/plain-\(UUID().uuidString)"
+      let stub = TemperatureStubProtocol.install([(400, errorBody), (200, Self.answer)])
+      await #expect(throws: ProviderError.self) {
+        _ = try await client().postChat(to: Self.url, body: request(model: model), timeout: 5)
+      }
+      #expect(stub.bodies.count == 1)
+      #expect(!ChatTemperatureSupport.rejects(url: Self.url, model: model))
+
+      let streamStub = TemperatureStubProtocol.install([(400, errorBody), (200, Self.answer)])
+      await #expect(throws: ProviderError.self) {
+        for try await _ in client().streamChat(to: Self.url, body: request(model: model), timeout: 5) {}
+      }
+      #expect(streamStub.bodies.count == 1)
+      #expect(!ChatTemperatureSupport.rejects(url: Self.url, model: model))
+    }
+    TemperatureStubProtocol.install([])
+  }
+
+  @Test func knownRejectionWordingsAreRecognised() {
+    let rejections = [
+      "Unsupported parameter: 'temperature' is not supported with this model.",
+      "Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported.",
+      "`temperature` is deprecated for this model.",
+      "temperature: not allowed for this model",
+    ]
+    for message in rejections {
+      #expect(ChatTemperatureSupport.isTemperatureRejection(ProviderError.http(status: 400, body: message)))
+    }
+    #expect(!ChatTemperatureSupport.isTemperatureRejection(
+      ProviderError.http(status: 500, body: rejections[0])
+    ))
+    #expect(!ChatTemperatureSupport.isTemperatureRejection(
+      ProviderError.http(status: 400, body: "Prompt mentions temperature twice; invalid API key")
+    ))
+  }
+
+  @Test func retryChangesOnlyTemperature() async throws {
+    let model = "vendor/fields-\(UUID().uuidString)"
+    let stub = TemperatureStubProtocol.install([(400, Self.rejection), (200, Self.answer)])
+    defer { TemperatureStubProtocol.install([]) }
+    let body = OpenRouterHTTPClient.ChatRequest(
+      model: model,
+      messages: [.init(role: "user", text: "hello", attachment: nil)],
+      temperature: 0.2,
+      provider: .init(sort: "latency"),
+      reasoning: .disabled,
+      stream: false
+    )
+
+    _ = try await client().postChat(to: Self.url, body: body, timeout: 5)
+
+    let sent = stub.bodies.map(json)
+    #expect(sent.count == 2)
+    let first = try #require(sent.first?.mutableCopy() as? NSMutableDictionary)
+    #expect(first["stream"] as? Bool == false)
+    first.removeObject(forKey: "temperature")
+    #expect(sent[1] == first)
+  }
+
+  @Test func failedRetryIsNotRemembered() async throws {
+    let model = "vendor/flaky-\(UUID().uuidString)"
+    let stub = TemperatureStubProtocol.install([(400, Self.rejection), (429, #"{"error":{"message":"Rate limited"}}"#)])
+    defer { TemperatureStubProtocol.install([]) }
+
+    do {
+      _ = try await client().postChat(to: Self.url, body: request(model: model), timeout: 5)
+      Issue.record("expected the retry's error")
+    } catch let ProviderError.http(status, _) {
+      #expect(status == 429)
+    }
+    #expect(stub.bodies.count == 2)
+    #expect(!ChatTemperatureSupport.rejects(url: Self.url, model: model))
+  }
+
+  @Test func rememberedModelsAreCapped() {
+    let prefix = "vendor/cap-\(UUID().uuidString)-"
+    for index in 0...ChatTemperatureSupport.capacity {
+      ChatTemperatureSupport.markRejected(url: Self.url, model: prefix + String(index))
+    }
+    #expect(!ChatTemperatureSupport.rejects(url: Self.url, model: prefix + "0"))
+    #expect(ChatTemperatureSupport.rejects(url: Self.url, model: prefix + String(ChatTemperatureSupport.capacity)))
+  }
+
   @Test func streamingRejectionRetriesWithoutDuplicatingText() async throws {
     let model = "vendor/stream-\(UUID().uuidString)"
     let sse = """
