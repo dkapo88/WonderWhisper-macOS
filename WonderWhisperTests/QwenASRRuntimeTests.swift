@@ -102,14 +102,14 @@ private let scratchDir = URL(fileURLWithPath: "/tmp/qwen-runtime-tests-never-rea
 
 private func makeRuntime(
   loader: FakeQwenLoader,
-  idleSeconds: TimeInterval = 300,
+  idleSeconds: TimeInterval? = 300,
   cooldown: TimeInterval = 60
 ) -> QwenASRRuntime {
   QwenASRRuntime(
     loader: loader,
     modelDirectory: { scratchDir },
     canary: { fakeCanary },
-    idleSeconds: idleSeconds,
+    idleSeconds: { idleSeconds },
     unhealthyRetryCooldown: cooldown,
     inference: QwenInferenceQueue(label: "qwen-runtime-tests")
   )
@@ -386,6 +386,59 @@ struct QwenASRRuntimeTests {
     // Idle again: now it may unload.
     #expect(await waitUntil { engine.unloadCount == 1 })
     #expect(loader.cacheClearCount >= 1)
+  }
+
+  @Test func keepInMemoryAlwaysNeverUnloadsOnIdle() async throws {
+    let engine = healthyEngine()
+    let runtime = makeRuntime(loader: FakeQwenLoader(steps: [.engine(engine)]), idleSeconds: nil)
+    try await runtime.warmUp()
+    _ = try await runtime.transcribe(samples: [0.1], language: nil, context: nil)
+    try? await Task.sleep(nanoseconds: 300_000_000)
+    #expect(engine.unloadCount == 0)
+    #expect(await runtime.isEngineLoaded)
+  }
+
+  @Test func keepInMemoryTimedValueUnloadsAfterIdle() async throws {
+    let engine = healthyEngine()
+    let runtime = makeRuntime(loader: FakeQwenLoader(steps: [.engine(engine)]), idleSeconds: 0.05)
+    try await runtime.warmUp()
+    #expect(await waitUntil { engine.unloadCount == 1 })
+    #expect(await !runtime.isEngineLoaded)
+  }
+
+  @Test func keepInMemoryChangeWhileLoadedReschedules() async throws {
+    let engine = healthyEngine()
+    let setting = LockedIdleSetting(nil)
+    let runtime = QwenASRRuntime(
+      loader: FakeQwenLoader(steps: [.engine(engine)]),
+      modelDirectory: { scratchDir },
+      canary: { fakeCanary },
+      idleSeconds: { setting.value },
+      unhealthyRetryCooldown: 60,
+      inference: QwenInferenceQueue(label: "qwen-runtime-tests")
+    )
+    try await runtime.warmUp()
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    #expect(engine.unloadCount == 0, "Always must not unload")
+    setting.value = 0.05
+    await runtime.keepInMemoryDidChange()
+    #expect(await waitUntil { engine.unloadCount == 1 })
+  }
+
+  @Test func recordingLongerThanTheIdleTimeKeepsTheModel() async throws {
+    let engine = healthyEngine()
+    let runtime = makeRuntime(loader: FakeQwenLoader(steps: [.engine(engine)]), idleSeconds: 0.05)
+    let recording = LockedIdleSetting(1)
+    await runtime.setBusyCheck { recording.value != nil }
+    // Key-down: warm-up finishes and the idle clock starts while the user is still speaking.
+    try await runtime.warmUp()
+    try? await Task.sleep(nanoseconds: 400_000_000)
+    #expect(engine.unloadCount == 0, "the model was evicted mid-recording")
+    #expect(await runtime.isEngineLoaded)
+
+    // Recording over and idle: the next idle period may unload.
+    recording.value = nil
+    #expect(await waitUntil { engine.unloadCount == 1 })
   }
 
   @Test func garbageDecodeThrowsRetiresAndReloadsForNextTime() async throws {
@@ -665,4 +718,14 @@ private struct SingleEngineLoader: QwenASREngineLoader {
   func verifyFiles(directory: URL) throws -> String { "fake" }
   func load(directory: URL, log: (String) -> Void) throws -> QwenASREngine { engine }
   func clearCache() {}
+}
+
+private final class LockedIdleSetting: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored: TimeInterval?
+  init(_ value: TimeInterval?) { stored = value }
+  var value: TimeInterval? {
+    get { lock.withLock { stored } }
+    set { lock.withLock { stored = newValue } }
+  }
 }
