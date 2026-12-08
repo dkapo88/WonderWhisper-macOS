@@ -3,6 +3,15 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Keep microphone warm, opt-in (issue #112)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Opt-in, off by default: after a dictation keep the same engine and microphone running for 30 s, 2 or 5 minutes, with a tap that drops every buffer | Nothing open between dictations, always; keep it open from launch | A Bluetooth headset switches to call mode each time its microphone opens, which delays the start. Keeping the input running is the only thing that skips the switch; holding the device without running it does nothing. Off keeps the light default. |
+| Reuse only when the next dictation resolves to the same microphone, bound the same way, with the engine still running; a fresh file, tap, first-audio gate and session every time | Reuse whatever is open; keep the old writer | The warm path differs from a cold start only in start time. Any mismatch or failure releases it and starts cold. |
+| Any microphone, not only Bluetooth; the settings subtitle names the costs (microphone indicator on, headset music in call quality) | Bluetooth only; automatic caps when media plays | The owner picks the time; a wired mic gains little but nothing breaks. |
+| Release when the time runs out, measured from the moment capture turns warm and checked again at reuse (an expired hold always starts cold), or on sleep, display sleep, screen lock, user switch, any display change (covers a lid closed onto an external display), a route change, a meeting starting, a microphone setting change and quit | Release on the timer only | An open microphone should never outlive the reason for it. Releases run on the thread that triggers them, never behind the recording's file close. The deadline counts from just before the tap swap; a release event during the swap cancels the hold. A warm start opens its file first and only then takes the hold and swaps the tap in one short step, so an expiry during preparation wins and the start goes cold. The setting is read at the hold itself, and a meeting's start releases the microphone before it opens it and blocks new holds until it ends. With the setting Off nothing of this is built. A legacy-recorder flag set outside the app is caught at the next start; a route change that keeps the engine's format and a screen saver that neither locks nor sleeps the display wait for the timer. |
+
 ## 2026-12-08: Meeting call audio survives output changes (issue #97)
 
 | Choice | Rejected | Why |
