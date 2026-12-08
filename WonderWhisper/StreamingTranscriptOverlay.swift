@@ -46,30 +46,19 @@ final class StreamingTranscriptOverlay {
     // overlay silently stopped showing whenever the main window was closed (while the
     // waveform, which self-subscribes like this, kept working). Single predicate so a
     // mid-session engine switch (or a non-live engine) also hides correctly.
-    viewModel.$isRecording
-      .combineLatest(viewModel.$simpleVoiceEngine, viewModel.$parakeetLiveActive)
-      .map(Self.isShown)
-      .removeDuplicates()
-      .sink { [weak self] shouldShow in
+    Self.bind(
+      isRecording: viewModel.$isRecording,
+      engine: viewModel.$simpleVoiceEngine,
+      parakeetLive: viewModel.$parakeetLiveActive,
+      previewText: viewModel.$sonioxPreviewText,
+      dictationError: viewModel.$dictationError,
+      visibility: { [weak self] shouldShow in
         guard let self else { return }
         if shouldShow { self.show() } else { self.hide() }
-      }
-      .store(in: &cancellables)
-
-    viewModel.$sonioxPreviewText
-      .sink { [weak self] text in
-        self?.updateText(text)
-      }
-      .store(in: &cancellables)
-
-    // Failures must outlive the recording: the visibility predicate above hides the overlay the
-    // moment recording stops, which is exactly when an empty-transcript failure is discovered.
-    viewModel.$dictationError
-      .compactMap { $0 }
-      .sink { [weak self] message in
-        self?.flashError(message)
-      }
-      .store(in: &cancellables)
+      },
+      text: { [weak self] text in self?.updateText(text) },
+      error: { [weak self] message in self?.flashError(message) }
+    ).forEach { cancellables.insert($0) }
 
     // Reposition on screen changes (routed through cancellables so it is not leaked)
     NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
@@ -78,6 +67,31 @@ final class StreamingTranscriptOverlay {
         Task { @MainActor in self.positionAtTopCenter() }
       }
       .store(in: &cancellables)
+  }
+
+  /// The overlay's subscriptions to the view model, split out so tests can check the wiring
+  /// without creating the window (or setting `isRecording`, which arms the Escape tap).
+  static func bind(
+    isRecording: some Publisher<Bool, Never>,
+    engine: some Publisher<SimpleVoiceEngine, Never>,
+    parakeetLive: some Publisher<Bool, Never>,
+    previewText: some Publisher<String, Never>,
+    dictationError: some Publisher<String?, Never>,
+    visibility: @escaping (Bool) -> Void,
+    text: @escaping (String) -> Void,
+    error: @escaping (String) -> Void
+  ) -> [AnyCancellable] {
+    [
+      isRecording
+        .combineLatest(engine, parakeetLive)
+        .map(Self.isShown)
+        .removeDuplicates()
+        .sink(receiveValue: visibility),
+      previewText.sink(receiveValue: text),
+      // Failures must outlive the recording: the visibility predicate hides the overlay the
+      // moment recording stops, which is exactly when an empty-transcript failure is found.
+      dictationError.compactMap { $0 }.sink(receiveValue: error),
+    ]
   }
 
   nonisolated static func isShown(_ on: Bool, _ engine: SimpleVoiceEngine, _ live: Bool) -> Bool {

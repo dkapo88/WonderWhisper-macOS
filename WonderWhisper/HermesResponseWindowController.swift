@@ -979,12 +979,10 @@ private final class HermesEscapeEventTap {
         .fromOpaque(refcon)
         .takeUnretainedValue()
 
-      if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        if let tap = interceptor.eventTap {
-          CGEvent.tapEnable(tap: tap, enable: true)
-        }
-        return Unmanaged.passUnretained(event)
+      let recovered = EventTapRecovery.reenableIfDisabled(type) {
+        if let tap = interceptor.eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
       }
+      if recovered { return Unmanaged.passUnretained(event) }
 
       guard type == .keyDown else { return Unmanaged.passUnretained(event) }
       let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
