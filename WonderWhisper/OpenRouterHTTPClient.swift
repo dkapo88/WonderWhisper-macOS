@@ -31,6 +31,14 @@ struct OpenRouterHTTPClient {
         return "Bearer \(key)"
     }
 
+    /// Key and app headers; a local model server gets neither.
+    private func setGatewayHeaders(on req: inout URLRequest, local: Bool) throws {
+        guard !local else { return }
+        req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
+        req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
+        req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
+    }
+
     // Fetch full model information from OpenRouter
     func fetchModels() async throws -> [OpenRouterModel] {
         var req = URLRequest(url: AppConfig.openrouterModels, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
@@ -225,14 +233,18 @@ struct OpenRouterHTTPClient {
         throw TemperatureRejected()
     }
 
-    // Non-streaming chat
-    func postChat(to url: URL, body: ChatRequest, timeout: TimeInterval) async throws -> Data {
+    // Non-streaming chat. `local`: the model's route is a local server (no key or app headers,
+    // no redirects followed).
+    func postChat(
+        to url: URL, body: ChatRequest, timeout: TimeInterval, local: Bool = false
+    ) async throws -> Data {
         let request = try encoded(body, for: url)
         do {
-            return try await sendChat(to: url, body: request, timeout: timeout)
+            return try await sendChat(to: url, body: request, timeout: timeout, local: local)
         } catch is TemperatureRejected {
             let data = try await sendChat(
-                to: url, body: Self.removingTemperature(from: request), timeout: timeout
+                to: url, body: Self.removingTemperature(from: request), timeout: timeout,
+                local: local
             )
             // Remembered only once the request without it has worked.
             ChatTemperatureSupport.markRejected(url: url, model: body.model)
@@ -240,16 +252,17 @@ struct OpenRouterHTTPClient {
         }
     }
 
-    private func sendChat(to url: URL, body: Data, timeout: TimeInterval) async throws -> Data {
+    private func sendChat(
+        to url: URL, body: Data, timeout: TimeInterval, local: Bool
+    ) async throws -> Data {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
-        req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
-        req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
+        try setGatewayHeaders(on: &req, local: local)
         req.httpBody = body
-        let (data, resp) = try await (customSession ?? Self.session).data(for: req)
+        let (data, resp) = try await (customSession ?? Self.session)
+            .data(for: req, delegate: local ? LocalLLMServer.refuseRedirects : nil)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             try Self.checkTemperatureRejection(status: http.statusCode, body: data, request: body)
             throw ProviderError.http(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "<no body>")
@@ -298,9 +311,7 @@ struct OpenRouterHTTPClient {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
-        req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
-        req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
+        try setGatewayHeaders(on: &req, local: false)
         req.httpBody = body
         let (bytes, resp) = try await (customSession ?? Self.session).bytes(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
