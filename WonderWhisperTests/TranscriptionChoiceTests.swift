@@ -14,8 +14,9 @@ struct TranscriptionChoiceTests {
 
   @Test func localModelsComeFirstByNameAndEveryCloudEngineStays() {
     let choices = TranscriptionChoice.available
-    #expect(Array(choices.prefix(4)) == [
-      .parakeet(.barkClean), .parakeet(.unified), .parakeet(.ultra), .parakeet(.nemotronUnified)
+    #expect(Array(choices.prefix(5)) == [
+      .parakeet(.barkClean), .parakeet(.unified), .parakeet(.ultra), .parakeet(.nemotronUnified),
+      .parakeet(.unifiedLive),
     ])
     #expect(!choices.contains(.engine(.parakeetLocal)))
     let cloud: [SimpleVoiceEngine] = [
@@ -25,10 +26,10 @@ struct TranscriptionChoiceTests {
     for engine in cloud { #expect(choices.contains(.engine(engine))) }
     #expect(choices.contains(.engine(.qwenLocal)) == QwenASRManager.isRuntimeAvailable)
     if let qwen = choices.firstIndex(of: .engine(.qwenLocal)) {
-      #expect(qwen == 4, "Qwen sits with the on-device models")
+      #expect(qwen == 5, "Qwen sits with the on-device models")
     }
     #expect(choices.contains(.engine(.cohereNanoLocal)))
-    #expect(choices.filter { $0.localModel != nil }.count == (QwenASRManager.isRuntimeAvailable ? 6 : 5))
+    #expect(choices.filter { $0.localModel != nil }.count == (QwenASRManager.isRuntimeAvailable ? 7 : 6))
   }
 
   @Test func currentChoiceResolvesStoredValuesWithoutWriting() {

@@ -133,6 +133,8 @@ final class DictationViewModel: ObservableObject {
     private var captureLostDuringToggle = false
     @Published var audioLevel: Float = 0
     @Published var sonioxPreviewText: String = ""  // Live transcript preview for Soniox streaming
+    /// Whether the current dictation captured a Parakeet Unified Live session (controller's capture).
+    @Published var parakeetLiveActive = false
     /// Last user-facing dictation failure. The live preview overlay hides on stop, so without
     /// this a dead stream or failed recovery would be indistinguishable from silence.
     @Published var dictationError: String?
@@ -688,6 +690,8 @@ final class DictationViewModel: ObservableObject {
     private var idleSkipCounter: Int = 0
     private var timer: Timer?
     let history = HistoryStore()
+    /// iCloud sync of history and meetings (opt-in; inert unless turned on in Settings › General).
+    lazy var recordSync = RecordSyncService(history: history, meetings: meetingCoordinator)
     private let hermesSessionStore = HermesSessionStore()
     private let promptHotkeyManager = PromptHotkeyManager()
     private var controller: DictationController!
@@ -990,6 +994,9 @@ final class DictationViewModel: ObservableObject {
             await controller.setOnUserFacingError { [weak self] message in
                 await MainActor.run { self?.dictationError = message }
             }
+            await controller.setOnParakeetLiveChange { [weak self] live in
+                Task { @MainActor in self?.parakeetLiveActive = live }
+            }
             await controller.setOnInserted { [weak self] in
                 await MainActor.run { self?.dictationInserted.send() }
             }
@@ -1029,14 +1036,11 @@ final class DictationViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 // Throttle controller polling when idle to reduce wakeups.
-                let isActive = self.isRecording
+                let isActive = self.isDictationBusy
                     || self.hermesIsSending
                     || self.beeperIsSending
                     || self.beeperIsAwaitingResponse
                     || self.codexIsSending
-                    || self.status == "Transcribing"
-                    || self.status == "Processing"
-                    || self.status == "Inserting"
                 if !isActive {
                     self.idleSkipCounter = (self.idleSkipCounter + 1) % 5 // ~1 Hz when idle
                     if self.idleSkipCounter != 0 { return }
@@ -1475,6 +1479,11 @@ final class DictationViewModel: ObservableObject {
                 },
                 meetingActive: { [weak self] in await self?.isMeetingRunning ?? false }
             ))
+        }
+        Task {
+            await provider.setOnLivePreview { [weak self] text in
+                Task { @MainActor in self?.sonioxPreviewText = text }
+            }
         }
         Task {
             await provider.setRuntimeObserver { snapshot in
@@ -5894,6 +5903,10 @@ final class DictationViewModel: ObservableObject {
     }
 
     // Reprocess a saved history entry with current settings
+    var isDictationBusy: Bool {
+        isRecording || ["Transcribing", "Processing", "Inserting"].contains(status)
+    }
+
     func reprocessHistoryEntry(_ entry: HistoryEntry) async {
         await waitForLatestProviderUpdate()
         await controller.reprocess(entry: entry, userPrompt: userPrompt)
