@@ -4980,7 +4980,8 @@ final class DictationViewModel: ObservableObject {
             var cleaned = try await provider.process(
                 text: userMessage,
                 userPrompt: prompt?.userPrompt ?? "",
-                settings: settings
+                settings: settings,
+                isDictationCleanup: true
             )
             let rules = vocabSpelling.trimmingCharacters(in: .whitespacesAndNewlines)
             if !rules.isEmpty {

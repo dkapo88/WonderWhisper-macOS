@@ -173,14 +173,14 @@ struct CleanupGuardrailTests {
       for content in ["<OUTPUT>\(fixture.cleaned)</OUTPUT>", "\n<OUTPUT>\n\(fixture.cleaned)\n</OUTPUT>\n",
                       fixture.cleaned] {
         let after = try OpenRouterLLMProvider.decodeContent(
-          from: Self.response(content), input: Self.userMessage(fixture.transcript)
+          from: Self.response(content), dictationInput: Self.userMessage(fixture.transcript)
         )
         #expect(after == Self.previousExtraction(content))
       }
       // Never shortened: a long cleanup comes back whole.
       let whole = try OpenRouterLLMProvider.decodeContent(
         from: Self.response("<OUTPUT>\(fixture.cleaned)</OUTPUT>"),
-        input: Self.userMessage(fixture.transcript)
+        dictationInput: Self.userMessage(fixture.transcript)
       )
       #expect(whole == fixture.cleaned)
     }
@@ -196,8 +196,8 @@ struct CleanupGuardrailTests {
       // whole drafting was pasted.
       #expect(Self.previousExtraction(tagged) != fixture.cleaned)
       #expect(Self.previousExtraction(untagged) != fixture.cleaned)
-      #expect(try OpenRouterLLMProvider.decodeContent(from: Self.response(tagged), input: input) == fixture.cleaned)
-      #expect(try OpenRouterLLMProvider.decodeContent(from: Self.response(untagged), input: input) == fixture.cleaned)
+      #expect(try OpenRouterLLMProvider.decodeContent(from: Self.response(tagged), dictationInput: input) == fixture.cleaned)
+      #expect(try OpenRouterLLMProvider.decodeContent(from: Self.response(untagged), dictationInput: input) == fixture.cleaned)
     }
   }
 
@@ -205,18 +205,52 @@ struct CleanupGuardrailTests {
     let transcript = "<think> is the tag name and </think> closes it"
     let input = Self.userMessage(transcript)
     for content in [transcript, "<OUTPUT>\(transcript)</OUTPUT>"] {
-      let after = try OpenRouterLLMProvider.decodeContent(from: Self.response(content), input: input)
+      let after = try OpenRouterLLMProvider.decodeContent(from: Self.response(content), dictationInput: input)
       #expect(after == Self.previousExtraction(content))
       #expect(after.contains("<think>"))
     }
   }
 
-  @Test func onlyAClosedLeadingBlockIsDropped() {
+  @Test func onlyClosedLeadingBlocksAreDropped() {
     let input = Self.userMessage("hello")
-    // Unclosed, not leading, or nothing after it: unchanged.
-    for content in ["<think>still drafting Hello.", "Hello. <think>aside</think> there", "<think>only this</think>"] {
-      #expect(OpenRouterLLMProvider.strippingLeadingThinkBlock(from: content, input: input) == content)
+    func strip(_ content: String) -> String {
+      OpenRouterLLMProvider.strippingLeadingThinkBlocks(from: content, input: input)
     }
-    #expect(OpenRouterLLMProvider.strippingLeadingThinkBlock(from: "  <THINK>x</THINK>  Hello.", input: input) == "Hello.")
+    // Ambiguous: unclosed, not leading, nothing after it, nested, or a stray tag after.
+    for content in [
+      "<think>still drafting Hello.",
+      "Hello. <think>aside</think> there",
+      "<think>only this</think>",
+      "<think>outer <think>inner</think> outer continued</think> Tail.",
+      "<think>a</think> Tail </think> more",
+      "<think>a</think> Tail <think>b",
+    ] {
+      #expect(strip(content) == content)
+    }
+    #expect(strip("  <THINK>x</THINK>  Hello.") == "Hello.")
+    // Consecutive leading blocks all go.
+    #expect(strip("<think>a</think><think>b</think> Tail.") == "Tail.")
+    #expect(strip("<think>a</think>\n\n<think>b</think>\n<OUTPUT>Tail.</OUTPUT>") == "<OUTPUT>Tail.</OUTPUT>")
+  }
+
+  @Test func otherCallersKeepThinkBlocks() throws {
+    // Command, meeting notes and the rest decode without a dictation input: nothing is dropped.
+    let command = "<think>example body</think> Here is an example."
+    #expect(try OpenRouterLLMProvider.decodeContent(from: Self.response(command)) == command)
+    #expect(try OpenRouterLLMProvider.decodeContent(
+      from: Self.response("<OUTPUT>\(command)</OUTPUT>")
+    ) == command)
+  }
+
+  @Test func onlyTheDictationPromptIsDictationCleanup() {
+    func prompt(_ kind: SimplePromptKind) -> PromptConfiguration {
+      SimplePromptComposer.configuration(
+        for: kind, settings: SimpleModeDefaults.settings(for: kind),
+        llmModel: SimpleModeDefaults.defaultModelID, voiceModel: "parakeet-local"
+      )
+    }
+    #expect(DictationController.isDictationCleanup(prompt(.dictation)))
+    #expect(!DictationController.isDictationCleanup(prompt(.command)))
+    #expect(!DictationController.isDictationCleanup(nil))
   }
 }
