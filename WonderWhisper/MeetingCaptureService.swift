@@ -134,6 +134,44 @@ enum MeetingCaptureError: LocalizedError {
   }
 }
 
+/// Which ScreenCaptureKit stops are worth a restart, and how soon.
+enum MeetingStreamRecovery {
+  /// The budget resets only once a stream delivers a microphone buffer.
+  static let retryDelays: [TimeInterval] = [0.25, 0.5, 1, 2, 5]
+  /// With the stream running, this long without a microphone buffer means it stalled.
+  static let microphoneStallTimeout: TimeInterval = 6
+
+  /// The user or the system's privacy controls ended capture: restarting would not help.
+  static func isPermanent(_ error: Error) -> Bool {
+    let error = error as NSError
+    guard error.domain == SCStreamErrorDomain else { return false }
+    switch SCStreamError.Code(rawValue: error.code) {
+    case .userDeclined, .userStopped, .missingEntitlements: return true
+    default: return false
+    }
+  }
+
+  /// The wait before restart attempt `failures + 1`, or nil when attempts are used up.
+  static func delay(
+    afterFailures failures: Int,
+    delays: [TimeInterval] = retryDelays
+  ) -> TimeInterval? {
+    failures < delays.count ? delays[failures] : nil
+  }
+}
+
+/// A ScreenCaptureKit stream as recovery sees it, so tests can use a fake one.
+protocol MeetingCaptureStream: AnyObject {
+  func startCapture() async throws
+  func stopCapture() async throws
+}
+
+extension SCStream: MeetingCaptureStream {}
+
+struct MeetingStreamStalledError: LocalizedError {
+  var errorDescription: String? { "The microphone stopped delivering audio." }
+}
+
 /// The Core Audio process tap, behind a seam so tests can use a fake one.
 protocol MeetingSystemAudioTapping: AnyObject {
   var samplesHandler: HWSystemAudioTapSamplesHandler? { get set }
@@ -179,7 +217,11 @@ final class MeetingCaptureService: NSObject {
   private let originLock = NSLock()
   private let fatalErrorLock = NSLock()
 
-  private var stream: SCStream?
+  /// The meeting's stream and its recovery; nil when no meeting is capturing.
+  private let streamRunLock = NSLock()
+  private var streamRun: MeetingStreamRun?
+  private let streamRetryDelays: [TimeInterval]
+  private let microphoneStallTimeout: TimeInterval
   private var systemWriter: MeetingAudioSegmentWriter?
   private var microphoneWriter: MeetingAudioSegmentWriter?
   /// Capture time where the saved microphone audio ends; pauses are padded with silence so the
@@ -217,14 +259,22 @@ final class MeetingCaptureService: NSObject {
 
   init(
     systemTap: MeetingSystemAudioTapping = HWSystemAudioTapCapture(),
-    systemTapRetryDelays: [TimeInterval] = MeetingSystemTapRecovery.retryDelays
+    systemTapRetryDelays: [TimeInterval] = MeetingSystemTapRecovery.retryDelays,
+    streamRetryDelays: [TimeInterval] = MeetingStreamRecovery.retryDelays,
+    microphoneStallTimeout: TimeInterval = MeetingStreamRecovery.microphoneStallTimeout
   ) {
     self.systemTap = systemTap
     self.systemTapRetryDelays = systemTapRetryDelays
+    self.streamRetryDelays = streamRetryDelays
+    self.microphoneStallTimeout = microphoneStallTimeout
     super.init()
   }
 
-  var isCapturing: Bool { stream != nil || isSystemTapCapturing }
+  var isCapturing: Bool { currentRun != nil || isSystemTapCapturing }
+
+  private var currentRun: MeetingStreamRun? { streamRunLock.withLock { streamRun } }
+
+  var currentStream: MeetingCaptureStream? { currentRun?.installedStream }
 
   func start(
     directory: URL,
@@ -235,7 +285,7 @@ final class MeetingCaptureService: NSObject {
     onError: @escaping (Error) -> Void,
     onSystemAudioLost: @escaping (Bool) -> Void = { _ in }
   ) async throws {
-    guard stream == nil else { throw MeetingCaptureError.alreadyCapturing }
+    guard currentRun == nil else { throw MeetingCaptureError.alreadyCapturing }
     // A warm dictation microphone is released before this returns; none is held during the meeting.
     MeetingMicrophoneClaim.set(true)
     defer { if !isCapturing { MeetingMicrophoneClaim.set(false) } }
@@ -290,10 +340,7 @@ final class MeetingCaptureService: NSObject {
     configuration.capturesAudio = false
     configuration.captureMicrophone = true
     let inputSelection = AudioInputSelection.load()
-    if case .deviceUID = inputSelection,
-       let uid = AudioDeviceManager.resolvedInputUID(for: inputSelection) {
-      configuration.microphoneCaptureDeviceID = uid
-    }
+    Self.applyMicrophone(inputSelection, to: configuration)
     // As dictation does: a microphone at half input volume is too quiet for the transcriber.
     // Unlike dictation this does not depend on the voice processing setting: meeting capture
     // never uses voice processing, so there is no automatic gain control to defer to.
@@ -323,14 +370,24 @@ final class MeetingCaptureService: NSObject {
     }
 
     do {
-      let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-      self.stream = stream
-      if !isSystemTapCapturing {
-        try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: systemQueue)
-        isSystemStreamOutputInstalled = true
+      var isFirstStream = true
+      try await startStream { [weak self] in
+        guard let self else { throw CancellationError() }
+        // A replacement looks up the microphone again (a chosen one may have gone).
+        if !isFirstStream { Self.applyMicrophone(AudioInputSelection.load(), to: configuration) }
+        isFirstStream = false
+        let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
+        if !self.isSystemTapCapturing {
+          try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.systemQueue)
+          self.isSystemStreamOutputInstalled = true
+        }
+        try stream.addStreamOutput(
+          self,
+          type: .microphone,
+          sampleHandlerQueue: self.microphoneQueue
+        )
+        return stream
       }
-      try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: microphoneQueue)
-      try await stream.startCapture()
       if isSystemTapCapturing {
         startSystemTapRouteMonitoring()
         AppLog.dictation.log(
@@ -342,13 +399,9 @@ final class MeetingCaptureService: NSObject {
         )
       }
     } catch {
-      if let stream {
-        if isSystemStreamOutputInstalled {
-          try? stream.removeStreamOutput(self, type: .audio)
-        }
-        try? stream.removeStreamOutput(self, type: .microphone)
+      for stream in endStreamRun() {
+        if let stream = stream as? SCStream { removeOutputs(from: stream) }
       }
-      self.stream = nil
       systemQueue.sync { stopSystemTap() }
       systemTap.samplesHandler = nil
       isSystemTapCapturing = false
@@ -544,15 +597,13 @@ final class MeetingCaptureService: NSObject {
   }
 
   func stop() async -> [String] {
-    let stream = self.stream
-    guard stream != nil || isSystemTapCapturing else { return [] }
-    self.stream = nil
-    if let stream {
+    // A run that already ended on an error still owns this meeting's files.
+    let hadRun = currentRun != nil
+    let streams = endStreamRun()
+    guard hadRun || isSystemTapCapturing else { return [] }
+    for stream in streams {
       try? await stream.stopCapture()
-      if isSystemStreamOutputInstalled {
-        try? stream.removeStreamOutput(self, type: .audio)
-      }
-      try? stream.removeStreamOutput(self, type: .microphone)
+      if let stream = stream as? SCStream { removeOutputs(from: stream) }
     }
     isSystemStreamOutputInstalled = false
 
@@ -832,6 +883,7 @@ extension MeetingCaptureService: SCStreamOutput {
     didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
     of outputType: SCStreamOutputType
   ) {
+    guard acceptsBuffer(from: stream, isMicrophone: outputType == .microphone) else { return }
     switch outputType {
     case .audio:
       handle(sampleBuffer, source: .systemAudio)
@@ -845,7 +897,76 @@ extension MeetingCaptureService: SCStreamOutput {
 
 extension MeetingCaptureService: SCStreamDelegate {
   func stream(_ stream: SCStream, didStopWithError error: Error) {
-    AppLog.dictation.error("MeetingCapture: stream stopped: \(error.localizedDescription)")
-    reportFatalError(error)
+    handleStreamStop(stream, error: error)
+  }
+}
+
+extension MeetingCaptureService {
+  /// Uses the chosen microphone, or the next available one in the user's order when it is gone;
+  /// System default leaves the choice to macOS.
+  static func applyMicrophone(
+    _ selection: AudioInputSelection,
+    to configuration: SCStreamConfiguration
+  ) {
+    if case .deviceUID = selection,
+       let uid = AudioDeviceManager.resolvedInputUID(for: selection) {
+      configuration.microphoneCaptureDeviceID = uid
+    } else {
+      configuration.microphoneCaptureDeviceID = nil
+    }
+  }
+
+  /// Creates this meeting's run and starts its first stream. `makeStream` builds a stream with
+  /// the meeting's outputs; recovery calls it again for each replacement.
+  func startStream(using makeStream: @escaping () throws -> MeetingCaptureStream) async throws {
+    let run = MeetingStreamRun(
+      makeStream: makeStream,
+      retryDelays: streamRetryDelays,
+      stallTimeout: microphoneStallTimeout,
+      stallQueue: microphoneQueue,
+      onGap: { [weak self] in self?.markStreamGap() },
+      onFatal: { [weak self] in self?.reportFatalError($0) }
+    )
+    streamRunLock.withLock { streamRun = run }
+    try await run.start()
+  }
+
+  /// Ends and forgets the meeting's run, returning its streams to stop and release.
+  private func endStreamRun() -> [MeetingCaptureStream] {
+    let run = streamRunLock.withLock { () -> MeetingStreamRun? in
+      defer { streamRun = nil }
+      return streamRun
+    }
+    return run?.end() ?? []
+  }
+
+  private func removeOutputs(from stream: SCStream) {
+    if isSystemStreamOutputInstalled {
+      try? stream.removeStreamOutput(self, type: .audio)
+    }
+    try? stream.removeStreamOutput(self, type: .microphone)
+  }
+
+  func acceptsBuffer(from source: AnyObject, isMicrophone: Bool) -> Bool {
+    currentRun?.acceptsBuffer(from: source, isMicrophone: isMicrophone) ?? false
+  }
+
+  func handleStreamStop(_ stopped: AnyObject, error: Error) {
+    currentRun?.handleStop(stopped, error: error)
+  }
+
+  /// Ends the partial frames before the outage so resumed audio starts on its own timestamps.
+  private func markStreamGap() {
+    microphoneQueue.sync {
+      flushMicrophoneNativeSamples()
+      microphoneNativeSampleRate = nil
+      microphoneFramer.finish().forEach { onChunk?($0) }
+    }
+    guard isSystemStreamOutputInstalled else { return }
+    systemQueue.sync {
+      flushSystemNativeSamples()
+      systemNativeSampleRate = nil
+      systemFramer.finish().forEach { onChunk?($0) }
+    }
   }
 }
