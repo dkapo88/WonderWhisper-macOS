@@ -48,7 +48,9 @@ final class StreamingTranscriptOverlay {
     // mid-session engine switch (or a non-live engine) also hides correctly.
     viewModel.$isRecording
       .combineLatest(viewModel.$simpleVoiceEngine)
-      .map { isRecording, engine in isRecording && engine.showsLiveTranscript }
+      .map { isRecording, engine in
+        isRecording && engine.showsLiveTranscript(parakeetModel: .selected)
+      }
       .removeDuplicates()
       .sink { [weak self] shouldShow in
         guard let self else { return }

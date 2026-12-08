@@ -35,7 +35,7 @@ struct ParakeetModelSelectionTests {
     #expect(ParakeetModelKind.defaultsKey == "parakeet.version")
     #expect(ParakeetModelKind.ultra.rawValue == "ultra")
     #expect(ParakeetModelKind.unified.rawValue == "unified")
-    #expect(ParakeetModelKind.allCases == [.barkClean, .unified, .ultra, .nemotronUnified])
+    #expect(ParakeetModelKind.allCases == [.barkClean, .unified, .ultra, .nemotronUnified, .unifiedLive])
   }
 
   @Test func pickerLabelsNameLanguageAndModel() {
@@ -61,7 +61,7 @@ struct ParakeetModelSelectionTests {
     #expect(ParakeetModelKind.barkClean.tdtVersion == .bark3Clean)
     #expect(ParakeetModelKind.ultra.tdtVersion == .ultra)
     #expect(ParakeetModelKind.unified.tdtVersion == nil)
-    #expect(ParakeetModelKind.allCases.filter(\.supportsLiveStreaming) == [.unified])
+    #expect(ParakeetModelKind.allCases.filter(\.supportsLiveStreaming) == [.unified, .unifiedLive])
     #expect(ParakeetModelKind.barkCleanFallbackOrder == [.unified, .ultra])
   }
 

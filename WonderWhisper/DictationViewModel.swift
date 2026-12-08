@@ -1430,6 +1430,11 @@ final class DictationViewModel: ObservableObject {
             ))
         }
         Task {
+            await provider.setOnLivePreview { [weak self] text in
+                Task { @MainActor in self?.sonioxPreviewText = text }
+            }
+        }
+        Task {
             await provider.setRuntimeObserver { snapshot in
                 Task { @MainActor in status.apply(snapshot) }
             }

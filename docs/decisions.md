@@ -3,6 +3,18 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Local live streaming dictation (issue #93)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Parakeet Unified Live: FluidAudio `StreamingUnifiedAsrManager`, 2.08 s tier (`70_13_13` int8), as a Parakeet model choice | Parakeet EOU 120M (160 ms), Nemotron streaming (English, 560 ms and up), the 1.12 s or 0.32 s Unified tiers | Same weights and punctuation as Unified; decoder, joint and vocab are shared, and meetings already download this encoder. Measured on synthetic speech: same text as batch Unified on 42 s and 5 s clips, first live text about 2 s in, about 2% of one core while recording. The 1.12 s tier came in only 0.4 s sooner, with a 591 MB extra download. |
+| A model in the existing Parakeet picker (download, status row, Retry) | A separate "live preview" toggle | No new setting: choosing the model is the opt-in. Batch Bark Clean stays the default. |
+| Only the streaming model loads while it is selected | Keep batch Unified loaded for a final batch pass | Each Unified encoder holds about 580 MB of Neural Engine memory. The stream matched batch, so a batch pass would double memory for no measured gain. |
+| The empty-stream fallback runs the backup recording through the same streaming model | Fall back to batch Unified | One model in memory; the stream over a whole file is the same decode. |
+| A load failure keeps the files; Retry loads them again | FluidAudio's purge-and-refetch loader | Same rule as Cohere Nano: never delete a model automatically. |
+| No vocabulary boosting yet | Boost the stream | Boosting a stream is configured per manager and cannot be turned off without reloading it; left out to keep this small. |
+| No prewarm decode | Prewarm like the batch models | The first chunk decodes while the user is still speaking, so there is no cold decode to hide. |
+
 ## 2026-12-08: Cohere Transcribe 2 Nano on device (issue #82)
 
 | Choice | Rejected | Why |

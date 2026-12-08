@@ -31,6 +31,11 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
     /// language detected automatically. Loaded via FluidAudio's `UnifiedAsrManager` with the
     /// `nemotronMultilingual` family. Opt-in: downloads only when chosen.
     case nemotronUnified = "nemotron-unified"
+    /// Parakeet Unified 0.6B streamed while the user speaks: live text in the transcript overlay,
+    /// settled once when the recording stops. FluidAudio's `StreamingUnifiedAsrManager` with its
+    /// default 2.08 s tier, whose encoder meetings already use; decoder, joint and vocab are
+    /// shared with Unified in the same folder. Opt-in: downloads only when chosen.
+    case unifiedLive = "unified-live"
 
     /// The `parakeet.version` UserDefaults key. Unchanged from when v3 was the
     /// multilingual option, so existing selections carry over.
@@ -60,6 +65,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case "bark-clean": self = .barkClean
         case "ultra", "v3": self = .ultra
         case "nemotron-unified": self = .nemotronUnified
+        case "unified-live": self = .unifiedLive
         default: self = .unified
         }
     }
@@ -72,6 +78,9 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         if model.contains("nemotron") {
             // Checked before "unified", which its id also contains.
             self = .nemotronUnified
+        } else if model.contains("unified-live") {
+            // Checked before "unified", which its id also contains.
+            self = .unifiedLive
         } else if model.contains("bark") {
             self = .barkClean
         } else if model.contains("unified") {
@@ -124,6 +133,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case .unified: return "Parakeet Unified (On-device, English)"
         case .ultra: return "Parakeet Ultra (On-device, multilingual)"
         case .nemotronUnified: return "Nemotron Unified (On-device, multilingual)"
+        case .unifiedLive: return "Parakeet Unified Live (On-device, English)"
         }
     }
 
@@ -134,6 +144,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case .unified: return "Parakeet Unified"
         case .ultra: return "Parakeet Ultra"
         case .nemotronUnified: return "Nemotron Unified"
+        case .unifiedLive: return "Parakeet Unified Live"
         }
     }
 
@@ -143,6 +154,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case .unified: return "English (Unified)"
         case .ultra: return "Multilingual (Ultra)"
         case .nemotronUnified: return "Multilingual (Nemotron Unified)"
+        case .unifiedLive: return "English, live text (Unified Live)"
         }
     }
 
@@ -160,6 +172,9 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case .nemotronUnified:
             return "NVIDIA Nemotron Unified. 25 European languages with automatic punctuation "
                 + "and capitalization; detects the language as you speak."
+        case .unifiedLive:
+            return "Parakeet Unified with live text while you speak, so long dictations finish "
+                + "as you stop. English only. No vocabulary boosting."
         }
     }
 
@@ -170,6 +185,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         case .unified: return "About 600 MB"
         case .ultra: return "About 630 MB"
         case .nemotronUnified: return "About 630 MB"
+        case .unifiedLive: return "About 610 MB"
         }
     }
 
@@ -177,14 +193,14 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
     var credit: ParakeetModelCredit? {
         switch self {
         case .barkClean: return .barkClean
-        case .unified, .ultra, .nemotronUnified: return nil
+        case .unified, .ultra, .nemotronUnified, .unifiedLive: return nil
         }
     }
 
     /// Bark Clean and Unified only transcribe English.
     var isEnglishOnly: Bool {
         switch self {
-        case .barkClean, .unified: return true
+        case .barkClean, .unified, .unifiedLive: return true
         case .ultra, .nemotronUnified: return false
         }
     }
@@ -195,27 +211,27 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         switch self {
         case .barkClean: return .bark3Clean
         case .ultra: return .ultra
-        case .unified, .nemotronUnified: return nil
+        case .unified, .nemotronUnified, .unifiedLive: return nil
         }
     }
     #endif
 
-    /// Whether the model has a live (streaming) decoder in this app. Only Unified does
-    /// today, through `StreamingUnifiedAsrManager` (meetings). Phase 2 streaming must
-    /// dispatch on this capability and never run Unified in place of another selection:
-    /// a selected model without a live decoder falls back to its batch path.
+    /// Whether the model has a live (streaming) decoder in this app: Unified through
+    /// `StreamingUnifiedAsrManager` (meetings, and dictation as Unified Live). Dictation streams
+    /// only when Unified Live itself is selected; no other selection ever runs it.
     var supportsLiveStreaming: Bool {
         switch self {
-        case .unified: return true
+        case .unified, .unifiedLive: return true
         case .barkClean, .ultra, .nemotronUnified: return false
         }
     }
 
-    /// Unified and Nemotron Unified both run on FluidAudio's `UnifiedAsrManager`.
+    /// Unified and Nemotron Unified both run on FluidAudio's `UnifiedAsrManager` (Unified Live
+    /// runs on `StreamingUnifiedAsrManager` instead).
     var usesUnifiedBackend: Bool {
         switch self {
         case .unified, .nemotronUnified: return true
-        case .barkClean, .ultra: return false
+        case .barkClean, .ultra, .unifiedLive: return false
         }
     }
 
@@ -226,7 +242,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         switch self {
         case .unified: return .parakeetEnglish
         case .nemotronUnified: return .nemotronMultilingual(.auto)
-        case .barkClean, .ultra: return nil
+        case .barkClean, .ultra, .unifiedLive: return nil
         }
     }
     #endif
@@ -241,7 +257,7 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
     var folderName: String {
         switch self {
         case .barkClean: return "bark-3.0-clean"
-        case .unified: return "parakeet-unified-en-0.6b"
+        case .unified, .unifiedLive: return "parakeet-unified-en-0.6b"
         case .ultra: return "parakeet-ultra"
         case .nemotronUnified: return "nemotron-labs-unified-asr/coreml"
         }
@@ -256,6 +272,9 @@ enum ParakeetModelKind: String, CaseIterable, Identifiable {
         switch self {
         case .unified:
             return ModelNames.ParakeetUnified.requiredModels(variant: "offline").sorted()
+        case .unifiedLive:
+            return ModelNames.ParakeetUnified.requiredModels(variant: nil)
+                .union([ModelNames.ParakeetUnified.streamingEncoderInt8File]).sorted()
         case .nemotronUnified:
             return ModelNames.NemotronUnified.requiredModels(variant: "offline").sorted()
         case .ultra, .barkClean:
@@ -344,6 +363,20 @@ enum ParakeetManager {
     static func modelsPresent(for kind: ParakeetModelKind) -> Bool {
         missingFiles(kind.requiredFiles, in: modelDirectory(for: kind)).isEmpty
     }
+
+    #if canImport(FluidAudio)
+    /// Fetches the Unified Live files that are missing: the streaming encoder and the files it
+    /// shares with Unified. A plain download, never run because a load failed, so a model that
+    /// fails to load stays on disk for Retry to load again.
+    static func downloadUnifiedLive(progress: ProgressHandler?) async throws {
+        try await ModelHub.download(
+            .parakeetUnified,
+            to: modelsDirectory,
+            additionalModelNames: [ModelNames.ParakeetUnified.streamingEncoderInt8File],
+            progressHandler: progress
+        )
+    }
+    #endif
 
     /// Directory to point Finder at for the given model: the model folder once
     /// it exists, otherwise the models root.
