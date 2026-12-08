@@ -460,6 +460,10 @@ This repository includes Cursor-specific rules in `.cursor/rules/` covering proj
 ## Changelog
 - 2026-12-08: Main window header takes clicks again (issue #145): it is a top bar above the
   page, whose scroll view had grown into the title bar area over it; search has a close button.
+- 2026-12-08: Dictation start no longer waits for "Mute system audio while recording" (issue
+  #98). `SystemAudioController` mutes and unmutes on its own serial queue (no settle waits),
+  skips Bluetooth LE as well as classic Bluetooth, lifts a held mute when a meeting starts, and
+  unmutes on quit. Tests and QA builds get no `OutputMuteSwitch`; tests use a fake.
 - 2026-12-08: Main window redesign (issue #80): dark neutral theme, a black sidebar of
   Timeline filters, one header with Start Meeting, the Timeline replacing History, and meeting
   and Compare pages opened from it with a Back link.

@@ -3,6 +3,17 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Dictation start no longer waits for the speaker mute (issue #98)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Send mute and unmute to a serial queue; recording starts at once | Mute, poll for it and sleep 100 ms before recording | The wait cost 100 to 250 ms at every start and up to 150 ms at every stop. |
+| Keep the mute switch and unmute only what the app muted | A volume fade with readback checks | The app cannot tell its own volume writes from the user's by reading the level back; QA found the fade left volumes wrong in ordinary use. |
+| Bluetooth LE skipped like classic Bluetooth | A wider headphone classifier | Smallest change that covers AirPods on LE; other routes behave as before. |
+| A meeting that starts mid-dictation lifts the mute at once | Hold it until the dictation ends | The meeting records system audio. |
+| Start chime keeps its old order (plays as recording starts, after the mute request) | Chime first, mute after it | Muting after a ~130 ms chime would let music into the opening words; the chime was already muted this way before. |
+| Unmute on quit (500 ms cap) | Nothing at quit | Quitting mid-dictation must not leave the output muted. |
+
 ## 2026-12-08: Spoken commands without cleanup, opt-in (issue #95)
 
 | Choice | Rejected | Why |
