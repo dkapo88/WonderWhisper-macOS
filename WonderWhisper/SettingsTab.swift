@@ -50,7 +50,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
   /// Integrations shown as a sub-list inside the Integrations tab.
   enum Integration: String, CaseIterable, Identifiable {
-    case codex
     case beeper
     case hermes
     case mcp
@@ -59,14 +58,13 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var title: String {
       switch self {
-      case .codex: return "Codex"
       case .beeper: return "Beeper"
       case .hermes: return "Hermes"
       case .mcp: return "MCP server"
       }
     }
 
-    /// Codex, Beeper and Hermes are not actively maintained; the MCP server is.
+    /// Beeper and Hermes are not actively maintained; the MCP server is.
     var isExperimental: Bool {
       self != .mcp
     }

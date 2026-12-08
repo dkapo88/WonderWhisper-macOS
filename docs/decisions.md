@@ -43,6 +43,15 @@ in [spec.md](spec.md).
 | Manual meetings unchanged | Guess which app is the call | Without a detected app there is no reliable call process to ask. |
 | If the call app's microphone fails to start, that run is ended and the meeting starts once on System default, with no gain change; a later stream restart looks the call app's microphone up again; a user stop or permission error never falls back | Leave the failed attempt running; raise the gain of a device the user did not pick | Only the stream that recorded counts, and a fallback should not touch an input's volume. |
 
+## 2026-12-08: Retire the Codex and Hermes integrations (issue #120)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Remove the Codex integration (and Hermes after it); keep Beeper | Keep them behind the Experimental badge | Not used, and both depend on third-party apps whose local interfaces keep changing. The app should be as light as possible. |
+| Leave the retired features' UserDefaults keys, files and Keychain items on disk, unread | Delete them on upgrade | Deleting user data is irreversible and buys nothing; an older build or a downgrade still finds them. |
+| Settings sync lists the retired keys as excluded | Keep syncing them, or strip them from the file | The merger keeps entries it does not sync, so older builds on other Macs still read their values. |
+| Keep the shared floating response window and its `Hermes*` type names for Beeper | Rename it in the same change | Renaming is churn across many files and conflicts with the main-window rebuild; it can follow on its own. |
+
 ## 2026-12-08: Meeting microphone stream restarts instead of ending the meeting (issue #97)
 
 | Choice | Rejected | Why |
