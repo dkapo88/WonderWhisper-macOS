@@ -99,7 +99,8 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 - **Main window:** no title bar band; the traffic lights sit over a 208 wide black sidebar.
   The sidebar holds the Timeline filters (All, Dictations, Commands, Meetings) with counts,
   then "Set up" (Dictation, Command, Vocabulary), with Settings at the bottom. Each page has
-  one `MainHeader` (52 tall, on the page surface, no divider). Compare Models, meeting detection
+  one `MainHeader` (52 tall, on the page surface, no divider), a top bar the page scrolls under
+  with the system's soft scroll edge blur (macOS 26 and later). Compare Models, meeting detection
   and Settings live in its More menu. The Timeline is a 680 wide column: the first day has a
   large title, the day's counts and the engine with the template picker; later days a smaller
   title over a hairline. Entries show time, three lines of text and one metadata line; the open

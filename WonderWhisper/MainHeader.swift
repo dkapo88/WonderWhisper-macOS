@@ -13,6 +13,7 @@ struct MainHeader: View {
   var coversTimeline = false
   var onSelect: (SimpleSidebarItem) -> Void
 
+  @Environment(\.startMeeting) private var startMeeting
   @FocusState private var searchFocused: Bool
   /// Why Start Meeting did not start one (a missing key, say), shown on any page.
   @State private var startError: String?
@@ -60,6 +61,20 @@ struct MainHeader: View {
         .onExitCommand(perform: closeSearch)
         .onAppear { searchFocused = true }
         .accessibilityLabel("Search the timeline")
+        .overlay(alignment: .trailing) {
+          Button(action: closeSearch) {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(DesignTokens.Palette.sidebarSymbol)
+              .frame(width: 18, height: 18)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          // Escape closes search wherever focus is, not only in the field.
+          .keyboardShortcut(.cancelAction)
+          .padding(.trailing, 3)
+          .help("Close search (Esc)")
+          .accessibilityLabel("Close search")
+        }
     } else {
       iconButton("magnifyingglass", label: "Search") {
         isSearching = true
@@ -121,7 +136,7 @@ struct MainHeader: View {
         if isRecording {
           await meetings.stopMeeting()
         } else {
-          await meetings.startManualMeeting()
+          await startMeeting(meetings)
           if meetings.activeSessionID == nil, let error = meetings.lastError {
             startError = error
           }
@@ -161,5 +176,12 @@ struct MainHeader: View {
     /// Paper: the header is 52 tall, the height of a unified title bar.
     static let height: CGFloat = 52
     static let iconSize: CGFloat = 28
+  }
+}
+
+extension EnvironmentValues {
+  /// What Start Meeting runs. Tests replace it so a click records nothing.
+  @Entry var startMeeting: @MainActor (MeetingCoordinator) async -> Void = {
+    await $0.startManualMeeting()
   }
 }

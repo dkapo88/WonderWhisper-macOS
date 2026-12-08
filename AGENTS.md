@@ -458,6 +458,8 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-08: Main window header takes clicks again (issue #145): it is a top bar above the
+  page, whose scroll view had grown into the title bar area over it; search has a close button.
 - 2026-12-08: Main window redesign (issue #80): dark neutral theme, a black sidebar of
   Timeline filters, one header with Start Meeting, the Timeline replacing History, and meeting
   and Compare pages opened from it with a Back link.
