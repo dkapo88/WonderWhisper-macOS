@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import WonderWhisper
@@ -112,6 +113,26 @@ struct DictationSilenceGateTests {
     let faint = room(seconds: 1, noiseDBFS: -96)
     #expect(!DictationSilenceGate.analyze(samples: faint, sampleRate: rate).isDigitalSilence)
     #expect(DictationSilenceGate.analyze(samples: faint, sampleRate: rate).isSilent)
+  }
+
+  @Test func exactZerosMeansEveryChannelIsZero() throws {
+    // Stereo: channel 1 exact zeros, channel 2 a constant offset (silent once DC is removed).
+    let url = DictationAudioFixtures.temporaryURL()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate)))
+    buffer.frameLength = AVAudioFrameCount(rate)
+    let channels = try #require(buffer.floatChannelData)
+    for index in 0..<Int(rate) {
+      channels[0][index] = 0
+      channels[1][index] = 0.25
+    }
+    do {
+      let file = try AVAudioFile(forWriting: url, settings: format.settings)
+      try file.write(from: buffer)
+    }
+    let analysis = try #require(DictationSilenceGate.analyze(fileURL: url))
+    #expect(!analysis.isDigitalSilence)
   }
 
   @Test func windowsAreThirtyMillisecondsWithFifteenMillisecondHops() {
