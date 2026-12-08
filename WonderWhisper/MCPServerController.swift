@@ -7,8 +7,9 @@ import Foundation
 @MainActor
 final class MCPServerController: ObservableObject {
   /// Under the test runner the token lives in memory, never in the Keychain.
+  /// It never finds Tailscale there either, so tests cannot change network settings.
   static let shared = AppConfig.isTestRun
-    ? MCPServerController(tokenStore: MCPInMemoryTokenStore())
+    ? MCPServerController(tokenStore: MCPInMemoryTokenStore(), funnel: .disabled)
     : MCPServerController()
 
   enum DefaultsKey {
@@ -38,6 +39,27 @@ final class MCPServerController: ObservableObject {
   @Published private(set) var status: Status = .stopped
   @Published private(set) var token: String?
   @Published private(set) var tokenError: String?
+  @Published private(set) var publicAccess: PublicAccess = .unknown
+  /// Newest first; in memory only.
+  @Published private(set) var accessLog: [MCPAccessLogEntry] = []
+
+  /// Public access through Tailscale Funnel, as Settings shows it.
+  enum PublicAccess: Equatable {
+    case unknown
+    case checking
+    case unavailable(String)
+    case off
+    /// `https://<hostname>/mcp` is reachable from the internet.
+    case on(hostname: String)
+    case conflict(hostname: String)
+    case working(turningOn: Bool)
+    case failed(String)
+
+    var isOn: Bool {
+      if case .on = self { return true }
+      return false
+    }
+  }
 
   private let defaults: UserDefaults
   private let tokenStore: any MCPTokenStoring
@@ -45,6 +67,21 @@ final class MCPServerController: ObservableObject {
   private let limits: MCPServerLimits
   private let authenticator = MCPBearerTokenAuthenticator()
   private let limiter = MCPFailedAuthLimiter()
+  private let publicLimiter = MCPFailedAuthLimiter.publicLimiter()
+  private let rateLimiter = MCPRequestRateLimiter.local()
+  private let publicRateLimiter = MCPRequestRateLimiter.publicLimiter()
+  private let funnel: MCPTailscaleFunnel
+  /// Snapshots reach the main queue in the order they were taken, so a Clear is never undone
+  /// by an older snapshot.
+  private lazy var log = MCPAccessLog { [weak self] entries in
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated { self?.accessLog = entries }
+    }
+  }
+  /// Whether the gate serves requests that come through Funnel.
+  private var publicAccessAllowed = false
+  private var funnelTask: Task<Void, Never>?
+  private var funnelGeneration = 0
   private var gate: MCPRequestGate?
   private var server: MCPHTTPServer?
   private var generation = 0
@@ -53,12 +90,14 @@ final class MCPServerController: ObservableObject {
     defaults: UserDefaults = AppConfig.defaults,
     tokenStore: any MCPTokenStoring = MCPKeychainTokenStore(),
     meetingsDirectory: @escaping () -> URL = { MCPMeetingReader.appMeetingsDirectory },
-    limits: MCPServerLimits = .standard
+    limits: MCPServerLimits = .standard,
+    funnel: MCPTailscaleFunnel = MCPTailscaleFunnel()
   ) {
     self.defaults = defaults
     self.tokenStore = tokenStore
     self.meetingsDirectory = meetingsDirectory
     self.limits = limits
+    self.funnel = funnel
     let settings = Self.loadSettings(from: defaults)
     isEnabled = settings.enabled
     port = settings.port
@@ -100,6 +139,7 @@ final class MCPServerController: ObservableObject {
   func startIfEnabled() {
     guard isEnabled, server == nil else { return }
     startServer()
+    refreshPublicAccess()
   }
 
   func setEnabled(_ enabled: Bool) {
@@ -110,6 +150,8 @@ final class MCPServerController: ObservableObject {
       startServer()
     } else {
       stopServer()
+      // Nothing answers when the server is off, but leave no public route behind either.
+      turnOffPublicAccessIfOn()
     }
   }
 
@@ -118,6 +160,8 @@ final class MCPServerController: ObservableObject {
   func setPort(_ newPort: Int) -> Bool {
     guard Self.portRange.contains(newPort) else { return false }
     guard newPort != port else { return true }
+    // Funnel forwards to the old port; take it down rather than leave a dead public route.
+    turnOffPublicAccessIfOn()
     port = newPort
     defaults.set(newPort, forKey: DefaultsKey.port)
     if isEnabled {
@@ -153,6 +197,7 @@ final class MCPServerController: ObservableObject {
       tokenError = "Couldn't read the token from the Keychain (status \(status))."
     }
     authenticator.setToken(token)
+    if publicAccessBlocker != nil { turnOffPublicAccessIfOn() }
   }
 
   /// Makes a new token. The old one stops working at once, even if saving the new one fails.
@@ -164,6 +209,7 @@ final class MCPServerController: ObservableObject {
       newToken = try MCPToken.generate()
     } catch {
       tokenError = "Couldn't generate a token. Try again."
+      turnOffPublicAccessIfOn()
       return
     }
     do {
@@ -185,6 +231,7 @@ final class MCPServerController: ObservableObject {
         tokenError = "Couldn't save the new token or confirm the old one was removed from "
           + "the Keychain. No token works, also after a restart, until Regenerate succeeds."
       }
+      turnOffPublicAccessIfOn()
     }
   }
 
@@ -200,9 +247,176 @@ final class MCPServerController: ObservableObject {
     startServer()
   }
 
-  /// Stops the server, for app termination and tests.
+  /// Stops the server, for app termination and tests. A Funnel route stays in Tailscale (it
+  /// answers 502 while nothing listens) and Settings shows it again at the next launch.
   func shutdown() {
     stopServer()
+  }
+
+  // MARK: - Public access (Tailscale Funnel)
+
+  var publicURL: String? {
+    guard case let .on(hostname) = publicAccess else { return nil }
+    return "https://\(hostname)\(MCPProtocolHandler.endpointPath)"
+  }
+
+  /// Why public access can't be turned on now, or nil when it can. Public access needs the
+  /// server running and a strong token in place: it never opens without authentication.
+  var publicAccessBlocker: String? {
+    if !isEnabled { return "Turn on the MCP server first." }
+    if tokenError != nil || defaults.bool(forKey: DefaultsKey.retiredTokenPending) {
+      return "Fix the access token first."
+    }
+    guard let token, MCPToken.isStrong(token) else {
+      return "An access token is needed first."
+    }
+    return nil
+  }
+
+  /// Reads Funnel's state from Tailscale. When it already publishes the MCP port (set up in an
+  /// earlier session) it is allowed again only if public access may be on; otherwise it is
+  /// turned off.
+  func refreshPublicAccess() {
+    guard !isFunnelBusy else { return }
+    publicAccess = .checking
+    let port = self.port
+    runFunnelTask { funnel in
+      let state = await funnel.status(port: port)
+      return { self.apply(funnelState: state, port: port) }
+    }
+  }
+
+  /// Publishes the MCP server with Tailscale Funnel. Refused without a strong token.
+  func turnOnPublicAccess() {
+    guard !isFunnelBusy else { return }
+    if let blocker = publicAccessBlocker {
+      publicAccess = .failed(blocker)
+      return
+    }
+    publicAccess = .working(turningOn: true)
+    let port = self.port
+    runFunnelTask { funnel in
+      let result = await funnel.enable(port: port)
+      return {
+        switch result {
+        case let .success(hostname):
+          self.finishTurningOn(hostname: hostname, port: port)
+        case let .failure(error):
+          self.allowPublicRequests(false)
+          if case let .conflict(hostname) = error {
+            self.publicAccess = .conflict(hostname: hostname)
+          } else {
+            self.publicAccess = .failed(error.message)
+          }
+        }
+      }
+    }
+  }
+
+  /// Stops serving public requests at once, then removes the Funnel route.
+  func turnOffPublicAccess() {
+    allowPublicRequests(false)
+    publicAccess = .working(turningOn: false)
+    let port = self.port
+    runFunnelTask { funnel in
+      let result = await funnel.disable(port: port)
+      return {
+        switch result {
+        case .success:
+          self.publicAccess = .off
+        case let .failure(error):
+          // Requests through Funnel still get 403: the app refuses them while this is off.
+          self.publicAccess = .failed("Couldn't turn Funnel off: \(error.message) Public "
+            + "requests are refused meanwhile.")
+        }
+      }
+    }
+  }
+
+  func clearAccessLog() {
+    log.clear()
+  }
+
+  private var isFunnelBusy: Bool {
+    switch publicAccess {
+    case .working, .checking: return true
+    default: return false
+    }
+  }
+
+  /// Turns public access off when it is on or on its way.
+  private func turnOffPublicAccessIfOn() {
+    switch publicAccess {
+    case .on, .working(turningOn: true), .checking:
+      turnOffPublicAccess()
+    default:
+      if publicAccessAllowed { turnOffPublicAccess() }
+    }
+  }
+
+  /// Runs Tailscale commands one operation at a time, in order, off the main thread. Only the
+  /// newest operation's result is applied, so a Turn Off is never undone by an earlier Turn On
+  /// that finishes after it.
+  private func runFunnelTask(
+    _ work: @escaping @Sendable (MCPTailscaleFunnel) async -> @MainActor () -> Void
+  ) {
+    let funnel = self.funnel
+    let previous = funnelTask
+    funnelGeneration += 1
+    let generation = funnelGeneration
+    funnelTask = Task.detached(priority: .utility) { [weak self] in
+      await previous?.value
+      let apply = await work(funnel)
+      await MainActor.run {
+        guard let self, self.funnelGeneration == generation else { return }
+        apply()
+      }
+    }
+  }
+
+  /// Waits for queued Tailscale work, for tests.
+  func waitForPublicAccessWork() async {
+    while let task = funnelTask {
+      await task.value
+      if funnelTask == task { return }
+    }
+  }
+
+  private func finishTurningOn(hostname: String, port: Int) {
+    // The token may have gone, or the server been turned off, while Tailscale was working.
+    guard publicAccessBlocker == nil, port == self.port else {
+      turnOffPublicAccess()
+      return
+    }
+    setTailscaleHostname(hostname)
+    allowPublicRequests(true)
+    publicAccess = .on(hostname: hostname)
+  }
+
+  private func apply(funnelState state: MCPFunnelState, port: Int) {
+    guard port == self.port else { return }
+    switch state {
+    case let .unavailable(reason):
+      allowPublicRequests(false)
+      publicAccess = .unavailable(reason)
+    case .off:
+      allowPublicRequests(false)
+      publicAccess = .off
+    case let .conflict(hostname):
+      allowPublicRequests(false)
+      publicAccess = .conflict(hostname: hostname)
+    case let .on(hostname):
+      if publicAccessBlocker == nil {
+        finishTurningOn(hostname: hostname, port: port)
+      } else {
+        turnOffPublicAccess()
+      }
+    }
+  }
+
+  private func allowPublicRequests(_ allowed: Bool) {
+    publicAccessAllowed = allowed
+    gate?.publicAccessAllowed = allowed
   }
 
   // MARK: - Server
@@ -214,12 +428,15 @@ final class MCPServerController: ObservableObject {
   private func startServer() {
     loadToken()
     let gate = MCPRequestGate(policy: hostPolicy, authenticator: authenticator,
-                              limiter: limiter)
+                              limiter: limiter, publicLimiter: publicLimiter,
+                              rateLimiter: rateLimiter, publicRateLimiter: publicRateLimiter)
+    gate.publicAccessAllowed = publicAccessAllowed
     let reader = MCPMeetingReader(rootDirectory: meetingsDirectory())
     let handler = MCPProtocolHandler(tools: MCPMeetingTools(reader: reader))
     generation += 1
     let generation = self.generation
-    let server = MCPHTTPServer(port: port, limits: limits, gate: gate, handler: handler) {
+    let server = MCPHTTPServer(port: port, limits: limits, gate: gate, handler: handler,
+                               accessLog: log) {
       [weak self] state in
       Task { @MainActor [weak self] in
         guard let self, self.generation == generation else { return }

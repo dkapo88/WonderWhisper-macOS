@@ -153,45 +153,126 @@ struct MCPHostPolicy: Equatable, Sendable {
   }
 }
 
-/// Counts failed authentication across all clients (behind Tailscale Serve every request comes
-/// from 127.0.0.1, so there is no per-client address to key on). Once `threshold` failures land
-/// within `window`, unauthenticated requests get 429 until the oldest failure ages out. A
-/// request with the right token still gets through, so a bad client cannot lock out the real
-/// agent; the 256-bit token makes guessing hopeless anyway.
+/// Counts failed authentication across all clients (behind Tailscale every request comes from
+/// 127.0.0.1, so there is no per-client address to key on). Once `threshold` failures land
+/// within `window`, unauthenticated requests get 429 until the lock ends. A request with the
+/// right token still gets through, so a bad client cannot lock out the real agent; the 256-bit
+/// token makes guessing hopeless anyway.
+///
+/// With `escalates`, each lock that follows another within `maximumLock` lasts twice as long as
+/// the one before (up to `maximumLock`), so a client that keeps failing is slowed further.
 final class MCPFailedAuthLimiter: @unchecked Sendable {
   private let lock = NSLock()
-  private let threshold: Int
+  let threshold: Int
   private let window: TimeInterval
+  private let escalates: Bool
+  private let maximumLock: TimeInterval
   private let now: @Sendable () -> Date
   private var failures: [Date] = []
+  private var lockedUntil: Date?
+  private var lastLockLength: TimeInterval = 0
+  private var lastLockEnd: Date?
 
-  init(threshold: Int = 10, window: TimeInterval = 60,
+  init(threshold: Int = 10, window: TimeInterval = 60, escalates: Bool = false,
+       maximumLock: TimeInterval = 15 * 60,
        now: @escaping @Sendable () -> Date = { Date() }) {
     self.threshold = threshold
     self.window = window
+    self.escalates = escalates
+    self.maximumLock = maximumLock
     self.now = now
+  }
+
+  /// The stricter limiter for requests that arrive through Tailscale Funnel.
+  static func publicLimiter(now: @escaping @Sendable () -> Date = { Date() })
+    -> MCPFailedAuthLimiter {
+    MCPFailedAuthLimiter(threshold: 5, window: 60, escalates: true, now: now)
   }
 
   /// Seconds until requests are accepted again, or nil when not locked.
   func lockedFor() -> Int? {
     lock.withLock {
-      prune()
+      let current = now()
+      if let lockedUntil {
+        if lockedUntil.timeIntervalSince(current) > 0 {
+          return max(1, Int(lockedUntil.timeIntervalSince(current).rounded(.up)))
+        }
+        self.lockedUntil = nil
+      }
+      prune(current)
       guard failures.count >= threshold, let oldest = failures.first else { return nil }
-      return max(1, Int((oldest.addingTimeInterval(window).timeIntervalSince(now())).rounded(.up)))
+      let end: Date
+      if escalates {
+        // A lock soon after the last one is twice as long; a quiet spell resets it.
+        let recent = lastLockEnd.map { current.timeIntervalSince($0) < maximumLock } ?? false
+        let length = recent ? min(maximumLock, max(window, lastLockLength * 2)) : window
+        end = current.addingTimeInterval(length)
+        lastLockLength = length
+        lastLockEnd = end
+        lockedUntil = end
+        failures.removeAll()
+      } else {
+        end = oldest.addingTimeInterval(window)
+      }
+      return max(1, Int(end.timeIntervalSince(current).rounded(.up)))
     }
   }
 
   func recordFailure() {
     lock.withLock {
-      prune()
-      failures.append(now())
+      let current = now()
+      prune(current)
+      failures.append(current)
       if failures.count > threshold { failures.removeFirst(failures.count - threshold) }
     }
   }
 
-  private func prune() {
-    let cutoff = now().addingTimeInterval(-window)
+  private func prune(_ current: Date) {
+    let cutoff = current.addingTimeInterval(-window)
     failures.removeAll { !$0.isAfter(cutoff) }
+  }
+}
+
+/// A sliding-window cap on accepted requests, so even a client with the right token (for
+/// example a leaked one) cannot hammer the meeting store.
+final class MCPRequestRateLimiter: @unchecked Sendable {
+  private let lock = NSLock()
+  let limit: Int
+  private let window: TimeInterval
+  private let now: @Sendable () -> Date
+  private var accepted: [Date] = []
+
+  init(limit: Int, window: TimeInterval = 60,
+       now: @escaping @Sendable () -> Date = { Date() }) {
+    self.limit = limit
+    self.window = window
+    self.now = now
+  }
+
+  /// Requests from this Mac or the tailnet: generous, only a guard against runaway loops.
+  static func local(now: @escaping @Sendable () -> Date = { Date() }) -> MCPRequestRateLimiter {
+    MCPRequestRateLimiter(limit: 600, now: now)
+  }
+
+  /// Requests through Tailscale Funnel: enough for an agent's conversation, not for scraping.
+  static func publicLimiter(now: @escaping @Sendable () -> Date = { Date() })
+    -> MCPRequestRateLimiter {
+    MCPRequestRateLimiter(limit: 60, now: now)
+  }
+
+  /// Counts the request and returns nil, or returns the seconds to wait without counting it.
+  func admit() -> Int? {
+    lock.withLock {
+      let current = now()
+      let cutoff = current.addingTimeInterval(-window)
+      accepted.removeAll { !$0.isAfter(cutoff) }
+      if accepted.count >= limit, let oldest = accepted.first {
+        let wait = oldest.addingTimeInterval(window).timeIntervalSince(current)
+        return max(1, Int(wait.rounded(.up)))
+      }
+      accepted.append(current)
+      return nil
+    }
   }
 }
 
@@ -199,19 +280,56 @@ private extension Date {
   func isAfter(_ other: Date) -> Bool { timeIntervalSince(other) > 0 }
 }
 
-/// The checks every request passes before anything else is read: `Host`, `Origin`, the failed
-/// attempt limit, then the token. Only the request head is looked at.
+/// What the gate decided about one request, for the response and the access log.
+enum MCPAccessOutcome: String, Equatable, Sendable {
+  case allowed
+  case unauthorized
+  case lockedOut
+  case rateLimited
+  case forbidden
+  case publicAccessOff
+  case badRequest
+  case failed
+}
+
+struct MCPGateVerdict: Sendable {
+  /// Nil when the request may continue.
+  let refusal: MCPHTTPResponse?
+  let outcome: MCPAccessOutcome
+  /// The request came through Tailscale Funnel, from the public internet.
+  let isPublic: Bool
+}
+
+/// The checks every request passes before anything else is read: `Host`, `Origin`, whether
+/// public requests are allowed, the failed attempt limit, the token, then the request rate.
+/// Only the request head is looked at.
+///
+/// A request is public when it carries `Tailscale-Funnel-Request`. Tailscale sets that header on
+/// every request that comes in through Funnel and deletes any copy a client sent, so a public
+/// client cannot pass as local. A local process that sends it only gets the stricter limits.
 final class MCPRequestGate: @unchecked Sendable {
+  static let funnelHeader = "Tailscale-Funnel-Request"
+
   private let lock = NSLock()
   private var policy: MCPHostPolicy
+  private var allowsPublic = false
   let authenticator: any MCPAuthenticating
   let limiter: MCPFailedAuthLimiter
+  let publicLimiter: MCPFailedAuthLimiter
+  let rateLimiter: MCPRequestRateLimiter
+  let publicRateLimiter: MCPRequestRateLimiter
 
   init(policy: MCPHostPolicy, authenticator: any MCPAuthenticating,
-       limiter: MCPFailedAuthLimiter = MCPFailedAuthLimiter()) {
+       limiter: MCPFailedAuthLimiter = MCPFailedAuthLimiter(),
+       publicLimiter: MCPFailedAuthLimiter = .publicLimiter(),
+       rateLimiter: MCPRequestRateLimiter = .local(),
+       publicRateLimiter: MCPRequestRateLimiter = .publicLimiter()) {
     self.policy = policy
     self.authenticator = authenticator
     self.limiter = limiter
+    self.publicLimiter = publicLimiter
+    self.rateLimiter = rateLimiter
+    self.publicRateLimiter = publicRateLimiter
   }
 
   var hostPolicy: MCPHostPolicy {
@@ -219,34 +337,69 @@ final class MCPRequestGate: @unchecked Sendable {
     set { lock.withLock { policy = newValue } }
   }
 
-  /// Nil when the request may continue, else the response that refuses it. Refusals carry no
-  /// meeting data and do not say which check failed beyond the status.
+  /// Whether requests through Tailscale Funnel are served. Off by default: a Funnel someone set
+  /// up outside the app gets 403 until public access is turned on in Settings.
+  var publicAccessAllowed: Bool {
+    get { lock.withLock { allowsPublic } }
+    set { lock.withLock { allowsPublic = newValue } }
+  }
+
+  static func isPublic(_ head: MCPHTTPRequestHead) -> Bool {
+    !head.headerValues(funnelHeader).isEmpty
+  }
+
+  /// Nil when the request may continue, else the response that refuses it.
   func check(_ head: MCPHTTPRequestHead) -> MCPHTTPResponse? {
+    evaluate(head).refusal
+  }
+
+  /// Refusals carry no meeting data and do not say which check failed beyond the status.
+  /// `countsRequest` is false for the early look at a head whose body is still to come, so an
+  /// accepted request is counted against the rate limit once.
+  func evaluate(_ head: MCPHTTPRequestHead, countsRequest: Bool = true) -> MCPGateVerdict {
+    let isPublic = Self.isPublic(head)
+    func refuse(_ response: MCPHTTPResponse, _ outcome: MCPAccessOutcome) -> MCPGateVerdict {
+      MCPGateVerdict(refusal: response, outcome: outcome, isPublic: isPublic)
+    }
     let policy = hostPolicy
     let hosts = head.headerValues("Host")
     guard hosts.count == 1 else {
-      return .error(400, code: -32600, message: "A single Host header is required")
+      return refuse(.error(400, code: -32600, message: "A single Host header is required"),
+                    .badRequest)
     }
     guard policy.allowsHost(hosts[0]) else {
-      return .error(403, code: -32600, message: "Host not allowed")
+      return refuse(.error(403, code: -32600, message: "Host not allowed"), .forbidden)
     }
     let origins = head.headerValues("Origin")
     if !origins.isEmpty {
       guard origins.count == 1, policy.allowsOrigin(origins[0]) else {
-        return .error(403, code: -32600, message: "Origin not allowed")
+        return refuse(.error(403, code: -32600, message: "Origin not allowed"), .forbidden)
       }
     }
+    if isPublic && !publicAccessAllowed {
+      return refuse(.error(403, code: -32600, message: "Public access is off"),
+                    .publicAccessOff)
+    }
+    let failures = isPublic ? publicLimiter : limiter
     switch authenticator.authenticate(head) {
     case .authorized:
-      return nil
-    case .missing, .invalid:
-      if let seconds = limiter.lockedFor() {
-        return .error(429, code: -32000, message: "Too many failed attempts",
-                      headers: [("Retry-After", String(seconds))])
+      guard countsRequest else {
+        return MCPGateVerdict(refusal: nil, outcome: .allowed, isPublic: isPublic)
       }
-      limiter.recordFailure()
-      return .error(401, code: -32000, message: "Unauthorized",
-                    headers: [("WWW-Authenticate", "Bearer realm=\"WonderWhisper\"")])
+      if let seconds = (isPublic ? publicRateLimiter : rateLimiter).admit() {
+        return refuse(.error(429, code: -32000, message: "Too many requests",
+                             headers: [("Retry-After", String(seconds))]), .rateLimited)
+      }
+      return MCPGateVerdict(refusal: nil, outcome: .allowed, isPublic: isPublic)
+    case .missing, .invalid:
+      if let seconds = failures.lockedFor() {
+        return refuse(.error(429, code: -32000, message: "Too many failed attempts",
+                             headers: [("Retry-After", String(seconds))]), .lockedOut)
+      }
+      failures.recordFailure()
+      return refuse(.error(401, code: -32000, message: "Unauthorized",
+                           headers: [("WWW-Authenticate", "Bearer realm=\"WonderWhisper\"")]),
+                    .unauthorized)
     }
   }
 }

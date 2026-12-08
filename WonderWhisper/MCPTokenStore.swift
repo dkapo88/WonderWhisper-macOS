@@ -84,6 +84,15 @@ enum MCPToken {
     return prefix + encoded
   }
 
+  /// Whether a token is one `generate()` makes: the prefix and 32 random bytes (43 base64url
+  /// characters). Public access needs one.
+  static func isStrong(_ token: String) -> Bool {
+    guard token.hasPrefix(prefix) else { return false }
+    let body = token.dropFirst(prefix.count)
+    let alphabet = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+    return body.count == 43 && body.allSatisfy(alphabet.contains)
+  }
+
   /// The token with all but its prefix hidden, for display.
   static func masked(_ token: String) -> String {
     prefix + String(repeating: "•", count: 16)

@@ -1,0 +1,326 @@
+import Foundation
+
+/// What running a command produced. The runner never uses a shell.
+struct MCPProcessResult: Equatable, Sendable {
+  var exitCode: Int32
+  var output: String
+  var timedOut = false
+  var launchFailed = false
+
+  static func launchFailure() -> MCPProcessResult {
+    MCPProcessResult(exitCode: -1, output: "", launchFailed: true)
+  }
+}
+
+/// Runs a program with arguments. The app uses `MCPSystemProcessRunner`; tests use a fake, so
+/// they never run `tailscale` or change any network settings.
+protocol MCPProcessRunning: Sendable {
+  func run(_ executable: URL, _ arguments: [String], timeout: TimeInterval) async
+    -> MCPProcessResult
+}
+
+/// `Process` with arguments passed directly (no shell), output captured and a hard timeout.
+struct MCPSystemProcessRunner: MCPProcessRunning {
+  static let maximumOutputBytes = 256 * 1024
+
+  func run(_ executable: URL, _ arguments: [String], timeout: TimeInterval) async
+    -> MCPProcessResult {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .utility).async {
+        continuation.resume(returning: Self.runBlocking(executable, arguments, timeout: timeout))
+      }
+    }
+  }
+
+  private static func runBlocking(
+    _ executable: URL, _ arguments: [String], timeout: TimeInterval
+  ) -> MCPProcessResult {
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = arguments
+    process.standardInput = FileHandle.nullDevice
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = pipe
+    let finished = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in finished.signal() }
+    do {
+      try process.run()
+    } catch {
+      return .launchFailure()
+    }
+    // Read while it runs so a full pipe cannot block the child.
+    let collected = OutputCollector()
+    let reader = DispatchQueue(label: "WonderWhisper.MCPProcessOutput")
+    reader.async {
+      collected.consume(pipe.fileHandleForReading, limit: maximumOutputBytes)
+    }
+    var timedOut = false
+    if finished.wait(timeout: .now() + timeout) == .timedOut {
+      timedOut = true
+      process.terminate()
+      if finished.wait(timeout: .now() + 2) == .timedOut {
+        kill(process.processIdentifier, SIGKILL)
+        finished.wait()
+      }
+    }
+    reader.sync {}
+    return MCPProcessResult(exitCode: process.terminationStatus, output: collected.text,
+                            timedOut: timedOut)
+  }
+
+  private final class OutputCollector: @unchecked Sendable {
+    private var data = Data()
+
+    func consume(_ handle: FileHandle, limit: Int) {
+      while true {
+        let chunk = handle.availableData
+        if chunk.isEmpty { break }
+        if data.count < limit { data.append(chunk.prefix(limit - data.count)) }
+      }
+    }
+
+    var text: String { String(decoding: data, as: UTF8.self) }
+  }
+}
+
+/// Where Funnel stands for this Mac and the MCP port.
+enum MCPFunnelState: Equatable, Sendable {
+  /// The `tailscale` command isn't installed, Tailscale isn't running or not signed in.
+  case unavailable(String)
+  /// Funnel does not serve the MCP server. `hostname` is this Mac's tailnet name when known.
+  case off(hostname: String?)
+  /// Funnel publishes `https://<hostname>` and forwards it to the MCP server.
+  case on(hostname: String)
+  /// Port 443 on this Mac's tailnet name already serves something else, which the app leaves
+  /// alone.
+  case conflict(hostname: String)
+}
+
+enum MCPFunnelError: Error, Equatable, Sendable {
+  case unavailable(String)
+  /// Funnel is not allowed for this tailnet or this Mac (an admin has to turn it on).
+  case notEnabled
+  case conflict(hostname: String)
+  case commandFailed(String)
+  case notConfirmed
+
+  var message: String {
+    switch self {
+    case let .unavailable(reason):
+      return reason
+    case .notEnabled:
+      return "Funnel isn't turned on for your tailnet. Allow it in the Tailscale admin "
+        + "console (Access controls › Funnel), then try again."
+    case let .conflict(hostname):
+      return "https://\(hostname) already serves something else. Turn that off in Tailscale "
+        + "first; WonderWhisper won't replace it."
+    case let .commandFailed(detail):
+      return detail.isEmpty ? "The tailscale command failed." : detail
+    case .notConfirmed:
+      return "Tailscale didn't confirm the change. Check `tailscale funnel status`."
+    }
+  }
+}
+
+/// Publishes the MCP server with Tailscale Funnel: `https://<this Mac's tailnet name>` (port 443,
+/// the only port cloud agents accept) forwards to `http://127.0.0.1:<port>`. The server itself
+/// keeps listening on 127.0.0.1 only; Tailscale does the public HTTPS. The app only adds and
+/// removes its own route on port 443 and never touches anything else in the serve config.
+struct MCPTailscaleFunnel: Sendable {
+  /// Where the Tailscale CLI is on a Mac: the app's bundled CLI, then Homebrew and manual
+  /// installs.
+  static let candidatePaths = [
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/usr/local/bin/tailscale"
+  ]
+  static let httpsPort = 443
+  static let commandTimeout: TimeInterval = 20
+
+  let runner: any MCPProcessRunning
+  let isExecutable: @Sendable (String) -> Bool
+
+  init(
+    runner: any MCPProcessRunning = MCPSystemProcessRunner(),
+    isExecutable: @escaping @Sendable (String) -> Bool = {
+      FileManager.default.isExecutableFile(atPath: $0)
+    }
+  ) {
+    self.runner = runner
+    self.isExecutable = isExecutable
+  }
+
+  /// A Funnel that never finds Tailscale, for the test runner's shared controller.
+  static let disabled = MCPTailscaleFunnel(isExecutable: { _ in false })
+
+  var executable: URL? {
+    Self.candidatePaths.first(where: isExecutable).map { URL(fileURLWithPath: $0) }
+  }
+
+  /// The local address Funnel forwards to. Always the loopback address the server binds.
+  static func proxyTarget(port: Int) -> String {
+    "http://\(MCPHTTPServer.bindHost):\(port)"
+  }
+
+  static func enableArguments(port: Int) -> [String] {
+    ["funnel", "--bg", "--https=\(httpsPort)", proxyTarget(port: port)]
+  }
+
+  static let disableArguments = ["funnel", "--https=\(httpsPort)", "off"]
+  static let statusArguments = ["status", "--json"]
+  static let serveStatusArguments = ["funnel", "status", "--json"]
+
+  // MARK: - Commands
+
+  func status(port: Int) async -> MCPFunnelState {
+    switch await readState(port: port) {
+    case let .success(state): return state
+    case let .failure(error): return .unavailable(error.message)
+    }
+  }
+
+  /// Turns Funnel on for the MCP port and confirms it took effect.
+  func enable(port: Int) async -> Result<String, MCPFunnelError> {
+    let before: MCPFunnelState
+    switch await readState(port: port) {
+    case let .success(state): before = state
+    case let .failure(error): return .failure(error)
+    }
+    switch before {
+    case let .unavailable(reason):
+      return .failure(.unavailable(reason))
+    case let .conflict(hostname):
+      return .failure(.conflict(hostname: hostname))
+    case let .on(hostname):
+      return .success(hostname)
+    case .off:
+      break
+    }
+    guard let executable else { return .failure(.unavailable(Self.notInstalled)) }
+    let result = await runner.run(executable, Self.enableArguments(port: port),
+                                  timeout: Self.commandTimeout)
+    if let error = Self.failure(of: result) { return .failure(error) }
+    switch await readState(port: port) {
+    case let .success(.on(hostname)): return .success(hostname)
+    case let .success(.conflict(hostname)): return .failure(.conflict(hostname: hostname))
+    case let .failure(error): return .failure(error)
+    default: return .failure(.notConfirmed)
+    }
+  }
+
+  /// Removes the app's Funnel route. Does nothing when Funnel isn't serving the MCP port, so a
+  /// route the user set up for something else is never removed.
+  func disable(port: Int) async -> Result<Void, MCPFunnelError> {
+    switch await readState(port: port) {
+    case .success(.on):
+      break
+    case .success:
+      return .success(())
+    case let .failure(error):
+      return .failure(error)
+    }
+    guard let executable else { return .failure(.unavailable(Self.notInstalled)) }
+    let result = await runner.run(executable, Self.disableArguments,
+                                  timeout: Self.commandTimeout)
+    if let error = Self.failure(of: result) { return .failure(error) }
+    if case .success(.on) = await readState(port: port) {
+      return .failure(.notConfirmed)
+    }
+    return .success(())
+  }
+
+  // MARK: - Reading state
+
+  static let notInstalled = "Tailscale isn't installed. Install it from tailscale.com and "
+    + "sign in."
+
+  private func readState(port: Int) async -> Result<MCPFunnelState, MCPFunnelError> {
+    guard let executable else { return .success(.unavailable(Self.notInstalled)) }
+    let status = await runner.run(executable, Self.statusArguments, timeout: Self.commandTimeout)
+    guard !status.launchFailed, !status.timedOut else {
+      return .success(.unavailable("Couldn't run the tailscale command."))
+    }
+    let node = Self.parseNode(status.output)
+    guard let node, node.running else {
+      return .success(.unavailable("Tailscale isn't connected. Open Tailscale and sign in."))
+    }
+    guard let hostname = node.hostname else {
+      return .success(.unavailable("Tailscale didn't report this Mac's tailnet name. Turn "
+        + "on MagicDNS in the Tailscale admin console."))
+    }
+    let serve = await runner.run(executable, Self.serveStatusArguments,
+                                 timeout: Self.commandTimeout)
+    if let error = Self.failure(of: serve) { return .failure(error) }
+    return .success(Self.state(serveConfig: serve.output, hostname: hostname, port: port))
+  }
+
+  /// The parts of `tailscale status --json` the app needs: whether Tailscale is running and
+  /// this Mac's tailnet name without the trailing dot.
+  static func parseNode(_ output: String) -> (running: Bool, hostname: String?)? {
+    guard let object = jsonObject(output) else { return nil }
+    let running = object["BackendState"] as? String == "Running"
+    let dnsName = (object["Self"] as? [String: Any])?["DNSName"] as? String
+    return (running, dnsName.flatMap(MCPHostPolicy.normalizedHostname))
+  }
+
+  /// Funnel's state for `hostname:443` from `tailscale funnel status --json`: on when Funnel is
+  /// allowed there and `/` proxies to the MCP server, a conflict when that address serves
+  /// anything else, off otherwise.
+  static func state(serveConfig output: String, hostname: String, port: Int) -> MCPFunnelState {
+    let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+    // An empty serve config prints `{}` or nothing.
+    guard !trimmed.isEmpty, let config = jsonObject(trimmed) else {
+      return .off(hostname: hostname)
+    }
+    let key = "\(hostname):\(httpsPort)"
+    let web = (config["Web"] as? [String: Any]).flatMap { entry(in: $0, key: key) }
+    let handlers = (web as? [String: Any])?["Handlers"] as? [String: Any] ?? [:]
+    let tcp = (config["TCP"] as? [String: Any])?[String(httpsPort)] as? [String: Any]
+    let funnelAllowed = (config["AllowFunnel"] as? [String: Any])
+      .flatMap { entry(in: $0, key: key) } as? Bool ?? false
+    let ours = handlers.count == 1
+      && isOurProxy((handlers["/"] as? [String: Any])?["Proxy"] as? String, port: port)
+    if ours {
+      return funnelAllowed ? .on(hostname: hostname) : .off(hostname: hostname)
+    }
+    if !handlers.isEmpty || tcp?["TCPForward"] != nil {
+      return .conflict(hostname: hostname)
+    }
+    return .off(hostname: hostname)
+  }
+
+  /// Whether a serve proxy target is the MCP server's loopback address and port.
+  static func isOurProxy(_ proxy: String?, port: Int) -> Bool {
+    guard var value = proxy?.lowercased() else { return false }
+    while value.hasSuffix("/") { value.removeLast() }
+    return [proxyTarget(port: port), "http://localhost:\(port)"].contains(value)
+  }
+
+  private static func entry(in dictionary: [String: Any], key: String) -> Any? {
+    dictionary.first { $0.key.lowercased() == key }?.value
+  }
+
+  private static func jsonObject(_ output: String) -> [String: Any]? {
+    // Some versions print a notice before the JSON; read from the first brace.
+    guard let start = output.firstIndex(of: "{") else { return nil }
+    let data = Data(output[start...].utf8)
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+  }
+
+  /// Nil for success, else what went wrong. Output is shortened and never logged.
+  static func failure(of result: MCPProcessResult) -> MCPFunnelError? {
+    if result.launchFailed { return .unavailable("Couldn't run the tailscale command.") }
+    let lowered = result.output.lowercased()
+    if lowered.contains("funnel is not enabled") || lowered.contains("funnel not available")
+      || lowered.contains("login.tailscale.com/f/funnel") {
+      return .notEnabled
+    }
+    if result.timedOut {
+      return .commandFailed("The tailscale command didn't finish in time.")
+    }
+    guard result.exitCode != 0 else { return nil }
+    let firstLine = result.output.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+    return .commandFailed(String(firstLine.prefix(200)))
+  }
+}
