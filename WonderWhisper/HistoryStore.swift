@@ -6,7 +6,7 @@ import OSLog
 final class HistoryStore: ObservableObject {
     @Published private(set) var entries: [HistoryEntry] = []
     /// Other Macs' entries from iCloud sync, kept apart: never saved here and never counted by
-    /// retention. At most `maxEntries` of the newest are shown.
+    /// retention. The history limit is this Mac's own; every imported entry is shown.
     @Published private(set) var importedEntries: [HistoryEntry] = []
     private(set) var importedOrigins: [UUID: String] = [:]
     /// Called before a user's delete removes anything; false means it couldn't be recorded
@@ -42,10 +42,10 @@ final class HistoryStore: ObservableObject {
     private var initialLoadWorkItem: DispatchWorkItem?  // Track background work for cancellation
     private let backgroundQueue = DispatchQueue(label: "com.wonderwhisper.history", qos: .utility)
 
-    init() {
+    init(directory: URL? = nil) {
        let fm = FileManager.default
-       let root = AppStoragePaths.appSupportRoot(fileManager: fm)
-       let base = root.appendingPathComponent("History", isDirectory: true)
+       let base = directory ?? AppStoragePaths.appSupportRoot(fileManager: fm)
+           .appendingPathComponent("History", isDirectory: true)
        self.baseDir = base
        self.entriesDir = base.appendingPathComponent("entries", isDirectory: true)
        self.audioDir = base.appendingPathComponent("audio", isDirectory: true)
@@ -122,11 +122,13 @@ final class HistoryStore: ObservableObject {
         guard !isLoadingMore else { return }
         
         isLoadingMore = true
-        
+        // Never past the limit, so loading a page can't trim (and delete) an entry.
+        let pageSize = min(self.pageSize, max(0, maxEntries - entries.count))
+
         backgroundQueue.async { [weak self] in
             guard let self = self else { return }
             
-            let endIndex = min(self.currentIndex + self.pageSize, self.allEntryFiles.count)
+            let endIndex = min(self.currentIndex + pageSize, self.allEntryFiles.count)
             let filesToLoad = Array(self.allEntryFiles[self.currentIndex..<endIndex])
             
             var newEntries: [HistoryEntry] = []
@@ -145,6 +147,12 @@ final class HistoryStore: ObservableObject {
                 
                 // Enforce max entries after loading
                 self.enforceMaxEntries()
+                // The list merges in other Macs' entries by date, so it needs all of this
+                // Mac's kept entries, not just the first page.
+                if self.hasMoreEntries, !filesToLoad.isEmpty,
+                   self.entries.count < self.maxEntries {
+                    self.loadNextPage()
+                }
             }
         }
     }
@@ -342,7 +350,7 @@ final class HistoryStore: ObservableObject {
     }
 
     func setImported(_ imported: [(record: HistoryEntry, owner: String)]) {
-        let newest = imported.sorted { $0.record.date > $1.record.date }.prefix(maxEntries)
+        let newest = imported.sorted { $0.record.date > $1.record.date }
         importedOrigins = Dictionary(newest.map { ($0.record.id, $0.owner) }) { first, _ in first }
         importedEntries = newest.map(\.record)
     }
