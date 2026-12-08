@@ -13,8 +13,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var hermesResponseWindow: HermesResponseWindowController?
   private var meetingOverlay: MeetingOverlayWindowController?
 
+  func applicationWillFinishLaunching(_ notification: Notification) {
+    // Test host or harness launch: no Dock icon, and the app can never become active, so the
+    // focus never leaves whatever the user is working in.
+    if AppConfig.runsHeadless { NSApp.setActivationPolicy(.prohibited) }
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
     SettingsRouter.shared.viewModel = vm
+    // Headless: no menu bar item, overlays or panels; nothing that could be ordered on screen.
+    guard !AppConfig.runsHeadless else { return }
     menuBar = MenuBarController(viewModel: vm)
     recordingBarOverlay = RecordingBarOverlayController(viewModel: vm)
     // Live transcript overlay for Soniox/xAI streaming. It self-subscribes to the view model
