@@ -26,6 +26,9 @@ struct WonderWhisperApp: App {
         WindowGroup(id: SettingsRouter.mainWindowID) {
             ContentView(vm: appDelegate.vm)
         }
+        // Headless (test host, capture harness): the main window neither opens nor restores.
+        .defaultLaunchBehavior(AppConfig.runsHeadless ? .suppressed : .automatic)
+        .restorationBehavior(AppConfig.runsHeadless ? .disabled : .automatic)
         .commands {
             // Mac convention puts "Check for Updates…" in the app menu, directly under
             // "About". CommandGroup(after: .appInfo) is the only placement AppKit exposes
