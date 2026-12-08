@@ -23,18 +23,6 @@ enum ChatTemperatureSupport {
     }
   }
 
-  /// A 400 whose error message says the temperature parameter is unsupported, not allowed or
-  /// deprecated. Only the extracted message counts, so metadata or an echoed word never does.
-  static func isTemperatureRejection(_ error: Error) -> Bool {
-    guard case .http(400, let body)? = error as? ProviderError else { return false }
-    let message = OpenRouterStreamParser.errorMessage(in: Data(body.utf8)).lowercased()
-    return message.range(of: rejectionPattern, options: .regularExpression) != nil
-  }
-
-  private static let rejectionPattern =
-    #"(unsupported|unknown|invalid) (parameter|value)[^.]{0,40}temperature"#
-    + #"|temperature[^.]{0,60}(not supported|unsupported|not allowed|not permitted|deprecated|does not support|only the default)"#
-
   private static func key(url: URL, model: String) -> String {
     "\(url.host ?? "")|\(model.lowercased())"
   }

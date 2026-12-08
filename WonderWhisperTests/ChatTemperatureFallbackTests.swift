@@ -92,48 +92,92 @@ struct ChatTemperatureFallbackTests {
     ((try? JSONSerialization.jsonObject(with: body)) as? NSDictionary) ?? [:]
   }
 
-  @Test func unrelatedBadRequestMentioningTemperatureIsNotRetried() async throws {
-    let bodies = [
-      // The word only in metadata.
-      #"{"error":{"message":"Maximum context length exceeded","metadata":{"input":"temperature"}}}"#,
-      // The message echoes the user's own word.
-      #"{"error":{"message":"Maximum context length exceeded for input: what is the temperature today"}}"#,
-    ]
-    for errorBody in bodies {
-      let model = "vendor/plain-\(UUID().uuidString)"
-      let stub = TemperatureStubProtocol.install([(400, errorBody), (200, Self.answer)])
-      await #expect(throws: ProviderError.self) {
-        _ = try await client().postChat(to: Self.url, body: request(model: model), timeout: 5)
-      }
-      #expect(stub.bodies.count == 1)
-      #expect(!ChatTemperatureSupport.rejects(url: Self.url, model: model))
+  private static let sse = """
+  data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":"stop"}]}
 
-      let streamStub = TemperatureStubProtocol.install([(400, errorBody), (200, Self.answer)])
-      await #expect(throws: ProviderError.self) {
-        for try await _ in client().streamChat(to: Self.url, body: request(model: model), timeout: 5) {}
-      }
-      #expect(streamStub.bodies.count == 1)
-      #expect(!ChatTemperatureSupport.rejects(url: Self.url, model: model))
-    }
+  data: [DONE]
+
+  """
+
+  /// Runs one first response through both paths, with a success (or `second`) queued after it.
+  /// Returns the request count and the error each path surfaced, if any.
+  private func runBothPaths(
+    first: (Int, String), second: (Int, String)? = nil, model: String
+  ) async -> [(requests: Int, error: Error?)] {
+    var results: [(requests: Int, error: Error?)] = []
+    let chat = TemperatureStubProtocol.install([first, second ?? (200, Self.answer)])
+    do {
+      _ = try await client().postChat(to: Self.url, body: request(model: model + "-chat"), timeout: 5)
+      results.append((chat.bodies.count, nil))
+    } catch { results.append((chat.bodies.count, error)) }
+    let stream = TemperatureStubProtocol.install([first, second ?? (200, Self.sse)])
+    do {
+      for try await _ in client().streamChat(to: Self.url, body: request(model: model + "-stream"), timeout: 5) {}
+      results.append((stream.bodies.count, nil))
+    } catch { results.append((stream.bodies.count, error)) }
     TemperatureStubProtocol.install([])
+    return results
   }
 
-  @Test func knownRejectionWordingsAreRecognised() {
-    let rejections = [
-      "Unsupported parameter: 'temperature' is not supported with this model.",
-      "Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported.",
-      "`temperature` is deprecated for this model.",
-      "temperature: not allowed for this model",
+  @Test func anyBadRequestNamingTemperatureRetriesOnce() async {
+    let wrappedRaw = #"{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"`temperature` is deprecated for this model.\"}}"#
+    let bodies = [
+      // Range validation.
+      #"{"error":{"message":"Invalid value for 'temperature': expected a number between 0 and 2."}}"#,
+      // Bedrock wording.
+      #"{"error":{"message":"temperature may only be set to 1 when thinking is enabled or in adaptive mode."}}"#,
+      // OpenRouter's wrapper with the upstream error in metadata.raw.
+      #"{"error":{"message":"Provider returned error","code":400,"metadata":{"raw":""# + wrappedRaw + #"","provider_name":"Anthropic"}}}"#,
+      #"{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model."}}"#,
     ]
-    for message in rejections {
-      #expect(ChatTemperatureSupport.isTemperatureRejection(ProviderError.http(status: 400, body: message)))
+    for body in bodies {
+      let model = "vendor/named-\(UUID().uuidString)"
+      for result in await runBothPaths(first: (400, body), model: model) {
+        #expect(result.requests == 2, "\(body)")
+        #expect(result.error == nil, "\(body)")
+      }
+      #expect(ChatTemperatureSupport.rejects(url: Self.url, model: model + "-chat"))
+      #expect(ChatTemperatureSupport.rejects(url: Self.url, model: model + "-stream"))
     }
-    #expect(!ChatTemperatureSupport.isTemperatureRejection(
-      ProviderError.http(status: 500, body: rejections[0])
-    ))
-    #expect(!ChatTemperatureSupport.isTemperatureRejection(
-      ProviderError.http(status: 400, body: "Prompt mentions temperature twice; invalid API key")
-    ))
+  }
+
+  @Test func falsePositiveCostsOneRequestAndSurfacesTheSecondError() async {
+    let quoted = #"{"error":{"message":"Maximum context length exceeded for input: the temperature is not supported by this sensor"}}"#
+    let second = #"{"error":{"message":"Maximum context length exceeded"}}"#
+    let model = "vendor/quoted-\(UUID().uuidString)"
+    for result in await runBothPaths(first: (400, quoted), second: (400, second), model: model) {
+      #expect(result.requests == 2)
+      guard case let ProviderError.http(status, body)? = result.error else {
+        Issue.record("expected the second 400")
+        continue
+      }
+      #expect(status == 400)
+      #expect(body.contains("Maximum context length exceeded"))
+      #expect(!body.contains("sensor"))
+    }
+    #expect(!ChatTemperatureSupport.rejects(url: Self.url, model: model + "-chat"))
+    #expect(!ChatTemperatureSupport.rejects(url: Self.url, model: model + "-stream"))
+  }
+
+  @Test func badRequestWithoutTheWordIsNotRetried() async {
+    let model = "vendor/unrelated-\(UUID().uuidString)"
+    let body = #"{"error":{"message":"Maximum context length exceeded","metadata":{"input":"too long"}}}"#
+    for result in await runBothPaths(first: (400, body), model: model) {
+      #expect(result.requests == 1)
+      #expect(result.error is ProviderError)
+    }
+  }
+
+  @Test func earlyEndedStreamIsNotRemembered() async throws {
+    let model = "vendor/early-\(UUID().uuidString)"
+    let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n"
+    let stub = TemperatureStubProtocol.install([(400, Self.rejection), (200, truncated)])
+    defer { TemperatureStubProtocol.install([]) }
+    await #expect(throws: OpenRouterStreamParser.StreamError.endedEarly) {
+      for try await _ in client().streamChat(to: Self.url, body: request(model: model), timeout: 5) {}
+    }
+    #expect(stub.bodies.count == 2)
+    #expect(!ChatTemperatureSupport.rejects(url: Self.url, model: model))
   }
 
   @Test func retryChangesOnlyTemperature() async throws {

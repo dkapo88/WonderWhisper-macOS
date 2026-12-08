@@ -213,14 +213,16 @@ struct OpenRouterHTTPClient {
         return try JSONSerialization.data(withJSONObject: object)
     }
 
-    /// The sent request carried `temperature` and the answer says that parameter is rejected.
-    private static func isRetryableRejection(_ error: Error, request: Data, model: String) -> Bool {
-        let object = (try? JSONSerialization.jsonObject(with: request)) as? [String: Any]
-        guard object?["temperature"] != nil,
-              ChatTemperatureSupport.isTemperatureRejection(error) else { return false }
-        os_log("Model rejected temperature; retrying without it: %{public}@",
-               log: Self.log, type: .info, model)
-        return true
+    /// An HTTP 400 whose body mentions `temperature`, to a request that sent one: retried once
+    /// without it. A false positive costs one extra request and then surfaces that one's error.
+    private struct TemperatureRejected: Error {}
+
+    private static func checkTemperatureRejection(status: Int, body: Data, request: Data) throws {
+        let sent = (try? JSONSerialization.jsonObject(with: request)) as? [String: Any]
+        guard status == 400, sent?["temperature"] != nil,
+              String(decoding: body, as: UTF8.self).range(of: "temperature", options: .caseInsensitive) != nil
+        else { return }
+        throw TemperatureRejected()
     }
 
     // Non-streaming chat
@@ -228,7 +230,7 @@ struct OpenRouterHTTPClient {
         let request = try encoded(body, for: url)
         do {
             return try await sendChat(to: url, body: request, timeout: timeout)
-        } catch where Self.isRetryableRejection(error, request: request, model: body.model) {
+        } catch is TemperatureRejected {
             let data = try await sendChat(
                 to: url, body: Self.removingTemperature(from: request), timeout: timeout
             )
@@ -249,6 +251,7 @@ struct OpenRouterHTTPClient {
         req.httpBody = body
         let (data, resp) = try await (customSession ?? Self.session).data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            try Self.checkTemperatureRejection(status: http.statusCode, body: data, request: body)
             throw ProviderError.http(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "<no body>")
         }
         return data
@@ -263,16 +266,19 @@ struct OpenRouterHTTPClient {
                 do {
                     let request = try encoded(streamingBody, for: url)
                     let bytes: URLSession.AsyncBytes
+                    var retried = false
                     do {
                         bytes = try await openStream(to: url, body: request, timeout: timeout)
-                    } catch where Self.isRetryableRejection(error, request: request, model: body.model) {
+                    } catch is TemperatureRejected {
                         // Only the HTTP status is retried, before any text has been yielded.
+                        retried = true
                         bytes = try await openStream(
                             to: url, body: Self.removingTemperature(from: request), timeout: timeout
                         )
-                        ChatTemperatureSupport.markRejected(url: url, model: body.model)
                     }
                     try await OpenRouterStreamParser.relay(bytes.lines) { continuation.yield($0) }
+                    // Remembered only once the answer without it has finished.
+                    if retried { ChatTemperatureSupport.markRejected(url: url, model: body.model) }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -303,6 +309,7 @@ struct OpenRouterHTTPClient {
                 data.append(byte)
                 if data.count >= 4_096 { break }
             }
+            try Self.checkTemperatureRejection(status: http.statusCode, body: data, request: body)
             throw ProviderError.http(
                 status: http.statusCode,
                 body: OpenRouterStreamParser.errorMessage(in: data)
