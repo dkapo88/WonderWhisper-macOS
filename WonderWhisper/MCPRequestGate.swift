@@ -348,11 +348,7 @@ final class MCPRequestGate: @unchecked Sendable {
     !head.headerValues(funnelHeader).isEmpty
   }
 
-  /// Nil when the request may continue, else the response that refuses it.
-  func check(_ head: MCPHTTPRequestHead) -> MCPHTTPResponse? {
-    evaluate(head).refusal
-  }
-
+  /// Decides whether the request may continue (`refusal` is nil) or how it is refused.
   /// Refusals carry no meeting data and do not say which check failed beyond the status.
   /// `countsRequest` is false for the early look at a head whose body is still to come, so an
   /// accepted request is counted against the rate limit once.
