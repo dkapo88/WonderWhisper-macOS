@@ -3,6 +3,16 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Dark neutral theme (issue #80)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Fixed surface colours per appearance (dark: black sidebar, #0A0A0B window, #121214 cards, #1F1F22 hairlines; light: the neutral light values) | System window and fill colours | The owner chose the darkest of the drawn levels; system colours are grey, not black. Light appearance stays and follows the same rule. |
+| Lists keep native selection (click, arrow keys, VoiceOver) and stop drawing the highlight, and rows draw a lighter tone of their surface | Accent highlight; rows as buttons with no list selection | The accent highlight is blue and its white text is unreadable on a light tone; buttons would lose keyboard selection. |
+| Switches keep the system accent; checkboxes, progress and links take a neutral tint, filled actions use `PrimaryButtonStyle` | A neutral app accent colour | A neutral accent would also grey the switches, and the accent-filled default button puts white text on it. |
+| Focus rings, text selection and native menus keep the system accent | Override them | They are drawn by AppKit from the user's system accent; overriding them means replacing native controls. |
+| Floating panels keep system fills (`panelCardFill`, `panelSeparator`) | The window card colours | They sit on material over other apps, not on the window background. |
+
 ## 2026-12-08: Local live streaming dictation (issue #93)
 
 | Choice | Rejected | Why |

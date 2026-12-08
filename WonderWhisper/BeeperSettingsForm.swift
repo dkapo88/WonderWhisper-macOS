@@ -100,6 +100,7 @@ struct BeeperSettingsForm: View {
     return HStack(spacing: DesignTokens.Spacing.xSmall) {
       Toggle("Monitor \(name)", isOn: entry.isEnabled)
         .toggleStyle(.checkbox)
+        .tint(DesignTokens.Palette.controlTint)
         .labelsHidden()
         .help(chat.isEnabled ? "Monitored. Uncheck to pause." : "Paused.")
         .accessibilityLabel("Monitor \(name)")
@@ -118,7 +119,7 @@ struct BeeperSettingsForm: View {
         makeDefault(chat)
       } label: {
         Image(systemName: isDefault ? "star.fill" : "star")
-          .foregroundStyle(isDefault ? Color.accentColor : Color.secondary)
+          .foregroundStyle(isDefault ? Color.primary : Color.secondary)
       }
       .buttonStyle(.borderless)
       .disabled(!chat.isEnabled || isDefault)
