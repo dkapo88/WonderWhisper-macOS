@@ -138,8 +138,8 @@ final class MCPServerController: ObservableObject {
   /// Called once at launch: starts the server if the user turned it on earlier.
   func startIfEnabled() {
     guard isEnabled, server == nil else { return }
+    // Funnel's state is read once the server is running (see `apply(_:)`).
     startServer()
-    refreshPublicAccess()
   }
 
   func setEnabled(_ enabled: Bool) {
@@ -260,10 +260,14 @@ final class MCPServerController: ObservableObject {
     return "https://\(hostname)\(MCPProtocolHandler.endpointPath)"
   }
 
-  /// Why public access can't be turned on now, or nil when it can. Public access needs the
-  /// server running and a strong token in place: it never opens without authentication.
+  /// Why public access can't be turned on now, or nil when it can. Public access needs this
+  /// server running on its port and a strong token in place: it never opens without
+  /// authentication, and never publishes a port some other program holds.
   var publicAccessBlocker: String? {
     if !isEnabled { return "Turn on the MCP server first." }
+    guard status == .running(port: port) else {
+      return "The MCP server isn't running on port \(port)."
+    }
     if tokenError != nil || defaults.bool(forKey: DefaultsKey.retiredTokenPending) {
       return "Fix the access token first."
     }
@@ -465,18 +469,24 @@ final class MCPServerController: ObservableObject {
       status = .starting
     case let .running(port):
       status = .running(port: Int(port))
+      // At launch, and after a restart, show (or take down) a Funnel left from before.
+      if publicAccess == .unknown { refreshPublicAccess() }
     case let .failed(.portInUse(port)):
       status = .portInUse(port: Int(port))
       server = nil
       gate = nil
+      // Another program has the port: Funnel must not publish it.
+      turnOffPublicAccessIfOn()
     case let .failed(.invalidPort(port)):
       status = .failed("Port \(port) is not valid.")
       server = nil
       gate = nil
+      turnOffPublicAccessIfOn()
     case let .failed(.other(message)):
       status = .failed(message)
       server = nil
       gate = nil
+      turnOffPublicAccessIfOn()
     }
   }
 }

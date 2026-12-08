@@ -38,7 +38,8 @@ struct MCPServerSettingsForm: View {
       portText = String(controller.port)
       hostnameText = controller.tailscaleHostname
       controller.loadToken()
-      if controller.isEnabled, controller.publicAccess == .unknown {
+      if controller.status == .running(port: controller.port),
+         controller.publicAccess == .unknown {
         controller.refreshPublicAccess()
       }
     }

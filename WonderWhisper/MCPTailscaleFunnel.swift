@@ -210,13 +210,16 @@ struct MCPTailscaleFunnel: Sendable {
   }
 
   /// Removes the app's Funnel route. Does nothing when Funnel isn't serving the MCP port, so a
-  /// route the user set up for something else is never removed.
+  /// route the user set up for something else is never removed. When Tailscale's state can't
+  /// be read, it fails rather than claim the route is gone.
   func disable(port: Int) async -> Result<Void, MCPFunnelError> {
     switch await readState(port: port) {
     case .success(.on):
       break
-    case .success:
+    case .success(.off), .success(.conflict):
       return .success(())
+    case let .success(.unavailable(reason)):
+      return .failure(.unavailable(reason))
     case let .failure(error):
       return .failure(error)
     }
@@ -224,10 +227,12 @@ struct MCPTailscaleFunnel: Sendable {
     let result = await runner.run(executable, Self.disableArguments,
                                   timeout: Self.commandTimeout)
     if let error = Self.failure(of: result) { return .failure(error) }
-    if case .success(.on) = await readState(port: port) {
+    switch await readState(port: port) {
+    case .success(.off), .success(.conflict):
+      return .success(())
+    default:
       return .failure(.notConfirmed)
     }
-    return .success(())
   }
 
   // MARK: - Reading state

@@ -26,6 +26,10 @@ struct MCPPublicAccessSettingsClickTests {
     let (controller, cleanUp) = try makeController(fake: fake)
     defer { cleanUp() }
     controller.setEnabled(true)
+    for _ in 0..<300 where controller.status != .running(port: controller.port) {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    await controller.waitForPublicAccessWork()
     controller.turnOnPublicAccess()
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess.isOn)
@@ -75,6 +79,7 @@ struct MCPPublicAccessSettingsClickTests {
     for _ in 0..<300 where controller.status != .running(port: controller.port) {
       try await Task.sleep(nanoseconds: 10_000_000)
     }
+    await controller.waitForPublicAccessWork()
     let port = controller.port
     _ = await MCPRawHTTP.exchange(port: port, raw: MCPRawHTTP.request(
       port: port, headers: MCPTestServer.jsonHeaders, body: MCPTestServer.initialize

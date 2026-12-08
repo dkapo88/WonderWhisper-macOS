@@ -105,6 +105,18 @@ struct MCPPublicAccessTests {
     }
   }
 
+  @Test func disableFailsWhenTailscaleCannotBeReadInsteadOfClaimingItIsOff() async {
+    let fake = FakeTailscale()
+    #expect(await fake.funnel.enable(port: 7373) == .success(FakeTailscale.hostname))
+    fake.backendRunning = false
+    guard case .failure(.unavailable) = await fake.funnel.disable(port: 7373) else {
+      Issue.record("An unreadable Tailscale must not count as Funnel removed")
+      return
+    }
+    #expect(!fake.calls.contains(MCPTailscaleFunnel.disableArguments))
+    #expect(fake.funnelPort == 7373)
+  }
+
   @Test func serveConfigParsingHandlesEmptyNoticesAndCaseAndSlashes() {
     let host = FakeTailscale.hostname
     #expect(MCPTailscaleFunnel.state(serveConfig: "", hostname: host, port: 7373)
@@ -327,6 +339,13 @@ struct MCPPublicAccessControllerTests {
     })
   }
 
+  /// Turns the server on and waits until it runs and its first Funnel check is done.
+  private func start(_ controller: MCPServerController) async {
+    controller.setEnabled(true)
+    await waitUntil { controller.status == .running(port: controller.port) }
+    await controller.waitForPublicAccessWork()
+  }
+
   private func waitUntil(_ condition: () -> Bool) async {
     for _ in 0..<300 where !condition() {
       try? await Task.sleep(nanoseconds: 10_000_000)
@@ -343,7 +362,7 @@ struct MCPPublicAccessControllerTests {
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess == .failed("Turn on the MCP server first."))
 
-    controller.setEnabled(true)
+    await start(controller)
     tokens.failSaves = true
     tokens.failDeletes = true
     controller.regenerateToken()
@@ -363,8 +382,7 @@ struct MCPPublicAccessControllerTests {
     let fake = FakeTailscale()
     let (controller, cleanUp) = try makeController(fake: fake)
     defer { cleanUp() }
-    controller.setEnabled(true)
-    await waitUntil { controller.status == .running(port: controller.port) }
+    await start(controller)
     let port = controller.port
     let token = try #require(controller.token)
 
@@ -403,7 +421,7 @@ struct MCPPublicAccessControllerTests {
     let tokens = MCPInMemoryTokenStore()
     let (controller, cleanUp) = try makeController(fake: fake, tokens: tokens)
     defer { cleanUp() }
-    controller.setEnabled(true)
+    await start(controller)
     controller.turnOnPublicAccess()
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess.isOn)
@@ -413,7 +431,7 @@ struct MCPPublicAccessControllerTests {
     #expect(controller.publicAccess == .off)
     #expect(fake.funnelPort == nil)
 
-    controller.setEnabled(true)
+    await start(controller)
     controller.turnOnPublicAccess()
     await controller.waitForPublicAccessWork()
     #expect(controller.publicAccess.isOn)
@@ -424,11 +442,28 @@ struct MCPPublicAccessControllerTests {
     #expect(fake.funnelPort == nil)
   }
 
+  @Test func aPortHeldByAnotherProgramIsNeverPublished() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    let holder = try #require(MCPRawHTTP.occupy(port: controller.port))
+    defer { close(holder) }
+    controller.setEnabled(true)
+    await waitUntil { controller.status == .portInUse(port: controller.port) }
+    #expect(controller.status == .portInUse(port: controller.port))
+    #expect(controller.publicAccessBlocker != nil)
+    controller.turnOnPublicAccess()
+    await controller.waitForPublicAccessWork()
+    #expect(!controller.publicAccess.isOn)
+    #expect(!fake.calls.contains(MCPTailscaleFunnel.enableArguments(port: controller.port)))
+    #expect(fake.funnelPort == nil)
+  }
+
   @Test func turnOffRightAfterTurnOnEndsOff() async throws {
     let fake = FakeTailscale()
     let (controller, cleanUp) = try makeController(fake: fake)
     defer { cleanUp() }
-    controller.setEnabled(true)
+    await start(controller)
     controller.turnOnPublicAccess()
     controller.turnOffPublicAccess()
     await controller.waitForPublicAccessWork()
@@ -447,7 +482,7 @@ struct MCPPublicAccessControllerTests {
     #expect(controller.publicAccess == .off)
     #expect(fake.funnelPort == nil)
 
-    controller.setEnabled(true)
+    await start(controller)
     fake.funnelPort = controller.port
     controller.refreshPublicAccess()
     await controller.waitForPublicAccessWork()
