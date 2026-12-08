@@ -135,7 +135,7 @@ enum DeterministicDictationFormatter {
       let after = end < cores.count ? cores[end] : ""
       let first = phrase.words[0]
       if phrase.command == .scratch {
-        if literalBeforeCommand[first]?.contains(before) == true
+        if literalBefore.contains(before) || literalBeforeCommand[first]?.contains(before) == true
           || literalAfterScratch.contains(after) { return nil }
         return (phrase.words.count, .scratch)
       }
@@ -169,7 +169,13 @@ enum DeterministicDictationFormatter {
     while let last = out.last, last == " " || last == "\n" { out.removeLast() }
     if let last = out.last, ".?!".contains(last) { out.removeLast() }
     while let last = out.last, last == " " || ",;:".contains(last) { out.removeLast() }
-    if let cut = out.lastIndex(where: { ".?!\n".contains($0) }) {
+    // A full stop followed by a digit is a decimal point ("12.50"), not a sentence end.
+    let cut = out.indices.last { index in
+      guard ".?!\n".contains(out[index]) else { return false }
+      let next = out.index(after: index)
+      return out[index] != "." || next == out.endIndex || !out[next].isNumber
+    }
+    if let cut {
       out = String(out[...cut])
     } else {
       out = ""
