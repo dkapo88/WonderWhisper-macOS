@@ -104,6 +104,8 @@ actor DictationController {
     /// Recording keeps running this long after a release or toggle stop, so the last word is not
     /// clipped. Cancel (Escape) during the tail stops at once.
     static let defaultReleaseTail: TimeInterval = 0.2
+    /// A clip of exact zeros at least this long tells the user the mic sent nothing.
+    static let digitalSilenceNoticeSeconds: TimeInterval = 0.4
     private let releaseTail: TimeInterval
     private var releaseTailTask: Task<Void, Error>?
     /// Set while a stop is finishing, so repeated stop requests finalise once.
@@ -324,8 +326,14 @@ actor DictationController {
             }
             if let analysis, analysis.isSilent {
                 let level = analysis.loudestWindowDBFS
-                AppLog.dictation.log("Silence gate: loudest window \(level, format: .fixed(precision: 1), privacy: .public) dBFS; skipping transcription")
+                let floor = analysis.noiseFloorDBFS ?? DictationSilenceGate.floorDBFS
+                AppLog.dictation.log("Silence gate: loudest window \(level, format: .fixed(precision: 1), privacy: .public) dBFS, floor \(floor, format: .fixed(precision: 1), privacy: .public) dBFS, sustained \(analysis.sustainedWindows, privacy: .public) windows, digital silence \(analysis.isDigitalSilence, privacy: .public), \(analysis.durationSeconds, format: .fixed(precision: 2), privacy: .public) s; skipping transcription")
                 stageTimings?.outcome = "silent"
+                // Exact zeros for longer than a tap: the mic delivered no signal at all (muted in
+                // hardware, a closed lid, a stuck device), which a quiet room never does.
+                if analysis.isDigitalSilence, analysis.durationSeconds >= Self.digitalSilenceNoticeSeconds {
+                    await reportRecoveryFailure("The microphone sent no sound. Check that it is connected and not muted, or choose another in Settings → Audio.")
+                }
                 if isStreamingProvider {
                     // Close the stream (normal closure) and discard whatever it had.
                     await abortStreamer(streamer)

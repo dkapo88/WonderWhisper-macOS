@@ -26,7 +26,8 @@ recording; a release during startup stops the session once recording; repeated s
 once. Recording continues 200 ms after release or a toggle stop (`releaseTail`); Escape or cancel
 during that tail stops at once and inserts nothing. In `finalizeTranscript`, after the recording is
 complete, `DictationSilenceGate` (30 ms DC-removed RMS windows every 15 ms, loudest below -50 dBFS
-= silent) skips ASR, LLM and insertion for file engines and closes Soniox/xAI streams without a
+= silent unless 12+ windows run at `max(-66, noise floor + 12)` dBFS; exact zeros for 0.4 s or more
+also tell the user the mic sent no sound) skips ASR, LLM and insertion for file engines and closes Soniox/xAI streams without a
 fallback; the backup WAV still goes to history. The file-stable poll runs only when the recorder's
 finish delegate did not report success; the 80 ms insertion settle runs only when the target app
 had to be activated.

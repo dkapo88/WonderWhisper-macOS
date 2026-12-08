@@ -48,6 +48,72 @@ struct DictationSilenceGateTests {
     #expect(!DictationSilenceGate.analyze(samples: clip, sampleRate: rate).isSilent)
   }
 
+  /// Seeded room noise at roughly `rmsDBFS`, with an optional quiet tone added from `toneStart`.
+  private func room(
+    seconds: Double, noiseDBFS: Double, toneDBFS: Double? = nil, toneSeconds: Double = 0, toneStart: Double = 0.5
+  ) -> [Float] {
+    var generator = SeededNoise(seed: 3)
+    // Uniform noise in [-a, a] has RMS a / sqrt(3).
+    let amplitude = Float(pow(10, noiseDBFS / 20) * 3.0.squareRoot())
+    var clip = (0..<Int(seconds * rate)).map { _ in generator.next() * amplitude }
+    if let toneDBFS {
+      let tone = DictationAudioFixtures.sine(seconds: toneSeconds, rmsDBFS: toneDBFS, frequency: 220)
+      let offset = Int(toneStart * rate)
+      for (index, sample) in tone.enumerated() where offset + index < clip.count { clip[offset + index] += sample }
+    }
+    return clip
+  }
+
+  @Test func quietSpeechWellAboveAQuietRoomPasses() {
+    // Soft speech at -56 dBFS for 400 ms over a -72 dBFS room: below -50, but clearly speech.
+    let analysis = DictationSilenceGate.analyze(
+      samples: room(seconds: 2, noiseDBFS: -72, toneDBFS: -56, toneSeconds: 0.4), sampleRate: rate
+    )
+    #expect(analysis.loudestWindowDBFS < DictationSilenceGate.silenceThresholdDBFS)
+    #expect(abs((analysis.noiseFloorDBFS ?? 0) - -72) < 3)
+    #expect(analysis.sustainedWindows >= DictationSilenceGate.quietSpeechWindows)
+    #expect(!analysis.isSilent)
+  }
+
+  @Test func aShortQuietClickStaysSilent() {
+    // 120 ms at -56 dBFS: too short to be a word.
+    let analysis = DictationSilenceGate.analyze(
+      samples: room(seconds: 2, noiseDBFS: -72, toneDBFS: -56, toneSeconds: 0.12), sampleRate: rate
+    )
+    #expect(analysis.sustainedWindows < DictationSilenceGate.quietSpeechWindows)
+    #expect(analysis.isSilent)
+  }
+
+  @Test func soundBelowTheQuietSpeechMinimumStaysSilent() {
+    // 20 dB over an almost silent room, but at -68 dBFS: below the -66 dBFS minimum.
+    let analysis = DictationSilenceGate.analyze(
+      samples: room(seconds: 2, noiseDBFS: -88, toneDBFS: -68, toneSeconds: 0.6), sampleRate: rate
+    )
+    #expect(analysis.isSilent)
+  }
+
+  @Test func soundLessThanTwelveDBOverTheRoomStaysSilent() {
+    // -56 dBFS over a -64 dBFS room: only 8 dB of contrast.
+    let analysis = DictationSilenceGate.analyze(
+      samples: room(seconds: 2, noiseDBFS: -64, toneDBFS: -60, toneSeconds: 0.6), sampleRate: rate
+    )
+    #expect(analysis.isSilent)
+  }
+
+  @Test func runsBridgeOneQuietWindowButNotTwo() {
+    let loud = -50.0, quiet = -90.0
+    #expect(DictationSilenceGate.sustainedRun([loud, loud, quiet, loud], threshold: -60) == 3)
+    #expect(DictationSilenceGate.sustainedRun([loud, loud, quiet, quiet, loud], threshold: -60) == 2)
+    #expect(DictationSilenceGate.sustainedRun([quiet, quiet], threshold: -60) == 0)
+  }
+
+  @Test func onlyExactZerosAreDigitalSilence() {
+    #expect(DictationSilenceGate.analyze(samples: DictationAudioFixtures.silence(seconds: 1), sampleRate: rate).isDigitalSilence)
+    let faint = room(seconds: 1, noiseDBFS: -96)
+    #expect(!DictationSilenceGate.analyze(samples: faint, sampleRate: rate).isDigitalSilence)
+    #expect(DictationSilenceGate.analyze(samples: faint, sampleRate: rate).isSilent)
+  }
+
   @Test func windowsAreThirtyMillisecondsWithFifteenMillisecondHops() {
     // 1 s at 16 kHz: windows of 480 samples every 240 samples; the last starts at 15_600.
     let analysis = DictationSilenceGate.analyze(samples: DictationAudioFixtures.silence(seconds: 1), sampleRate: rate)

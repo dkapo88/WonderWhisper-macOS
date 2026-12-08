@@ -3,6 +3,14 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Quiet-speech silence rescue and digital-silence notice (issue #91)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Below -50 dBFS, still transcribe when 12+ windows (180 ms) run at `max(-66, noise floor + 12)` dBFS, one quiet window bridged | Lower the fixed threshold | Soft speech on a low-gain mic in a quiet room sits at -51 to -60 dBFS; a lower fixed line would let room noise through on louder mics. The contrast and length rules keep clicks and hum out. |
+| Tell the user when a clip of 0.4 s or more is exact zeros | Drop it silently like any silent clip | A real mic always carries noise; exact zeros mean the mic sent nothing (muted, lid closed, stuck), and the user would otherwise retry into the same dead mic. |
+| No sample-rate renegotiation on digital silence | Switch the device's nominal rate and back to unstick it | It changes a system-wide device setting under any call or app using that mic, and its benefit is unproven now that each dictation opens a fresh engine. |
+
 ## 2026-12-08: Start chime waits for real audio (issue #91)
 
 | Choice | Rejected | Why |
