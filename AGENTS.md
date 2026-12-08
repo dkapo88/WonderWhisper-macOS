@@ -23,8 +23,10 @@ A hotkey dictation is a `DictationSessionMachine` session (starting, recording, 
 hotkey's prompt and ASR/LLM settings are resolved synchronously into a `DictationConfiguration`
 and applied with the recorder start in one controller step; the selected-text check runs while
 recording; a release during startup stops the session once recording; repeated stops finalise
-once. Recording continues 200 ms after release or a toggle stop (`releaseTail`); Escape or cancel
-during that tail stops at once and inserts nothing. In `finalizeTranscript`, after the recording is
+once. Recording continues 200 ms after release or a toggle stop (`releaseTail`); with device-bound
+capture the tail adapts (`DictationReleaseTail`, 20 ms frame levels from the tap): 40 ms or more
+when 200 ms of quiet has already been heard around the release, up to 600 ms while the user is
+still talking. Escape or cancel during that tail stops at once and inserts nothing. In `finalizeTranscript`, after the recording is
 complete, `DictationSilenceGate` (30 ms DC-removed RMS windows every 15 ms, loudest below -50 dBFS
 = silent unless 12+ windows run at `max(-66, noise floor + 12)` dBFS; exact zeros for 0.4 s or more
 also tell the user the mic sent no sound) skips ASR, LLM and insertion for file engines and closes Soniox/xAI streams without a

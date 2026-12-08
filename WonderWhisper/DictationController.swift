@@ -953,11 +953,24 @@ actor DictationController {
 
     /// Waits out the release tail while still recording. False when the session was cancelled
     /// (or replaced) during the tail, in which case the caller must do nothing more.
+    /// With the default tail and a recorder that reports frame levels, the tail adapts
+    /// (`DictationReleaseTail`: 40-600 ms around the 200 ms default); otherwise it is fixed.
     private func recordReleaseTail() async -> Bool {
         let epoch = sessionEpoch
         if releaseTail > 0 {
             let nanoseconds = UInt64(releaseTail * 1_000_000_000)
-            let tail = Task { try await Task.sleep(nanoseconds: nanoseconds) }
+            let frames = releaseTail == Self.defaultReleaseTail ? recorder.releaseTailFrames : nil
+            // Measured from now, like the fixed tail, so it is never shorter than before even
+            // when a chord guard delayed the stop past the physical key-up.
+            let releasedAt = DictationClock.now()
+            let tail = Task {
+                guard let frames else { return try await Task.sleep(nanoseconds: nanoseconds) }
+                while DictationReleaseTail.decide(
+                    frames: frames.snapshot(), releasedAt: releasedAt, now: DictationClock.now()
+                ) == .keepRecording {
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+            }
             releaseTailTask = tail
             let completed = (try? await tail.value) != nil
             if releaseTailTask == tail { releaseTailTask = nil }

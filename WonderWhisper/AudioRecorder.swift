@@ -15,11 +15,18 @@ struct DictationCaptureStop: Equatable {
 /// implementation; tests substitute a fake that writes a WAV file.
 protocol DictationAudioCapturing: AnyObject {
     var captureProfile: AudioRecorder.CaptureProfile { get set }
+    /// Frame levels of the recording in progress for the adaptive release tail; nil keeps the
+    /// fixed tail.
+    var releaseTailFrames: DictationReleaseTailFrames? { get }
     func startRecording() throws -> URL
     func stopRecording() -> URL?
     func stopRecordingAndWaitForFinish() async -> DictationCaptureStop
     func startStreamingPCM16(onFrame: @escaping (Data) -> Void) throws
     func stopStreamingPCM16()
+}
+
+extension DictationAudioCapturing {
+    var releaseTailFrames: DictationReleaseTailFrames? { nil }
 }
 
 final class AudioRecorder: NSObject, DictationAudioCapturing {
@@ -75,6 +82,9 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     private var pendingLevels: [Float] = []
     private var lastLevel: Float = 0
     private var firstAudioGate: DictationFirstAudioGate?
+    private let tailFrames = DictationReleaseTailFrames()
+    /// The legacy fallback records without frame levels, so it keeps the fixed tail.
+    var releaseTailFrames: DictationReleaseTailFrames? { usesLegacyCapture ? nil : tailFrames }
     private var captureStartUptime: TimeInterval = 0
     private var captureSession = 0
 
@@ -654,6 +664,7 @@ extension AudioRecorder {
             captureSession += 1
             captureStartUptime = DictationClock.now()
             firstAudioGate = DictationFirstAudioGate(waitsForSignal: waitsForSignal)
+            tailFrames.reset()
             let session = captureSession
             audioQueue.asyncAfter(deadline: .now() + DictationFirstAudioGate.bluetoothCap) { [weak self] in
                 guard let self, self.captureSession == session else { return }
@@ -674,12 +685,15 @@ extension AudioRecorder {
     /// release tail whole (the writer batches streaming back to ~100 ms). The format is left nil
     /// so the tap follows whatever the device delivers; the writer adapts per buffer.
     private func installCaptureTap(on input: AVAudioInputNode, sampleRate: Double) {
-        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(sampleRate / 50), format: nil) { [weak self] buffer, _ in
-            self?.audioQueue.async { self?.consumeCaptureBuffer(buffer) }
+        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(sampleRate / 50), format: nil) { [weak self] buffer, when in
+            // Host time says when the audio was captured, which the release tail compares with
+            // the key-up time; arrival time would be a tap late.
+            let capturedAt = when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: when.hostTime) : nil
+            self?.audioQueue.async { self?.consumeCaptureBuffer(buffer, capturedAt: capturedAt) }
         }
     }
 
-    private func consumeCaptureBuffer(_ buffer: AVAudioPCMBuffer) {
+    private func consumeCaptureBuffer(_ buffer: AVAudioPCMBuffer, capturedAt: TimeInterval?) {
         guard let writer = captureWriter else { return }
         // One meter level per ~1/30 s of audio, however large a buffer the engine delivered.
         let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
@@ -688,12 +702,27 @@ extension AudioRecorder {
         pendingLevels.append(contentsOf: levels)
         if pendingLevels.count > 6 { pendingLevels.removeFirst(pendingLevels.count - 6) }
         levelLock.unlock()
-        if firstAudioGate != nil, let channel = buffer.floatChannelData?[0] {
-            observeFirstAudio(rmsDBFS: DictationFirstAudioGate.rmsDBFS(
-                UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
-            ))
+        if let channel = buffer.floatChannelData?[0] {
+            let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
+            if firstAudioGate != nil { observeFirstAudio(rmsDBFS: DictationFirstAudioGate.rmsDBFS(samples)) }
+            // Without a capture time the frames cannot be placed against key-up: skip them, and
+            // the tail stays fixed.
+            if let capturedAt { appendTailFrames(samples, sampleRate: buffer.format.sampleRate, capturedAt: capturedAt) }
         }
         writer.append(buffer)
+    }
+
+    /// 20 ms frame levels for the adaptive release tail. A remainder shorter than a frame is
+    /// skipped, so delivered audio is never overestimated.
+    private func appendTailFrames(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double, capturedAt: TimeInterval) {
+        let frameLength = max(1, Int(sampleRate * DictationReleaseTail.frameSeconds))
+        for start in stride(from: 0, through: samples.count - frameLength, by: frameLength) {
+            let slice = UnsafeBufferPointer(rebasing: samples[start..<(start + frameLength)])
+            tailFrames.append(DictationReleaseTail.Frame(
+                start: capturedAt + Double(start) / sampleRate,
+                levelDBFS: DictationFirstAudioGate.rmsDBFS(slice)
+            ))
+        }
     }
 
     /// Feeds the first-audio gate (audio queue only) and reports the moment it opens.
