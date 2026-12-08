@@ -86,8 +86,12 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       .flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
   }
 
+  /// The cached copies, minus any delete already journaled or seen, so a delete made just
+  /// before a quit can't bring a record back at the next launch.
   var importedRecords: [(record: Record, owner: String)] {
-    state.imported.values.sorted { $0.envelope.id.uuidString < $1.envelope.id.uuidString }
+    let deleted = RecordSyncJournal.read(journalURL).union(state.tombstones)
+    return state.imported.values.filter { !deleted.contains($0.envelope.id) }
+      .sorted { $0.envelope.id.uuidString < $1.envelope.id.uuidString }
       .map { ($0.envelope.record, $0.envelope.owner) }
   }
 
