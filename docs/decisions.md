@@ -14,6 +14,7 @@ in [spec.md](spec.md).
 | Chosen mic fails to start: one retry on the system default | Retry the same mic 3 times, then walk the priority list | Unproven benefit and up to 300 ms more start latency; a dictation on the default mic beats a failed one. |
 | Route change mid-recording: restart the tap once on the new format, else stop and keep what was recorded | Stop on any change | Opening a Bluetooth mic can change its format right after start; stopping would end those dictations. |
 | Hidden `audio.capture.legacyRecorder` fallback for one release | A Settings row, or no fallback | Real hardware varies; this gives a way back without adding UI. |
+| Multichannel input: each buffer is the average of the channels that carry signal, and the file, stream, meter and gates all use that one mono buffer | The converter's downmix, or channel 1 only | The downmix wrote silence for discrete multichannel layouts; one rule keeps the meter and gates agreeing with the file. |
 
 ## 2026-12-08: Cohere Transcribe 2 Nano on device (issue #82)
 
