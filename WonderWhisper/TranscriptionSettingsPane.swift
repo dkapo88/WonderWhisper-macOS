@@ -106,7 +106,8 @@ struct TranscriptionSettingsPane: View {
         LocalModelStatusRow(model: model, status: vm.modelStatus, language: vm.transcriptionLanguage)
       }
 
-      if choice.parakeetModel != nil || choice.localModel == .cohereNano {
+      if choice.parakeetModel != nil || choice.localModel == .qwen
+        || choice.localModel == .cohereNano {
         Picker(selection: $keepModelInMemory) {
           ForEach(ParakeetKeepInMemory.allCases) { option in
             Text(option.title).tag(option.rawValue)
@@ -114,8 +115,7 @@ struct TranscriptionSettingsPane: View {
         } label: {
           SettingsRowLabel(
             title: "Keep model in memory",
-            info: "After this long without dictation the model is released to free its memory "
-              + "(about 600 MB for Parakeet). The next dictation loads it again while you speak."
+            info: "Always is fastest; shorter times save memory between dictations."
           )
         }
         .onChange(of: keepModelInMemory) { _, _ in vm.keepModelInMemoryDidChange() }
@@ -212,6 +212,12 @@ struct TranscriptionSettingsPane: View {
         alias: AppConfig.sonioxAPIKeyAlias,
         detail: "Soniox V6 dictation and meetings.",
         onSave: vm.saveSonioxApiKey
+      )
+      APIKeyRow(
+        title: "Cohere",
+        alias: AppConfig.cohereAPIKeyAlias,
+        detail: "Cohere Transcribe 2 and Nano. No vocabulary boosting.",
+        onSave: vm.saveCohereApiKey
       )
     } header: {
       SettingsSectionTitle(

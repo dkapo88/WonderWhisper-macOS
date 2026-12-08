@@ -32,7 +32,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--routes all|offline,soniox-dictation,groq,xai-batch,xai-streaming,openrouter,parakeet-local,qwen-local,cohere-nano-local,meeting-soniox,meeting-grok,meeting-parakeet,meeting-soniox-async] [--runs N] [--out DIR] [--no-models]"
+      echo "Usage: $0 [--routes all|offline,soniox-dictation,groq,xai-batch,cohere,cohere-nano,xai-streaming,openrouter,parakeet-local,qwen-local,cohere-nano-local,meeting-soniox,meeting-grok,meeting-parakeet,meeting-soniox-async] [--runs N] [--out DIR] [--no-models]"
       exit 0
       ;;
     *)
@@ -51,7 +51,7 @@ export TEST_RUNNER_WW_TRANSCRIPTION_BENCH_OUT="$OUT_DIR"
 export TEST_RUNNER_WW_RUN_MODEL_TESTS="$ENABLE_MODELS"
 
 # Forward any provider API keys present in the caller's environment without printing them.
-for key in SONIOX_API_KEY GROQ_API_KEY XAI_API_KEY OPENROUTER_API_KEY; do
+for key in SONIOX_API_KEY GROQ_API_KEY XAI_API_KEY OPENROUTER_API_KEY COHERE_API_KEY; do
   if [[ -n "${!key:-}" ]]; then
     export "TEST_RUNNER_${key}=${!key}"
   fi

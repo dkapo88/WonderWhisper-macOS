@@ -238,6 +238,11 @@ final class TranscriptionModelStatusCenter: ObservableObject {
       #endif
     case .cohereNano:
       let nanoDirectory = CohereNanoTranscriptionProvider.modelDirectory
+      // Retry reloads the files first; only files rejected again are replaced.
+      if force, CohereNanoTranscriptionProvider.modelsPresent(),
+         try await CohereNanoTranscriptionProvider.shared.retryLoad() {
+        return
+      }
       if force || !CohereNanoTranscriptionProvider.modelsPresent(),
          FileManager.default.fileExists(atPath: nanoDirectory.path) {
         // Files that fail to load, or an incomplete folder: move them to the Bin and fetch again.

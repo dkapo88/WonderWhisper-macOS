@@ -71,7 +71,7 @@ struct DictationControllerSessionTests {
 
   private func makeController(
     recorder: FakeRecorder,
-    transcriber: FakeTranscriber,
+    transcriber: any TranscriptionProvider,
     inserter: FakeInserter,
     tail: TimeInterval = DictationController.defaultReleaseTail
   ) async -> DictationController {
@@ -167,6 +167,28 @@ struct DictationControllerSessionTests {
     #expect(inserter.inserted.isEmpty)
     #expect(await controller.currentState() == .idle)
     // The backup recording is kept for recovery.
+    let url = try? #require(recorder.recordingURL)
+    #expect(url.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+    if let url { try? FileManager.default.removeItem(at: url) }
+  }
+
+  @Test func recordingTooLongForCohereKeepsTheBackupAndInsertsNothing() async {
+    let recorder = FakeRecorder(samples: speech())
+    // A tiny limit stands in for 25 MB; no key, so nothing could be sent anyway.
+    let cohere = CohereTranscriptionProvider(
+      client: CohereHTTPClient(apiKeyProvider: { nil }), maxFileBytes: 100
+    )
+    let inserter = FakeInserter()
+    let controller = await makeController(
+      recorder: recorder, transcriber: cohere, inserter: inserter, tail: 0
+    )
+    await controller.toggle(userPrompt: "")
+    await controller.finish(userPrompt: "")
+
+    let expected = CohereTranscriptionError.recordingTooLong(bytes: 0).localizedDescription
+    #expect(await controller.currentState() == .error(expected))
+    #expect(inserter.inserted.isEmpty)
+    // The backup recording survives for reprocessing with another engine.
     let url = try? #require(recorder.recordingURL)
     #expect(url.map { FileManager.default.fileExists(atPath: $0.path) } == true)
     if let url { try? FileManager.default.removeItem(at: url) }

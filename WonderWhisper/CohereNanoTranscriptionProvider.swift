@@ -21,12 +21,15 @@ struct CohereNanoEngine: Sendable {
 enum CohereNanoError: LocalizedError {
   case frameworkMissing
   case modelsMissing
+  /// Core ML or FluidAudio rejected the files themselves (not a cancellation or a transient error).
+  case modelRejected(String)
 
   var errorDescription: String? {
     switch self {
     case .frameworkMissing: return "Cohere Nano needs FluidAudio, which this build does not include."
     case .modelsMissing:
       return "Cohere Transcribe 2 Nano isn't downloaded yet. Download it in Settings → Transcription."
+    case .modelRejected(let reason): return reason
     }
   }
 }
@@ -147,11 +150,28 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
     #endif
   }
 
+  /// True only for errors that mean the files on disk are bad: Core ML refusing a model,
+  /// FluidAudio's own model checks, or an unreadable vocabulary. Cancellation, I/O hiccups such
+  /// as EAGAIN and anything else are not, so they never mark a healthy download as broken.
+  static func isModelRejection(_ error: Error) -> Bool {
+    #if canImport(FluidAudio)
+    if error is CohereAsrError { return true }
+    #endif
+    let ns = error as NSError
+    if ns.domain == "com.apple.CoreML" { return true }
+    return ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.propertyListReadCorrupt.rawValue
+  }
+
   static let liveLoader: Loader = { directory in
     #if canImport(FluidAudio)
-    let models = try await CoherePipeline.loadModels(
-      encoderDir: directory, decoderDir: directory, vocabDir: directory, model: .transcribe2Nano
-    )
+    let models: CoherePipeline.LoadedModels
+    do {
+      models = try await CoherePipeline.loadModels(
+        encoderDir: directory, decoderDir: directory, vocabDir: directory, model: .transcribe2Nano
+      )
+    } catch where isModelRejection(error) {
+      throw CohereNanoError.modelRejected(error.localizedDescription)
+    }
     let pipeline = CoherePipeline()
     return CohereNanoEngine { samples, language in
       let result = try await pipeline.transcribeLong(
@@ -235,12 +255,24 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
       guard generation == loadGeneration else { throw error }
       loadTask = nil
       failure = error.localizedDescription
-      if !(error is CohereNanoError) {
-        // Core ML rejected the files on disk: remember it across relaunches.
+      if case CohereNanoError.modelRejected = error {
+        // The files on disk were rejected: remember it across relaunches.
         try? Data(error.localizedDescription.utf8)
           .write(to: directory.appendingPathComponent(Self.loadFailureMarker))
       }
       throw error
+    }
+  }
+
+  /// Retry after a load failure: load the files on disk again before replacing anything.
+  /// Returns false when they are rejected again; any other failure is thrown.
+  func retryLoad() async throws -> Bool {
+    failure = nil
+    do {
+      _ = try await readyEngine()
+      return true
+    } catch CohereNanoError.modelRejected {
+      return false
     }
   }
 

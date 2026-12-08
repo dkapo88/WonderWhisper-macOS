@@ -173,6 +173,172 @@ struct UIRenderSnapshotTests {
     }
   }
 
+  /// Every main-window destination at the default (1100 × 720) and minimum (780 × 500) window
+  /// sizes, with made-up history, vocabulary and Hermes sessions, plus the Settings window at its
+  /// real size for comparison. Images are named `main-<size>-<destination>-<appearance>`:
+  /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderMainWindow()`.
+  @Test(.enabled(if: outputDirectory != nil))
+  func renderMainWindow() async throws {
+    let directory = try #require(Self.outputDirectory)
+    try FileManager.default.createDirectory(
+      atPath: directory,
+      withIntermediateDirectories: true
+    )
+    let vm = try await liveViewModel()
+    try await seedSampleHistory(into: vm.history)
+    let originalVocabulary = (vm.vocabCustom, vm.vocabSpelling)
+    vm.vocabCustom = "WonderWhisper\nParakeet\nSoniox\nHolland Club"
+    vm.vocabSpelling = "wonder whisper -> WonderWhisper\nsony ox -> Soniox"
+    let originalSessions = vm.hermesSessions
+    let originalHermesSelection = vm.selectedHermesSessionID
+    vm.hermesSessions = Self.sampleHermesSessions()
+    vm.selectedHermesSessionID = vm.hermesSessions.first?.id
+    defer {
+      vm.hermesSessions = originalSessions
+      vm.selectedHermesSessionID = originalHermesSelection
+      vm.vocabCustom = originalVocabulary.0
+      vm.vocabSpelling = originalVocabulary.1
+    }
+
+    let original = vm.simpleSidebarSelection
+    let sizes: [(String, CGSize)] = [
+      ("default", CGSize(width: 1100, height: 720)),
+      ("minimum", CGSize(width: 780, height: 500))
+    ]
+    for (label, size) in sizes {
+      for item in SimpleSidebarItem.displayOrder {
+        vm.simpleSidebarSelection = item
+        try await render(
+          AnyView(ContentView(vm: vm)),
+          size: size,
+          to: directory,
+          name: "main-\(label)-\(item.rawValue)",
+          includeTitlebar: true,
+          composited: true
+        )
+      }
+    }
+    vm.simpleSidebarSelection = original
+
+    let router = SettingsRouter.shared
+    let originalTab = router.selectedTab
+    router.selectedTab = .general
+    try await render(
+      AnyView(SettingsRootView(vm: vm)),
+      size: CGSize(
+        width: DesignTokens.Width.settingsWindow,
+        height: DesignTokens.Width.settingsWindowHeight
+      ),
+      to: directory,
+      name: "settings-window-general",
+      includeTitlebar: true,
+      composited: true
+    )
+    router.selectedTab = originalTab
+  }
+
+  /// Writes made-up history entries into the test host's scratch store and reloads it.
+  private func seedSampleHistory(into history: HistoryStore) async throws {
+    let entriesDirectory = AppStoragePaths.appSupportRoot()
+      .appendingPathComponent("History/entries", isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: entriesDirectory,
+      withIntermediateDirectories: true
+    )
+    let now = Date()
+    let samples: [(String, String, String, String, TimeInterval)] = [
+      ("Notes", "com.apple.Notes", "book the court for thursday at seven doubles",
+       "Book the court for Thursday at 7pm, doubles.", 4 * 60),
+      ("Mail", "com.apple.mail",
+       "hi sam thanks for the notes on the sidebar can we move the long help into info buttons "
+         + "and keep one line under each row cheers",
+       "Hi Sam,\n\nThanks for the notes on the sidebar. Can we move the long help into info "
+         + "buttons and keep one line under each row?\n\nCheers", 38 * 60),
+      ("International Customer Experience and Workflow Automation Studio", "com.example.sample",
+       "send the weekly summary to the team", "Send the weekly summary to the team.", 90 * 60),
+      ("Safari", "com.apple.Safari", "best padel rackets for control twenty twenty six",
+       "Best padel rackets for control 2026", 3 * 3600),
+      ("TextEdit", "com.apple.TextEdit",
+       "remind me to send the roadmap draft to alex before friday",
+       "Remind me to send the roadmap draft to Alex before Friday.", 26 * 3600),
+      ("Messages", "com.apple.MobileSMS", "running ten minutes late see you soon",
+       "Running ten minutes late, see you soon.", 50 * 3600)
+    ]
+    for (index, sample) in samples.enumerated() {
+      let date = now.addingTimeInterval(-sample.4)
+      let entry = HistoryEntry(
+        id: UUID(), date: date, appName: sample.0, bundleID: sample.1,
+        transcript: sample.2, output: sample.3, audioFilename: nil,
+        screenContext: nil, screenContextMethod: nil, screenImageFilename: nil,
+        screenImageMimeType: nil, screenImageWidth: nil, screenImageHeight: nil,
+        selectedText: nil, activeTextField: nil,
+        llmSystemMessage: index == 1 ? "Clean up the dictation." : nil,
+        llmUserMessage: index == 1 ? sample.2 : nil,
+        transcriptionModel: "parakeet-unified", llmModel: index == 1 ? "sample/model" : nil,
+        transcriptionSeconds: 0.4, llmSeconds: index == 1 ? 0.9 : nil, totalSeconds: 1.4
+      )
+      let url = entriesDirectory.appendingPathComponent("\(entry.id).json")
+      try JSONEncoder().encode(entry).write(to: url)
+      try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+    }
+    history.refresh()
+    for _ in 0..<50 where history.entries.count < samples.count {
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+  }
+
+  private static func sampleHermesSessions() -> [HermesChatSession] {
+    let now = Date()
+    let booking = HermesChatSession(
+      title: "Book Thursday padel",
+      conversationName: "sample-1",
+      createdAt: now.addingTimeInterval(-900),
+      updatedAt: now.addingTimeInterval(-600),
+      status: .responded,
+      messages: [
+        HermesChatMessage(
+          role: .user,
+          text: "Book the court for Thursday at seven and tell the group it's doubles.",
+          createdAt: now.addingTimeInterval(-900),
+          contextLabels: ["Clipboard"],
+          clipboardText: "Thursday 7pm, court 3"
+        ),
+        HermesChatMessage(
+          role: .assistant,
+          text: "## Court booked\n\nThursday 7pm is booked for **doubles**.\n\n"
+            + "- Court 3, 90 minutes\n- Reminder set for 6pm",
+          createdAt: now.addingTimeInterval(-600)
+        )
+      ]
+    )
+    let roadmap = HermesChatSession(
+      title: "Roadmap draft",
+      conversationName: "sample-2",
+      createdAt: now.addingTimeInterval(-7200),
+      updatedAt: now.addingTimeInterval(-7000),
+      status: .waiting,
+      messages: [
+        HermesChatMessage(
+          role: .user,
+          text: "Summarise the three roadmap themes for Alex.",
+          createdAt: now.addingTimeInterval(-7200)
+        )
+      ]
+    )
+    let archived = HermesChatSession(
+      title: "Holiday packing list",
+      conversationName: "sample-3",
+      createdAt: now.addingTimeInterval(-90_000),
+      updatedAt: now.addingTimeInterval(-90_000),
+      status: .archived,
+      messages: [
+        HermesChatMessage(role: .user, text: "Packing list for a week in Bali.",
+                          createdAt: now.addingTimeInterval(-90_000))
+      ]
+    )
+    return [booking, roadmap, archived]
+  }
+
   /// The floating overlays (streaming preview, Hermes response panel and its minimised pill) on a plain window background, with made-up text only. Builds the views
   /// directly, never the overlay controllers, so nothing shows on screen and no view model runs:
   /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderOverlays()`.

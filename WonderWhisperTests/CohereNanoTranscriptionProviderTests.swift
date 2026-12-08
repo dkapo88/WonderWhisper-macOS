@@ -265,38 +265,72 @@ struct CohereNanoTranscriptionProviderTests {
     #expect(!CohereNanoTranscriptionProvider.modelsPresent(in: truncated))
   }
 
-  @Test func coreMLRejectionSurvivesARelaunchAsRetry() async throws {
+  private func nanoStatus(_ provider: CohereNanoTranscriptionProvider, dir: URL) async -> LocalModelStatus {
+    LocalModelStatus.resolve(
+      model: .cohereNano, isLinked: true,
+      filesPresent: CohereNanoTranscriptionProvider.modelsPresent(in: dir),
+      download: nil, downloadFailure: nil, runtime: ParakeetRuntimeSnapshot(),
+      cohereNano: await provider.statusSnapshot()
+    )
+  }
+
+  @Test func modelRejectionSurvivesARelaunchAndRetryReloadsBeforeReplacing() async throws {
     // Files that pass the presence check but that Core ML rejects.
     let dir = try makeModelFolder(weightBytes: 200_000_000)
     defer { try? FileManager.default.removeItem(at: dir) }
-    struct Rejected: LocalizedError { var errorDescription: String? { "Core ML rejected the encoder" } }
-    func status(_ provider: CohereNanoTranscriptionProvider) async -> LocalModelStatus {
-      LocalModelStatus.resolve(
-        model: .cohereNano, isLinked: true,
-        filesPresent: CohereNanoTranscriptionProvider.modelsPresent(in: dir),
-        download: nil, downloadFailure: nil, runtime: ParakeetRuntimeSnapshot(),
-        cohereNano: await provider.statusSnapshot()
-      )
-    }
+    let rejected = CohereNanoError.modelRejected("Core ML rejected the encoder")
 
     let first = CohereNanoTranscriptionProvider(
-      directory: dir, loader: { _ in throw Rejected() }, keepResidentSeconds: { nil }
+      directory: dir, loader: { _ in throw rejected }, keepResidentSeconds: { nil }
     )
     await first.warmUp()
-    #expect(await status(first) == .loadFailed("Core ML rejected the encoder"))
+    #expect(await nanoStatus(first, dir: dir) == .loadFailed("Core ML rejected the encoder"))
 
     // Relaunch: a fresh provider with no memory of the failure still reports it, with Retry.
-    let relaunched = CohereNanoTranscriptionProvider(
-      directory: dir, loader: { _ in CohereNanoEngine { _, _ in "" } }, keepResidentSeconds: { nil }
+    let stillBad = CohereNanoTranscriptionProvider(
+      directory: dir, loader: { _ in throw rejected }, keepResidentSeconds: { nil }
     )
-    let afterRelaunch = await status(relaunched)
+    let afterRelaunch = await nanoStatus(stillBad, dir: dir)
     #expect(afterRelaunch == .loadFailed("Core ML rejected the encoder"))
     #expect(afterRelaunch.isRetry)
+    // Retry reloads first; rejected again, so the caller replaces the files.
+    #expect(try await stillBad.retryLoad() == false)
 
-    // A later successful load clears it.
-    await relaunched.warmUp()
-    await relaunched.unload(reason: "test")
-    #expect(await status(relaunched) == .downloaded)
+    // Retry on files that load now: no download, and the failure clears.
+    let nowGood = CohereNanoTranscriptionProvider(
+      directory: dir, loader: { _ in CohereNanoEngine { _, _ in "" } }, keepResidentSeconds: { nil }
+    )
+    #expect(try await nowGood.retryLoad())
+    await nowGood.unload(reason: "test")
+    #expect(await nanoStatus(nowGood, dir: dir) == .downloaded)
+  }
+
+  @Test func cancellationAndTransientErrorsLeaveTheDiskStateAlone() async throws {
+    let dir = try makeModelFolder(weightBytes: 200_000_000)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    for error in [CancellationError() as Error, POSIXError(.EAGAIN)] {
+      let attempt = CohereNanoTranscriptionProvider(
+        directory: dir, loader: { _ in throw error }, keepResidentSeconds: { nil }
+      )
+      await attempt.warmUp()
+      #expect(CohereNanoTranscriptionProvider.recordedLoadFailure(in: dir) == nil)
+      // After a relaunch the model is simply downloaded: no Retry, nothing moved to the Bin.
+      let relaunched = CohereNanoTranscriptionProvider(
+        directory: dir, loader: { _ in CohereNanoEngine { _, _ in "" } }, keepResidentSeconds: { nil }
+      )
+      #expect(await nanoStatus(relaunched, dir: dir) == .downloaded)
+      // And a Retry that throws the same error is a failed attempt, not a replacement.
+      await #expect(throws: (any Error).self) { _ = try await attempt.retryLoad() }
+      #expect(CohereNanoTranscriptionProvider.recordedLoadFailure(in: dir) == nil)
+    }
+  }
+
+  @Test func onlyModelErrorsCountAsRejection() {
+    #expect(CohereNanoTranscriptionProvider.isModelRejection(NSError(domain: "com.apple.CoreML", code: 0)))
+    #expect(CohereNanoTranscriptionProvider.isModelRejection(CocoaError(.propertyListReadCorrupt)))
+    #expect(!CohereNanoTranscriptionProvider.isModelRejection(CancellationError()))
+    #expect(!CohereNanoTranscriptionProvider.isModelRejection(POSIXError(.EAGAIN)))
+    #expect(!CohereNanoTranscriptionProvider.isModelRejection(URLError(.timedOut)))
   }
 
   @Test func statusShowsLoadAndDownloadStates() {
