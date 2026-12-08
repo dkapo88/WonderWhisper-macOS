@@ -184,6 +184,7 @@ final class MeetingCaptureService: NSObject {
     onError: @escaping (Error) -> Void
   ) async throws {
     guard stream == nil else { throw MeetingCaptureError.alreadyCapturing }
+    NotificationCenter.default.post(name: .dictationMicrophoneRelease, object: nil)
 
     let content = try await SCShareableContent.current
     let mainID = CGMainDisplayID()

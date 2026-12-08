@@ -8,6 +8,8 @@ struct AudioSettingsPane: View {
   @State private var systemDefaultUID: String?
   @State private var routedDevices: [DictationInputRoute.Device] = []
   @State private var lidClosed = false
+  @AppStorage(DictationMicrophoneWarmth.defaultsKey, store: AppConfig.defaults)
+  private var keepMicrophoneWarm = DictationMicrophoneWarmth.off.rawValue
 
   private enum InputMode: Hashable {
     case systemDefault
@@ -38,6 +40,20 @@ struct AudioSettingsPane: View {
           .labelsHidden()
           .frame(width: 220)
           .accessibilityLabel("Chime volume")
+        }
+        Picker(selection: $keepMicrophoneWarm) {
+          ForEach(DictationMicrophoneWarmth.allCases) { option in
+            Text(option.title).tag(option.rawValue)
+          }
+        } label: {
+          SettingsRowLabel(
+            title: "Keep microphone warm",
+            subtitle: "Starts the next dictation sooner. Meanwhile the macOS microphone indicator "
+              + "stays on, and a Bluetooth headset stays in call-quality audio, so music sounds worse.",
+            info: "After a dictation the microphone stays open for this long, recording nothing. "
+              + "It matters most with a Bluetooth headset, which otherwise takes a moment to switch "
+              + "to its microphone. Released early on sleep, screen lock, a meeting or a microphone change."
+          )
         }
       } header: {
         Text("Recording")

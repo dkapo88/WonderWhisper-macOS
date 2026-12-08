@@ -3,6 +3,15 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Keep microphone warm, opt-in (issue #112)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Opt-in, off by default: after a dictation keep the same engine and microphone running for 30 s, 2 or 5 minutes, with a tap that drops every buffer | Nothing open between dictations, always; keep it open from launch | A Bluetooth headset switches to call mode each time its microphone opens, which delays the start. Keeping the input running is the only thing that skips the switch; holding the device without running it does nothing. Off keeps the light default. |
+| Reuse only when the next dictation resolves to the same microphone, bound the same way, with the engine still running; a fresh file, tap, first-audio gate and session every time | Reuse whatever is open; keep the old writer | The warm path differs from a cold start only in start time. Any mismatch or failure releases it and starts cold. |
+| Any microphone, not only Bluetooth; the settings subtitle names the costs (microphone indicator on, headset music in call quality) | Bluetooth only; automatic caps when media plays | The owner picks the time; a wired mic gains little but nothing breaks. |
+| Release on the timer, sleep, display sleep, screen lock, user switch, any display change (covers a lid closed onto an external display), a route change, a meeting starting, a microphone setting change and quit | Release on the timer only | An open microphone should never outlive the reason for it. A legacy-recorder flag set outside the app is caught at the next start. |
+
 ## 2026-12-08: Model selection stays on each Mac (issue #83)
 
 | Choice | Rejected | Why |

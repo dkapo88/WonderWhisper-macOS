@@ -752,6 +752,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `audio.input.uid` | String | Preferred microphone UID; absent means follow the macOS system default |
 | `audio.input.priorities` | Data | JSON-encoded ordered `AudioDeviceInfo[]` with stable UIDs and last-known names; the first available device is used before falling back to the system default |
 | `audio.capture.legacyRecorder` | Bool | Per-Mac, not synced, hidden (no Settings row). `true` restores the old dictation capture (AVAudioRecorder, which switches the macOS default input to the chosen microphone). Unset or `false` uses device-bound capture. Kept for one release as a fallback. |
+| `audio.input.keepWarmSeconds` | Int | Per-Mac, not synced. "Keep microphone warm" (Settings → Audio): seconds the dictation microphone stays open, recording nothing, after a dictation ends, `0` (off), `30`, `120` or `300`. Unset or any other value reads as `0`. Released early on sleep, display sleep, screen lock, a display change, a route change, a meeting starting, a change to this key, `audio.input.uid`, `audio.input.priorities` or `audio.capture.legacyRecorder`, and app quit. |
 | `pasteShortcut.keyCode` | Int | Paste shortcut key code |
 | `pasteShortcut.modifiers` | Int | Paste shortcut modifiers |
 | `insertion.useAX` | Bool | Use accessibility API for insertion |

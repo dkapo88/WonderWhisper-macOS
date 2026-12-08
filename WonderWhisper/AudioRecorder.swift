@@ -97,6 +97,13 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     var releaseTailFrames: DictationReleaseTailFrames? { usesLegacyCapture ? nil : tailFrames }
     private var captureStartUptime: TimeInterval = 0
     private var captureSession = 0
+    /// "Keep microphone warm": the engine left running after a dictation (audio queue only).
+    private lazy var microphoneLinger = DictationMicrophoneLinger<AVAudioEngine>(queue: audioQueue) { [weak self] engine in
+        self?.stopWarmEngine(engine)
+    }
+    private var warmConfigObserver: NSObjectProtocol?
+    /// The microphone the recording in progress opened, for keeping it warm at stop.
+    private var captureWarmKey: DictationMicrophoneLinger<AVAudioEngine>.Key?
 
     override init() {
         super.init()
@@ -150,6 +157,7 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
         setDeliveredFirstAudio(false)
         usesLegacyCapture = AppConfig.defaults.bool(forKey: Self.legacyCaptureKey)
         guard usesLegacyCapture else { return try startDeviceBoundRecording() }
+        audioQueue.sync { microphoneLinger.release(reason: "legacy recorder") }
         return try startLegacyRecording()
     }
 
@@ -599,7 +607,7 @@ extension AudioRecorder {
 // MARK: - Device-Bound Capture
 // One AVAudioEngine per dictation, bound to the chosen microphone on its own audio unit, so the
 // Mac's default input never changes. A single tap feeds the backup WAV, the streaming sink and
-// the level meter; nothing stays open between dictations.
+// the level meter; nothing stays open between dictations unless "Keep microphone warm" is on.
 extension AudioRecorder {
     /// The microphone to bind, or nil to follow the system default. Binding the device that is
     /// already the default is skipped, so the engine keeps following the system as before.
@@ -633,6 +641,12 @@ extension AudioRecorder {
     /// start like any unavailable mic.
     private func openDictationMicrophone(url: URL) throws -> (uid: String, actualUID: String?) {
         let inputs = DictationInputRoute.Inputs.current(for: AudioInputSelection.load())
+        if let uid = inputs.resolved, let opened = resumeWarmCapture(
+            key: .init(uid: uid, bound: Self.uidToBind(resolvedUID: uid, systemDefaultUID: inputs.systemDefaultUID) != nil),
+            url: url, waitsForSignal: inputs.devices.first { $0.uid == uid }?.route == .bluetooth
+        ) {
+            return opened
+        }
         var candidate = inputs.resolved
         var failedUID: String?
         while let uid = candidate {
@@ -648,6 +662,7 @@ extension AudioRecorder {
                 }
                 let headset = inputs.devices.first { $0.uid == uid }?.route == .bluetooth
                 let actual = try startCaptureEngine(url: url, deviceID: deviceID, waitsForSignal: headset)
+                captureWarmKey = .init(uid: uid, bound: bindUID != nil)
                 return (uid, actual.flatMap(AudioDeviceManager.deviceUID(from:)))
             } catch where failedUID == nil {
                 AppLog.dictation.error("Capture on the resolved microphone failed: \(error.localizedDescription, privacy: .public)")
@@ -700,23 +715,29 @@ extension AudioRecorder {
                 NotificationCenter.default.removeObserver(observer)
                 throw error
             }
-            captureEngine = engine
-            captureWriter = writer
-            captureRestarts = 0
-            monoInput = DictationMonoInput()
-            captureSession += 1
-            captureStartUptime = DictationClock.now()
-            firstAudioGate = DictationFirstAudioGate(waitsForSignal: waitsForSignal)
-            tailFrames.reset()
-            let session = captureSession
-            audioQueue.asyncAfter(deadline: .now() + DictationFirstAudioGate.bluetoothCap) { [weak self] in
-                guard let self, self.captureSession == session else { return }
-                self.observeFirstAudio(rmsDBFS: nil)
-            }
-            lastLevel = 0
-            levelLock.lock(); pendingLevels.removeAll(); levelLock.unlock()
-            return Self.boundDevice(of: engine.inputNode)
+            return beginCaptureSession(on: engine, writer: writer, waitsForSignal: waitsForSignal)
         }
+    }
+
+    /// Per-dictation state for an engine that is running with a fresh capture tap, cold or warm.
+    /// Audio queue only.
+    private func beginCaptureSession(on engine: AVAudioEngine, writer: DictationCaptureWriter, waitsForSignal: Bool) -> AudioDeviceID? {
+        captureEngine = engine
+        captureWriter = writer
+        captureRestarts = 0
+        monoInput = DictationMonoInput()
+        captureSession += 1
+        captureStartUptime = DictationClock.now()
+        firstAudioGate = DictationFirstAudioGate(waitsForSignal: waitsForSignal)
+        tailFrames.reset()
+        let session = captureSession
+        audioQueue.asyncAfter(deadline: .now() + DictationFirstAudioGate.bluetoothCap) { [weak self] in
+            guard let self, self.captureSession == session else { return }
+            self.observeFirstAudio(rmsDBFS: nil)
+        }
+        lastLevel = 0
+        levelLock.lock(); pendingLevels.removeAll(); levelLock.unlock()
+        return Self.boundDevice(of: engine.inputNode)
     }
 
     /// ~20 ms taps: stopping drops the tap's undelivered partial buffer, so a short tap keeps the
@@ -784,6 +805,7 @@ extension AudioRecorder {
     /// the new format (at most 3 times per dictation, so a flapping device cannot loop); if that
     /// fails, the dictation is ended through `onCaptureLost`, keeping everything already written.
     private func restartCaptureAfterRouteChange(_ engine: AVAudioEngine?) {
+        if let engine, microphoneLinger.release(ifHolding: engine) { return }
         guard let engine, engine === captureEngine else { return }
         do {
             guard captureRestarts < 3 else {
@@ -817,20 +839,28 @@ extension AudioRecorder {
     /// true when the file was written and closed without an error.
     private func stopDeviceBoundRecording() -> DictationCaptureStop {
         guard isRecording else { return DictationCaptureStop(url: nil, finishedSuccessfully: false) }
-        if let observer = captureConfigObserver {
+        let warmSeconds = DictationMicrophoneWarmth.current().rawValue
+        let warmKey = warmSeconds > 0 ? captureWarmKey : nil
+        captureWarmKey = nil
+        if warmKey == nil, let observer = captureConfigObserver {
             NotificationCenter.default.removeObserver(observer)
             captureConfigObserver = nil
         }
         // One sequence on the audio queue: remove the tap, let every buffer it already queued
         // reach the file and the stream, then finish the writer, which detaches the stream last.
         audioQueue.sync {
-            if let engine = captureEngine {
+            if let engine = captureEngine,
+               !(warmKey.map { holdWarm(engine, key: $0, seconds: warmSeconds) } ?? false) {
                 try? Self.guardingObjCExceptions {
                     engine.inputNode.removeTap(onBus: 0)
                     engine.stop()
                 }
             }
             captureEngine = nil
+            if let observer = captureConfigObserver {
+                NotificationCenter.default.removeObserver(observer)
+                captureConfigObserver = nil
+            }
         }
         let finished: Bool = audioQueue.sync {
             firstAudioGate = nil
@@ -844,6 +874,80 @@ extension AudioRecorder {
         let url = captureURL
         captureURL = nil
         return DictationCaptureStop(url: url, finishedSuccessfully: finished)
+    }
+
+    /// Keeps the stopped dictation's engine running for "Keep microphone warm": the capture tap is
+    /// swapped for one that drops every buffer on the render thread, so nothing is written,
+    /// metered or streamed, and the input stays open. False leaves the engine for a normal stop.
+    private func holdWarm(_ engine: AVAudioEngine, key: DictationMicrophoneLinger<AVAudioEngine>.Key, seconds: Int) -> Bool {
+        do {
+            try Self.guardingObjCExceptions {
+                guard engine.isRunning else {
+                    throw NSError(domain: "AudioRecorder", code: -9, userInfo: [
+                        NSLocalizedDescriptionKey: "Capture engine already stopped"
+                    ])
+                }
+                let input = engine.inputNode
+                input.removeTap(onBus: 0)
+                input.installTap(onBus: 0, bufferSize: 4_096, format: nil) { _, _ in }
+            }
+        } catch {
+            return false
+        }
+        warmConfigObserver = captureConfigObserver
+        captureConfigObserver = nil
+        microphoneLinger.hold(engine, key: key, seconds: TimeInterval(seconds))
+        return true
+    }
+
+    /// Starts a dictation on the warm engine when it holds the microphone the dictation resolved
+    /// to: a new file, tap and session on the already-open input. Nil (with the engine released)
+    /// otherwise, and the caller starts cold.
+    private func resumeWarmCapture(
+        key: DictationMicrophoneLinger<AVAudioEngine>.Key, url: URL, waitsForSignal: Bool
+    ) -> (uid: String, actualUID: String?)? {
+        audioQueue.sync {
+            guard let engine = microphoneLinger.take(matching: key) else { return nil }
+            var writer: DictationCaptureWriter?
+            do {
+                writer = try DictationCaptureWriter(fileURL: url, fileSettings: audioFormatSettings().settings)
+                try Self.guardingObjCExceptions {
+                    let input = engine.inputNode
+                    let format = input.outputFormat(forBus: 0)
+                    guard engine.isRunning, format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0 else {
+                        throw NSError(domain: "AudioRecorder", code: -10, userInfo: [
+                            NSLocalizedDescriptionKey: "Warm microphone is no longer usable"
+                        ])
+                    }
+                    input.removeTap(onBus: 0)
+                    self.installCaptureTap(on: input, sampleRate: format.sampleRate)
+                }
+            } catch {
+                AppLog.dictation.log("Warm microphone not reusable, starting cold: \(error.localizedDescription, privacy: .public)")
+                _ = writer?.finish()
+                stopWarmEngine(engine)
+                return nil
+            }
+            guard let writer else { return nil }
+            captureConfigObserver = warmConfigObserver
+            warmConfigObserver = nil
+            captureWarmKey = key
+            let actual = beginCaptureSession(on: engine, writer: writer, waitsForSignal: waitsForSignal)
+            AppLog.dictation.log("Capture resumed on the warm microphone")
+            return (key.uid, actual.flatMap(AudioDeviceManager.deviceUID(from:)))
+        }
+    }
+
+    /// Stops a warm engine the linger released (audio queue only).
+    private func stopWarmEngine(_ engine: AVAudioEngine) {
+        if let observer = warmConfigObserver {
+            NotificationCenter.default.removeObserver(observer)
+            warmConfigObserver = nil
+        }
+        try? Self.guardingObjCExceptions {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
     }
 
     /// Streaming engines share the running capture instead of opening a second one.
