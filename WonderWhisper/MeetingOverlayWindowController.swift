@@ -470,6 +470,13 @@ private struct MeetingOverlayView: View {
           .padding(.horizontal, DesignTokens.Spacing.small)
           .padding(.bottom, DesignTokens.Spacing.xSmall)
 
+        // Outside the tabs and the scroll view, so it stays in sight on every tab.
+        if let warning = coordinator.captureWarning {
+          MeetingCompanionStatusRow(text: warning)
+            .padding(.horizontal, DesignTokens.Spacing.small)
+            .padding(.bottom, DesignTokens.Spacing.xSmall)
+        }
+
         Divider()
           .opacity(0.6)
 
