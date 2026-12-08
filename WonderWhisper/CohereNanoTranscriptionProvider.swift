@@ -21,15 +21,12 @@ struct CohereNanoEngine: Sendable {
 enum CohereNanoError: LocalizedError {
   case frameworkMissing
   case modelsMissing
-  /// Core ML or FluidAudio rejected the files themselves (not a cancellation or a transient error).
-  case modelRejected(String)
 
   var errorDescription: String? {
     switch self {
     case .frameworkMissing: return "Cohere Nano needs FluidAudio, which this build does not include."
     case .modelsMissing:
       return "Cohere Transcribe 2 Nano isn't downloaded yet. Download it in Settings → Transcription."
-    case .modelRejected(let reason): return reason
     }
   }
 }
@@ -124,8 +121,8 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
     return true
   }
 
-  /// Written when Core ML rejects the downloaded files, so the failure (and Retry) survives a
-  /// relaunch. Retry moves the folder, marker included, to the Bin and downloads again.
+  /// Written when a load fails (for any reason but cancellation), so the failure and Retry survive
+  /// a relaunch. A successful load removes it; Download again replaces the folder, marker included.
   static let loadFailureMarker = ".load-failed"
 
   nonisolated static func recordedLoadFailure(in directory: URL = modelDirectory) -> String? {
@@ -150,28 +147,11 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
     #endif
   }
 
-  /// True only for errors that mean the files on disk are bad: Core ML refusing a model,
-  /// FluidAudio's own model checks, or an unreadable vocabulary. Cancellation, I/O hiccups such
-  /// as EAGAIN and anything else are not, so they never mark a healthy download as broken.
-  static func isModelRejection(_ error: Error) -> Bool {
-    #if canImport(FluidAudio)
-    if error is CohereAsrError { return true }
-    #endif
-    let ns = error as NSError
-    if ns.domain == "com.apple.CoreML" { return true }
-    return ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.propertyListReadCorrupt.rawValue
-  }
-
   static let liveLoader: Loader = { directory in
     #if canImport(FluidAudio)
-    let models: CoherePipeline.LoadedModels
-    do {
-      models = try await CoherePipeline.loadModels(
-        encoderDir: directory, decoderDir: directory, vocabDir: directory, model: .transcribe2Nano
-      )
-    } catch where isModelRejection(error) {
-      throw CohereNanoError.modelRejected(error.localizedDescription)
-    }
+    let models = try await CoherePipeline.loadModels(
+      encoderDir: directory, decoderDir: directory, vocabDir: directory, model: .transcribe2Nano
+    )
     let pipeline = CoherePipeline()
     return CohereNanoEngine { samples, language in
       let result = try await pipeline.transcribeLong(
@@ -255,8 +235,8 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
       guard generation == loadGeneration else { throw error }
       loadTask = nil
       failure = error.localizedDescription
-      if case CohereNanoError.modelRejected = error {
-        // The files on disk were rejected: remember it across relaunches.
+      if !(error is CancellationError) {
+        // Remember the failed load across relaunches, so the status row stays honest.
         try? Data(error.localizedDescription.utf8)
           .write(to: directory.appendingPathComponent(Self.loadFailureMarker))
       }
@@ -264,16 +244,30 @@ actor CohereNanoTranscriptionProvider: TranscriptionProvider {
     }
   }
 
-  /// Retry after a load failure: load the files on disk again before replacing anything.
-  /// Returns false when they are rejected again; any other failure is thrown.
-  func retryLoad() async throws -> Bool {
+  /// Retry after a failed load: load the files on disk again. Never replaces them; a failure
+  /// shows in the status row as before.
+  func reload() async {
     failure = nil
-    do {
-      _ = try await readyEngine()
-      return true
-    } catch CohereNanoError.modelRejected {
-      return false
+    _ = try? await readyEngine()
+  }
+
+  /// Settings' Download, Retry and Download again. Retry after a failed load only reloads what is
+  /// on disk. The folder goes to the Bin only for an explicit Download again (`replacing`) or
+  /// when it is incomplete, right before a fresh download.
+  static func installOrReload(
+    replacing: Bool,
+    provider: CohereNanoTranscriptionProvider = .shared,
+    directory: URL = modelDirectory,
+    remove: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
+    fetch: () async throws -> Void
+  ) async throws {
+    if !replacing, modelsPresent(in: directory) {
+      await provider.reload()
+      return
     }
+    await provider.unload(reason: "replacing files")
+    if FileManager.default.fileExists(atPath: directory.path) { try remove(directory) }
+    try await fetch()
   }
 
   /// Restarts the idle clock under "Keep model in memory" (never unloads when that is Always).

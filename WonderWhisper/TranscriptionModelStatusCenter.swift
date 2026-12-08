@@ -133,12 +133,13 @@ final class TranscriptionModelStatusCenter: ObservableObject {
 
   /// Starts downloading `model` unless it is already downloading. Each model has its own
   /// operation, so switching the selection mid-download never relabels another model.
-  func download(_ model: LocalTranscriptionModel) {
+  /// `replacing` is Cohere Nano's explicit Download again. Its Retry never replaces files.
+  func download(_ model: LocalTranscriptionModel, replacing: Bool = false) {
     guard downloads[model] == nil, Self.isLinked(model), Self.unsupportedReason(model) == nil else {
       return
     }
-    let force: Bool
-    if case .loadFailed = status(for: model) { force = true } else { force = false }
+    var force = replacing
+    if model != .cohereNano, case .loadFailed = status(for: model) { force = true }
     let operation = DownloadOperation(id: UUID(), progress: nil)
     downloads[model] = operation
     downloadFailures[model] = nil
@@ -237,18 +238,9 @@ final class TranscriptionModelStatusCenter: ObservableObject {
       throw QwenASRError.frameworkMissing
       #endif
     case .cohereNano:
-      let nanoDirectory = CohereNanoTranscriptionProvider.modelDirectory
-      // Retry reloads the files first; only files rejected again are replaced.
-      if force, CohereNanoTranscriptionProvider.modelsPresent(),
-         try await CohereNanoTranscriptionProvider.shared.retryLoad() {
-        return
+      try await CohereNanoTranscriptionProvider.installOrReload(replacing: force) {
+        try await CohereNanoTranscriptionProvider.download(progress: progress)
       }
-      if force || !CohereNanoTranscriptionProvider.modelsPresent(),
-         FileManager.default.fileExists(atPath: nanoDirectory.path) {
-        // Files that fail to load, or an incomplete folder: move them to the Bin and fetch again.
-        try FileManager.default.trashItem(at: CohereNanoTranscriptionProvider.modelDirectory, resultingItemURL: nil)
-      }
-      try await CohereNanoTranscriptionProvider.download(progress: progress)
     }
   }
 

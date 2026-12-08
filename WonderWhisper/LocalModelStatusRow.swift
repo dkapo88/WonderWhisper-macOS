@@ -23,6 +23,10 @@ struct LocalModelStatusRow: View {
             status.download(model)
           }
         }
+        if model == .cohereNano, case .loadFailed = current {
+          // Retry only reloads; replacing the files is always the user's choice.
+          Button("Download again") { status.download(model, replacing: true) }
+        }
         Button("Show in Finder") {
           NSWorkspace.shared.selectFile(finderPath, inFileViewerRootedAtPath: "")
         }

@@ -85,6 +85,8 @@ enum LocalModelStatus: Equatable {
   ) -> LocalModelStatus {
     guard isLinked else { return .frameworkMissing }
     if let unsupportedReason { return .unsupported(unsupportedReason) }
+    // Nano's Retry reloads the files on disk through the download operation: show it as loading.
+    if model == .cohereNano, cohereNano.loading { return .loading }
     if let download { return .downloading(progress: download.progress) }
     switch model {
     case .parakeet(let kind):
