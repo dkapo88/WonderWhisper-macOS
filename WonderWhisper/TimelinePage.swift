@@ -147,7 +147,10 @@ struct TimelinePage: View {
         }
         .layoutPriority(1)
         Spacer(minLength: DesignTokens.Spacing.small)
-        readyLine
+        // What the next dictation uses; not about meetings.
+        if filter != .meetings {
+          readyLine
+        }
       }
       .padding(.leading, Layout.timeColumn)
       .padding(.top, 28)

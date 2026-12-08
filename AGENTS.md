@@ -174,8 +174,9 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
 `DateBackDeployImportTests` fails if either symbol is imported again.
 
 ## Feature Scope & Providers
-- The main window sidebar holds work surfaces only, grouped as Library (History, Meetings),
-  Modes (Dictation, Command), Agents (Hermes chat) and Tools (Vocabulary, Compare).
+- The main window sidebar holds the Timeline filters (All, Dictations, Commands, Meetings) and
+  "Set up" (Dictation, Command, Vocabulary). Compare Models and Hermes are in the header's
+  More menu; a meeting or Compare opened from the Timeline shows a Back link.
   Configuration lives in a native Settings window (Cmd+, / menu bar "Settings…") with a
   sidebar of pages (`SettingsTab.sidebarGroups`): General; Transcription, Models, Audio;
   Meetings, Shortcuts; Integrations (Codex, Beeper,
@@ -458,6 +459,9 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-08: Main window redesign (issue #80): dark neutral theme, a black sidebar of
+  Timeline filters, one header with Start Meeting, the Timeline replacing History, and meeting
+  and Compare pages opened from it with a Back link.
 - 2026-12-08: Replaced the dictation overlay's equaliser with the handwriting recording bar
   (issue #68, `WonderWhisper/RecordingBar/`): a pen whose strokes follow the voice level, set
   into type while transcribing, then a tick, an error with a short reason, or a wipe on cancel.

@@ -251,7 +251,7 @@ private struct MeetingDetailView: View {
           .lineSpacing(4)
           .frame(maxWidth: MeetingDetailPage.Layout.column, alignment: .leading)
           .padding(.horizontal, DesignTokens.Spacing.large)
-          .padding(.top, 22)
+          .padding(.top, 10)
           .padding(.bottom, DesignTokens.Spacing.xLarge)
           .frame(maxWidth: .infinity)
         }
@@ -425,7 +425,7 @@ private struct MeetingDetailView: View {
     if !manualNotes.isEmpty {
       VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
         SectionHeader("Your notes")
-        HermesMarkdownView(text: manualNotes)
+        MeetingNotesText(markdown: manualNotes)
       }
     }
 
@@ -434,7 +434,7 @@ private struct MeetingDetailView: View {
         if !manualNotes.isEmpty {
           SectionHeader("Summary")
         }
-        HermesMarkdownView(text: notes)
+        MeetingNotesText(markdown: notes)
       }
     }
   }
@@ -742,6 +742,76 @@ private struct MeetingDetailView: View {
     }
   }
 
+}
+
+/// Meeting notes as Paper draws them: headings in small capitals, then bullets and paragraphs
+/// at reading size with inline Markdown. Notes with a table use the full Markdown view.
+struct MeetingNotesText: View {
+  let markdown: String
+
+  enum Block: Equatable {
+    case heading(String)
+    case bullet(String, level: Int)
+    case paragraph(String)
+  }
+
+  var body: some View {
+    if HermesMarkdownContent.containsTable(markdown) {
+      HermesMarkdownView(text: markdown)
+    } else {
+      VStack(alignment: .leading, spacing: 6) {
+        ForEach(Array(Self.blocks(markdown).enumerated()), id: \.offset) { index, block in
+          switch block {
+          case .heading(let text):
+            Text(text.uppercased())
+              .font(.system(size: 11, weight: .semibold))
+              .tracking(0.5)
+              .foregroundStyle(.secondary)
+              .padding(.top, index == 0 ? 0 : 12)
+              .accessibilityAddTraits(.isHeader)
+          case .bullet(let text, let level):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              Text("\u{2022}")
+              inline(text)
+            }
+            .padding(.leading, CGFloat(level) * 16)
+          case .paragraph(let text):
+            inline(text)
+          }
+        }
+      }
+      .font(.system(size: 15))
+      .lineSpacing(4)
+      .textSelection(.enabled)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  private func inline(_ text: String) -> some View {
+    let options = AttributedString.MarkdownParsingOptions(
+      interpretedSyntax: .inlineOnlyPreservingWhitespace
+    )
+    return Text((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text))
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  /// One block per non-empty line: `#` headings, `-`, `*` or `•` bullets (two spaces of
+  /// indent per level), and everything else as a paragraph.
+  static func blocks(_ markdown: String) -> [Block] {
+    markdown.split(whereSeparator: \.isNewline).compactMap { rawLine in
+      let line = String(rawLine)
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      guard !trimmed.isEmpty else { return nil }
+      if trimmed.hasPrefix("#") {
+        return .heading(String(trimmed.drop { $0 == "#" }).trimmingCharacters(in: .whitespaces))
+      }
+      for marker in ["- ", "* ", "\u{2022} "] where trimmed.hasPrefix(marker) {
+        let indent = line.prefix { $0 == " " }.count
+        return .bullet(String(trimmed.dropFirst(marker.count)), level: indent / 2)
+      }
+      return .paragraph(trimmed)
+    }
+  }
 }
 
 /// What the meeting detail can do to its speakers.

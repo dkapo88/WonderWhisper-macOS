@@ -115,7 +115,6 @@ struct ModelComparisonView: View {
       if let source {
         rawText = source.text
         context = source.context
-        results = []
         self.source = nil
       }
     }
