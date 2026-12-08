@@ -8,6 +8,9 @@ final class LocalWireServer: @unchecked Sendable {
   enum Mode {
     case webSocket
     case http(responseBody: Data)
+    /// Answers each request with the next status and body; the last one repeats. A 3xx sends
+    /// its body as the `Location` header.
+    case scripted([(status: Int, body: Data)])
   }
 
   enum Frame: Equatable {
@@ -97,7 +100,8 @@ final class LocalWireServer: @unchecked Sendable {
     connection.start(queue: queue)
     switch mode {
     case .webSocket: receiveFrame(on: connection)
-    case .http(let body): receiveHTTP(on: connection, buffer: Data(), responseBody: body)
+    case .http(let body): receiveHTTP(on: connection, buffer: Data(), responses: [(200, body)])
+    case .scripted(let responses): receiveHTTP(on: connection, buffer: Data(), responses: responses)
     }
   }
 
@@ -120,14 +124,22 @@ final class LocalWireServer: @unchecked Sendable {
     }
   }
 
-  private func receiveHTTP(on connection: NWConnection, buffer: Data, responseBody: Data) {
+  private func receiveHTTP(
+    on connection: NWConnection, buffer: Data, responses: [(status: Int, body: Data)]
+  ) {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
       guard let self else { return }
       var buffer = buffer
       if let data { buffer.append(data) }
       if let request = Self.completeRequest(in: buffer) {
-        lock.withLock { self.requests.append(request) }
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        let index = lock.withLock { () -> Int in
+          self.requests.append(request)
+          return self.requests.count - 1
+        }
+        let (status, responseBody) = responses[min(index, responses.count - 1)]
+        let location = (300..<400).contains(status)
+          ? "Location: \(String(decoding: responseBody, as: UTF8.self))\r\n" : ""
+        let head = "HTTP/1.1 \(status) Status\r\n\(location)Content-Type: application/json\r\n"
           + "Content-Length: \(responseBody.count)\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(head.utf8) + responseBody, completion: .contentProcessed { _ in
           connection.cancel()
@@ -135,7 +147,7 @@ final class LocalWireServer: @unchecked Sendable {
         return
       }
       guard error == nil, !isComplete else { return }
-      receiveHTTP(on: connection, buffer: buffer, responseBody: responseBody)
+      receiveHTTP(on: connection, buffer: buffer, responses: responses)
     }
   }
 

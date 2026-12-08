@@ -156,12 +156,14 @@ enum SettingsSyncRegistry {
     "meeting.transcription.engine": "model selection stays on each Mac",
     "meeting.notes.model": "model selection stays on each Mac",
     "meeting.context.model": "model selection stays on each Mac",
+    "llm.localServer.baseURL": "a local model server's address belongs to each Mac",
     // Device hardware and audio
     "audio.input.uid": "microphone is per-Mac hardware",
     "audio.input.priorities": "microphone priority is per-Mac hardware",
     "audio.voiceProcessing.enabled": "depends on this Mac's microphone",
     "audio.streaming.rmsGate": "audio tuning for this Mac's microphone",
     "audio.capture.legacyRecorder": "capture fallback for this Mac's microphone",
+    "audio.input.keepWarmSeconds": "microphone and battery trade-off for this Mac's headset",
     "parakeet.keepInMemory": "memory trade-off for this Mac's RAM",
     // File and folder paths
     "meeting.obsidian.vaultRoot": "local folder path",

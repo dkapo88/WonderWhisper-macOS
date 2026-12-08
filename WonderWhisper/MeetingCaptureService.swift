@@ -134,7 +134,72 @@ enum MeetingCaptureError: LocalizedError {
   }
 }
 
+/// Which ScreenCaptureKit stops are worth a restart, and how soon.
+enum MeetingStreamRecovery {
+  /// The budget resets only once a stream delivers a microphone buffer.
+  static let retryDelays: [TimeInterval] = [0.25, 0.5, 1, 2, 5]
+  /// With the stream running, this long without a microphone buffer means it stalled.
+  static let microphoneStallTimeout: TimeInterval = 6
+
+  /// The user or the system's privacy controls ended capture: restarting would not help.
+  static func isPermanent(_ error: Error) -> Bool {
+    let error = error as NSError
+    guard error.domain == SCStreamErrorDomain else { return false }
+    switch SCStreamError.Code(rawValue: error.code) {
+    case .userDeclined, .userStopped, .missingEntitlements: return true
+    default: return false
+    }
+  }
+
+  /// The wait before restart attempt `failures + 1`, or nil when attempts are used up.
+  static func delay(
+    afterFailures failures: Int,
+    delays: [TimeInterval] = retryDelays
+  ) -> TimeInterval? {
+    failures < delays.count ? delays[failures] : nil
+  }
+}
+
+/// A ScreenCaptureKit stream as recovery sees it, so tests can use a fake one.
+protocol MeetingCaptureStream: AnyObject {
+  func startCapture() async throws
+  func stopCapture() async throws
+}
+
+extension SCStream: MeetingCaptureStream {}
+
+struct MeetingStreamStalledError: LocalizedError {
+  var errorDescription: String? { "The microphone stopped delivering audio." }
+}
+
+/// The Core Audio process tap, behind a seam so tests can use a fake one.
+protocol MeetingSystemAudioTapping: AnyObject {
+  var samplesHandler: HWSystemAudioTapSamplesHandler? { get set }
+  func start(withProcessIDs processIDs: [NSNumber]) throws
+  func stop()
+}
+
+extension HWSystemAudioTapCapture: MeetingSystemAudioTapping {}
+
+/// When to try the system audio tap again after an output change or wake broke it.
+struct MeetingSystemTapRecovery {
+  /// Waits before each retry after a failed rebuild; after the last one the tap stays down until
+  /// the next output change or wake.
+  static let retryDelays: [TimeInterval] = [1, 2, 4]
+  private(set) var failures = 0
+
+  /// The delay before the next retry, or nil when retries are used up.
+  mutating func recordFailure(delays: [TimeInterval] = retryDelays) -> TimeInterval? {
+    failures += 1
+    return failures <= delays.count ? delays[failures - 1] : nil
+  }
+
+  mutating func reset() { failures = 0 }
+}
+
 final class MeetingCaptureService: NSObject {
+  /// Output routes settle in bursts (Bluetooth connects in steps); rebuild once after the last.
+  static let systemTapRebuildDebounce: TimeInterval = 0.3
   private let systemQueue = DispatchQueue(
     label: "com.wonderwhisper.meeting.system-audio",
     qos: .userInitiated
@@ -147,11 +212,16 @@ final class MeetingCaptureService: NSObject {
   private let microphoneConverter = AudioConverter()
   private let systemFramer = MeetingAudioChunkFramer(source: .systemAudio)
   private let microphoneFramer = MeetingAudioChunkFramer(source: .microphone)
-  private let systemTap = HWSystemAudioTapCapture()
+  private let systemTap: MeetingSystemAudioTapping
+  private let systemTapRetryDelays: [TimeInterval]
   private let originLock = NSLock()
   private let fatalErrorLock = NSLock()
 
-  private var stream: SCStream?
+  /// The meeting's stream and its recovery; nil when no meeting is capturing.
+  private let streamRunLock = NSLock()
+  private var streamRun: MeetingStreamRun?
+  private let streamRetryDelays: [TimeInterval]
+  private let microphoneStallTimeout: TimeInterval
   private var systemWriter: MeetingAudioSegmentWriter?
   private var microphoneWriter: MeetingAudioSegmentWriter?
   /// Capture time where the saved microphone audio ends; pauses are padded with silence so the
@@ -161,6 +231,19 @@ final class MeetingCaptureService: NSObject {
   private var systemTapPendingSamples: [Float] = []
   private var systemTapSampleRate: Double?
   private var systemTapNextStartTime: TimeInterval?
+  /// Capture time of the first saved system sample, and how many frames are saved since. Gaps
+  /// after a tap rebuild or stream pause are padded so the saved length follows the live clock.
+  private var systemTimelineStart: TimeInterval?
+  private var systemWrittenFrames = 0
+  // Tap recovery state, only touched on systemQueue.
+  private var systemTapScope: MeetingApplicationScope?
+  private var systemTapProcessIDs: [NSNumber] = []
+  private var systemTapRecoveryActive = false
+  private var systemTapRecovery = MeetingSystemTapRecovery()
+  private var systemTapLost = false
+  private var pendingSystemTapRebuild: DispatchWorkItem?
+  private var outputDeviceListener: AudioObjectPropertyListenerBlock?
+  private var wakeObserver: NSObjectProtocol?
   private var systemNativeConverter: AudioConverter?
   private var systemNativeFramer: MeetingAudioChunkFramer?
   private var systemNativeSampleRate: Double?
@@ -172,8 +255,26 @@ final class MeetingCaptureService: NSObject {
   private var hasReportedFatalError = false
   private var onChunk: ((MeetingAudioChunk) -> Void)?
   private var onError: ((Error) -> Void)?
+  private var onSystemAudioLost: ((Bool) -> Void)?
 
-  var isCapturing: Bool { stream != nil || isSystemTapCapturing }
+  init(
+    systemTap: MeetingSystemAudioTapping = HWSystemAudioTapCapture(),
+    systemTapRetryDelays: [TimeInterval] = MeetingSystemTapRecovery.retryDelays,
+    streamRetryDelays: [TimeInterval] = MeetingStreamRecovery.retryDelays,
+    microphoneStallTimeout: TimeInterval = MeetingStreamRecovery.microphoneStallTimeout
+  ) {
+    self.systemTap = systemTap
+    self.systemTapRetryDelays = systemTapRetryDelays
+    self.streamRetryDelays = streamRetryDelays
+    self.microphoneStallTimeout = microphoneStallTimeout
+    super.init()
+  }
+
+  var isCapturing: Bool { currentRun != nil || isSystemTapCapturing }
+
+  private var currentRun: MeetingStreamRun? { streamRunLock.withLock { streamRun } }
+
+  var currentStream: MeetingCaptureStream? { currentRun?.installedStream }
 
   func start(
     directory: URL,
@@ -181,9 +282,13 @@ final class MeetingCaptureService: NSObject {
     initialSegmentIndexes: [MeetingAudioSource: Int] = [:],
     timelineOffset: TimeInterval = 0,
     onChunk: @escaping (MeetingAudioChunk) -> Void,
-    onError: @escaping (Error) -> Void
+    onError: @escaping (Error) -> Void,
+    onSystemAudioLost: @escaping (Bool) -> Void = { _ in }
   ) async throws {
-    guard stream == nil else { throw MeetingCaptureError.alreadyCapturing }
+    guard currentRun == nil else { throw MeetingCaptureError.alreadyCapturing }
+    // A warm dictation microphone is released before this returns; none is held during the meeting.
+    MeetingMicrophoneClaim.set(true)
+    defer { if !isCapturing { MeetingMicrophoneClaim.set(false) } }
 
     let content = try await SCShareableContent.current
     let mainID = CGMainDisplayID()
@@ -234,27 +339,137 @@ final class MeetingCaptureService: NSObject {
     configuration.queueDepth = 1
     configuration.capturesAudio = false
     configuration.captureMicrophone = true
-    let inputSelection = AudioInputSelection.load()
-    if case .deviceUID = inputSelection,
-       let uid = AudioDeviceManager.resolvedInputUID(for: inputSelection) {
-      configuration.microphoneCaptureDeviceID = uid
-    }
     // On System default, a detected call records from the microphone the call app uses, so Me
     // is the voice the call hears (for example AirPods picked inside Zoom). A chosen device wins.
-    var usesCallAppMicrophone = false
-    if inputSelection == .systemDefault, let includedApplicationScope,
-       let uid = MeetingDetector.callInputDeviceUID(matching: includedApplicationScope) {
-      configuration.microphoneCaptureDeviceID = uid
-      usesCallAppMicrophone = true
-      AppLog.dictation.log("MeetingCapture: microphone matches the call app")
+    let inputSelection = AudioInputSelection.load()
+    var callScope = includedApplicationScope
+    Self.applyMicrophone(inputSelection, callScope: callScope, to: configuration)
+    let usesCallMicrophone = inputSelection == .systemDefault && callScope != nil
+      && configuration.microphoneCaptureDeviceID != nil
+
+    prepareRecording(
+      directory: directory,
+      initialSegmentIndexes: initialSegmentIndexes,
+      timelineOffset: timelineOffset,
+      onChunk: onChunk,
+      onError: onError,
+      onSystemAudioLost: onSystemAudioLost
+    )
+
+    do {
+      try startSystemTap(
+        processIDs: systemAudioProcessIDs,
+        scope: includedApplicationScope
+      )
+    } catch {
+      configuration.capturesAudio = true
+      AppLog.dictation.warning(
+        "MeetingCapture: Core Audio system tap unavailable; using ScreenCaptureKit system audio: \(error.localizedDescription)"
+      )
     }
 
+    do {
+      var isFirstStream = true
+      let makeStream: () throws -> MeetingCaptureStream = { [weak self] in
+        guard let self else { throw CancellationError() }
+        // A replacement looks up the microphone again (a chosen one may have gone), keeping the
+        // call app's microphone when that is what the meeting records.
+        if !isFirstStream {
+          Self.applyMicrophone(AudioInputSelection.load(), callScope: callScope, to: configuration)
+        }
+        isFirstStream = false
+        let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
+        if !self.isSystemTapCapturing {
+          try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.systemQueue)
+          self.isSystemStreamOutputInstalled = true
+        }
+        try stream.addStreamOutput(
+          self,
+          type: .microphone,
+          sampleHandlerQueue: self.microphoneQueue
+        )
+        return stream
+      }
+      let fellBack = try await startStream(
+        using: makeStream,
+        fallBack: usesCallMicrophone ? {
+          // The call app's microphone failed to start: record from System default instead.
+          callScope = nil
+          configuration.microphoneCaptureDeviceID = nil
+        } : nil
+      )
+      // As dictation does: a microphone at half input volume is too quiet for the transcriber.
+      // Unlike dictation this does not depend on the voice processing setting: meeting capture
+      // never uses voice processing, so there is no automatic gain control to defer to. Only the
+      // microphone this capture started on is raised, and nothing after a fallback.
+      if !fellBack {
+        let uid = configuration.microphoneCaptureDeviceID
+        DispatchQueue.global(qos: .userInitiated).async {
+          if let uid {
+            _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: uid)
+          } else {
+            _ = AudioDeviceManager.raiseInputVolumeIfNeeded(for: .systemDefault)
+          }
+        }
+      }
+      if isSystemTapCapturing {
+        startSystemTapRouteMonitoring()
+        AppLog.dictation.log(
+          "MeetingCapture: Core Audio system tap and microphone capture started"
+        )
+      } else {
+        AppLog.dictation.log(
+          "MeetingCapture: ScreenCaptureKit system audio and microphone capture started"
+        )
+      }
+    } catch {
+      for stream in endStreamRun() {
+        if let stream = stream as? SCStream { removeOutputs(from: stream) }
+      }
+      systemQueue.sync { stopSystemTap() }
+      systemTap.samplesHandler = nil
+      isSystemTapCapturing = false
+      isSystemStreamOutputInstalled = false
+      self.systemWriter = nil
+      self.microphoneWriter = nil
+      throw error
+    }
+  }
+
+  func start(
+    directory: URL,
+    includedApplicationFamily: String?,
+    onChunk: @escaping (MeetingAudioChunk) -> Void,
+    onError: @escaping (Error) -> Void
+  ) async throws {
+    try await start(
+      directory: directory,
+      includedApplicationScope: includedApplicationFamily.map {
+        MeetingApplicationScope.knownFamily($0)
+      },
+      onChunk: onChunk,
+      onError: onError
+    )
+  }
+
+  /// Resets the timeline and opens the durable writers for a new capture.
+  func prepareRecording(
+    directory: URL,
+    initialSegmentIndexes: [MeetingAudioSource: Int] = [:],
+    timelineOffset: TimeInterval = 0,
+    onChunk: @escaping (MeetingAudioChunk) -> Void,
+    onError: @escaping (Error) -> Void,
+    onSystemAudioLost: @escaping (Bool) -> Void = { _ in }
+  ) {
     self.onChunk = onChunk
     self.onError = onError
+    self.onSystemAudioLost = onSystemAudioLost
     self.originPTS = nil
     systemTapPendingSamples.removeAll(keepingCapacity: true)
     systemTapSampleRate = nil
     systemTapNextStartTime = nil
+    systemTimelineStart = nil
+    systemWrittenFrames = 0
     systemNativeConverter = nil
     systemNativeFramer = nil
     systemNativeSampleRate = nil
@@ -277,127 +492,147 @@ final class MeetingCaptureService: NSObject {
       initialSegmentIndex: initialSegmentIndexes[.microphone] ?? 0,
       timelineOffset: timelineOffset
     )
+  }
 
+  /// Starts the Core Audio tap; throws when it is unavailable so ScreenCaptureKit takes over.
+  func startSystemTap(processIDs: [NSNumber], scope: MeetingApplicationScope?) throws {
     systemTap.samplesHandler = { [weak self] data, sampleRate, hostTime in
       self?.handleSystemTapData(data, sampleRate: sampleRate, hostTime: hostTime)
     }
-
     do {
-      try systemTap.start(withProcessIDs: systemAudioProcessIDs)
-      isSystemTapCapturing = true
+      try systemTap.start(withProcessIDs: processIDs)
     } catch {
       systemTap.stop()
       isSystemTapCapturing = false
-      configuration.capturesAudio = true
-      AppLog.dictation.warning(
-        "MeetingCapture: Core Audio system tap unavailable; using ScreenCaptureKit system audio: \(error.localizedDescription)"
-      )
-    }
-
-    do {
-      var stream = try makeStream(filter: filter, configuration: configuration)
-      do {
-        try await stream.startCapture()
-      } catch where usesCallAppMicrophone {
-        // The call app's microphone may have gone while starting: start on System default.
-        AppLog.dictation.warning(
-          "MeetingCapture: call app microphone failed (\(error.localizedDescription)); using System default"
-        )
-        removeOutputs(from: stream)
-        configuration.microphoneCaptureDeviceID = nil
-        stream = try makeStream(filter: filter, configuration: configuration)
-        try await stream.startCapture()
-      }
-      // As dictation does: a microphone at half input volume is too quiet for the transcriber.
-      // Unlike dictation this does not depend on the voice processing setting: meeting capture
-      // never uses voice processing, so there is no automatic gain control to defer to. Only
-      // the microphone capture started with is raised.
-      let capturedUID = configuration.microphoneCaptureDeviceID
-      DispatchQueue.global(qos: .userInitiated).async {
-        if let capturedUID {
-          _ = AudioDeviceManager.raiseInputVolumeIfNeeded(uid: capturedUID)
-        } else {
-          _ = AudioDeviceManager.raiseInputVolumeIfNeeded(for: .systemDefault)
-        }
-      }
-      if isSystemTapCapturing {
-        AppLog.dictation.log(
-          "MeetingCapture: Core Audio system tap and microphone capture started"
-        )
-      } else {
-        AppLog.dictation.log(
-          "MeetingCapture: ScreenCaptureKit system audio and microphone capture started"
-        )
-      }
-    } catch {
-      if let stream {
-        removeOutputs(from: stream)
-      }
-      self.stream = nil
-      systemTap.stop()
-      systemTap.samplesHandler = nil
-      isSystemTapCapturing = false
-      isSystemStreamOutputInstalled = false
-      self.systemWriter = nil
-      self.microphoneWriter = nil
       throw error
     }
-  }
-
-  private func makeStream(
-    filter: SCContentFilter,
-    configuration: SCStreamConfiguration
-  ) throws -> SCStream {
-    let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-    self.stream = stream
-    if !isSystemTapCapturing {
-      try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: systemQueue)
-      isSystemStreamOutputInstalled = true
+    isSystemTapCapturing = true
+    systemQueue.sync {
+      systemTapScope = scope
+      systemTapProcessIDs = processIDs
+      systemTapRecovery.reset()
+      systemTapLost = false
+      systemTapRecoveryActive = true
     }
-    try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: microphoneQueue)
-    return stream
   }
 
-  private func removeOutputs(from stream: SCStream) {
-    if isSystemStreamOutputInstalled {
-      try? stream.removeStreamOutput(self, type: .audio)
+  /// A tap made before an output change or sleep may stop delivering, so rebuild it after
+  /// either. Only listens; never changes the default device.
+  private func startSystemTapRouteMonitoring() {
+    let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+      self?.scheduleSystemTapRebuild(reason: "output device changed")
     }
-    try? stream.removeStreamOutput(self, type: .microphone)
+    var address = Self.defaultOutputDeviceAddress
+    if AudioObjectAddPropertyListenerBlock(
+      AudioObjectID(kAudioObjectSystemObject),
+      &address,
+      systemQueue,
+      listener
+    ) == noErr {
+      systemQueue.sync { outputDeviceListener = listener }
+    }
+    let observer = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didWakeNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      self?.systemQueue.async { self?.scheduleSystemTapRebuild(reason: "Mac woke") }
+    }
+    systemQueue.sync { wakeObserver = observer }
   }
 
-  func start(
-    directory: URL,
-    includedApplicationFamily: String?,
-    onChunk: @escaping (MeetingAudioChunk) -> Void,
-    onError: @escaping (Error) -> Void
-  ) async throws {
-    try await start(
-      directory: directory,
-      includedApplicationScope: includedApplicationFamily.map {
-        MeetingApplicationScope.knownFamily($0)
-      },
-      onChunk: onChunk,
-      onError: onError
+  private static var defaultOutputDeviceAddress: AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(
+      mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain
     )
   }
 
-  func stop() async -> [String] {
-    let stream = self.stream
-    guard stream != nil || isSystemTapCapturing else { return [] }
-    self.stream = nil
-    if let stream {
-      try? await stream.stopCapture()
-      if isSystemStreamOutputInstalled {
-        try? stream.removeStreamOutput(self, type: .audio)
+  /// On systemQueue. A new route or wake earns a fresh set of retries.
+  private func scheduleSystemTapRebuild(reason: String) {
+    guard systemTapRecoveryActive else { return }
+    systemTapRecovery.reset()
+    scheduleSystemTapRebuild(after: Self.systemTapRebuildDebounce, reason: reason)
+  }
+
+  private func scheduleSystemTapRebuild(after delay: TimeInterval, reason: String) {
+    pendingSystemTapRebuild?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      self?.rebuildSystemTap(reason: reason)
+    }
+    pendingSystemTapRebuild = work
+    systemQueue.asyncAfter(deadline: .now() + delay, execute: work)
+  }
+
+  /// On systemQueue. Stops the old tap before starting the new one, so audio never overlaps; the
+  /// gap between them is padded in the saved file and left visible in chunk times.
+  func rebuildSystemTap(reason: String) {
+    guard systemTapRecoveryActive else { return }
+    pendingSystemTapRebuild = nil
+    systemTap.stop()
+    flushSystemTapSamples()
+    systemFramer.finish().forEach { onChunk?($0) }
+    if let scope = systemTapScope {
+      let current = MeetingDetector.audioProcessIDs(matching: scope)
+      if !current.isEmpty { systemTapProcessIDs = current }
+    }
+    do {
+      try systemTap.start(withProcessIDs: systemTapProcessIDs)
+      systemTapRecovery.reset()
+      AppLog.dictation.log("MeetingCapture: system audio tap rebuilt (\(reason))")
+      if systemTapLost {
+        systemTapLost = false
+        onSystemAudioLost?(false)
       }
-      try? stream.removeStreamOutput(self, type: .microphone)
+    } catch {
+      AppLog.dictation.error(
+        "MeetingCapture: system audio tap rebuild failed (\(reason)): \(error.localizedDescription)"
+      )
+      if let delay = systemTapRecovery.recordFailure(delays: systemTapRetryDelays) {
+        scheduleSystemTapRebuild(after: delay, reason: reason)
+      } else if !systemTapLost {
+        systemTapLost = true
+        onSystemAudioLost?(true)
+      }
+    }
+  }
+
+  /// On systemQueue: ends recovery first so no rebuild can start the tap again.
+  private func stopSystemTap() {
+    systemTapRecoveryActive = false
+    pendingSystemTapRebuild?.cancel()
+    pendingSystemTapRebuild = nil
+    if let listener = outputDeviceListener {
+      var address = Self.defaultOutputDeviceAddress
+      AudioObjectRemovePropertyListenerBlock(
+        AudioObjectID(kAudioObjectSystemObject),
+        &address,
+        systemQueue,
+        listener
+      )
+      outputDeviceListener = nil
+    }
+    if let wakeObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+      self.wakeObserver = nil
     }
     systemTap.stop()
-    systemTap.samplesHandler = nil
-    isSystemTapCapturing = false
+  }
+
+  func stop() async -> [String] {
+    // A run that already ended on an error still owns this meeting's files.
+    let hadRun = currentRun != nil
+    let streams = endStreamRun()
+    guard hadRun || isSystemTapCapturing else { return [] }
+    for stream in streams {
+      try? await stream.stopCapture()
+      if let stream = stream as? SCStream { removeOutputs(from: stream) }
+    }
     isSystemStreamOutputInstalled = false
 
     systemQueue.sync {
+      stopSystemTap()
       flushSystemTapSamples()
       flushSystemNativeSamples()
       systemFramer.finish().forEach { onChunk?($0) }
@@ -408,12 +643,16 @@ final class MeetingCaptureService: NSObject {
       microphoneFramer.finish().forEach { onChunk?($0) }
       microphoneWriter?.finish()
     }
+    systemTap.samplesHandler = nil
+    isSystemTapCapturing = false
     let files = (systemWriter?.filenames ?? []) + (microphoneWriter?.filenames ?? [])
     systemWriter = nil
     microphoneWriter = nil
     onChunk = nil
     onError = nil
+    onSystemAudioLost = nil
     AppLog.dictation.log("MeetingCapture: stopped with \(files.count) durable audio segments")
+    MeetingMicrophoneClaim.set(false)
     return files.sorted()
   }
 
@@ -478,12 +717,7 @@ final class MeetingCaptureService: NSObject {
       let nativeSamples = Array(systemTapPendingSamples[consumedSampleCount..<endIndex])
       do {
         let samples = try systemConverter.resample(nativeSamples, from: sampleRate)
-        if !samples.isEmpty {
-          try systemWriter?.append(samples: samples)
-          systemFramer.append(samples: samples, startTime: nextStartTime).forEach {
-            onChunk?($0)
-          }
-        }
+        try appendSystemSamples(samples, startTime: nextStartTime)
       } catch {
         AppLog.dictation.error(
           "MeetingCapture: system tap sample failed: \(error.localizedDescription)"
@@ -581,10 +815,35 @@ final class MeetingCaptureService: NSObject {
     sampleRate: Double
   ) throws {
     let samples = try systemConverter.resample(chunk.samples, from: sampleRate)
+    try appendSystemSamples(samples, startTime: chunk.startTime)
+  }
+
+  private func appendSystemSamples(_ samples: [Float], startTime: TimeInterval) throws {
     guard !samples.isEmpty else { return }
+    let rate = Double(MeetingAudioChunkFramer.sampleRate)
+    let origin = systemTimelineStart ?? startTime
+    systemTimelineStart = origin
+    if startTime.isFinite {
+      // Pads the whole gap, however long; gaps too short to count are carried until they add up.
+      let gap = Int(((startTime - origin) * rate).rounded()) - systemWrittenFrames
+      if Double(gap) / rate > MeetingAudioGapPadding.minimumGap {
+        try appendSystemSilence(frames: gap)
+      }
+    }
     try systemWriter?.append(samples: samples)
-    systemFramer.append(samples: samples, startTime: chunk.startTime).forEach {
-      onChunk?($0)
+    systemWrittenFrames += samples.count
+    systemFramer.append(samples: samples, startTime: startTime).forEach { onChunk?($0) }
+  }
+
+  /// Writes silence in one-second blocks so a long outage never needs one huge buffer.
+  private func appendSystemSilence(frames: Int) throws {
+    let block = [Float](repeating: 0, count: MeetingAudioChunkFramer.sampleRate)
+    var remaining = frames
+    while remaining > 0 {
+      let count = min(remaining, block.count)
+      try systemWriter?.append(samples: count == block.count ? block : Array(block[..<count]))
+      systemWrittenFrames += count
+      remaining -= count
     }
   }
 
@@ -648,6 +907,7 @@ extension MeetingCaptureService: SCStreamOutput {
     didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
     of outputType: SCStreamOutputType
   ) {
+    guard acceptsBuffer(from: stream, isMicrophone: outputType == .microphone) else { return }
     switch outputType {
     case .audio:
       handle(sampleBuffer, source: .systemAudio)
@@ -661,7 +921,108 @@ extension MeetingCaptureService: SCStreamOutput {
 
 extension MeetingCaptureService: SCStreamDelegate {
   func stream(_ stream: SCStream, didStopWithError error: Error) {
-    AppLog.dictation.error("MeetingCapture: stream stopped: \(error.localizedDescription)")
-    reportFatalError(error)
+    handleStreamStop(stream, error: error)
+  }
+}
+
+extension MeetingCaptureService {
+  /// Uses the chosen microphone, or the next available one in the user's order when it is gone.
+  /// On System default it uses the microphone the call app records from, when there is a call
+  /// scope and the app has one; otherwise it leaves the choice to macOS.
+  static func applyMicrophone(
+    _ selection: AudioInputSelection,
+    callScope: MeetingApplicationScope? = nil,
+    to configuration: SCStreamConfiguration
+  ) {
+    if case .deviceUID = selection,
+       let uid = AudioDeviceManager.resolvedInputUID(for: selection) {
+      configuration.microphoneCaptureDeviceID = uid
+    } else if selection == .systemDefault, let callScope,
+              let uid = MeetingDetector.callInputDeviceUID(matching: callScope) {
+      configuration.microphoneCaptureDeviceID = uid
+      AppLog.dictation.log("MeetingCapture: microphone matches the call app")
+    } else {
+      configuration.microphoneCaptureDeviceID = nil
+    }
+  }
+
+  /// Creates this meeting's run and starts its first stream. `makeStream` builds a stream with
+  /// the meeting's outputs; recovery calls it again for each replacement.
+  /// When the first stream fails to start and `fallBack` is given, that run is ended and its
+  /// stream stopped, so nothing of it counts, then `fallBack` changes the configuration and a new
+  /// run starts once. Returns whether it fell back.
+  @discardableResult
+  func startStream(
+    using makeStream: @escaping () throws -> MeetingCaptureStream,
+    fallBack: (() -> Void)? = nil
+  ) async throws -> Bool {
+    do {
+      try await startRun(using: makeStream)
+      return false
+    } catch {
+      guard let fallBack else { throw error }
+      AppLog.dictation.warning(
+        "MeetingCapture: call app microphone failed (\(error.localizedDescription)); using System default"
+      )
+      for stream in endStreamRun() {
+        try? await stream.stopCapture()
+        if let stream = stream as? SCStream { removeOutputs(from: stream) }
+      }
+      fallBack()
+      try await startRun(using: makeStream)
+      return true
+    }
+  }
+
+  private func startRun(using makeStream: @escaping () throws -> MeetingCaptureStream) async throws {
+    let run = MeetingStreamRun(
+      makeStream: makeStream,
+      retryDelays: streamRetryDelays,
+      stallTimeout: microphoneStallTimeout,
+      stallQueue: microphoneQueue,
+      onGap: { [weak self] in self?.markStreamGap() },
+      onFatal: { [weak self] in self?.reportFatalError($0) }
+    )
+    streamRunLock.withLock { streamRun = run }
+    try await run.start()
+  }
+
+  /// Ends and forgets the meeting's run, returning its streams to stop and release.
+  private func endStreamRun() -> [MeetingCaptureStream] {
+    let run = streamRunLock.withLock { () -> MeetingStreamRun? in
+      defer { streamRun = nil }
+      return streamRun
+    }
+    return run?.end() ?? []
+  }
+
+  private func removeOutputs(from stream: SCStream) {
+    if isSystemStreamOutputInstalled {
+      try? stream.removeStreamOutput(self, type: .audio)
+    }
+    try? stream.removeStreamOutput(self, type: .microphone)
+  }
+
+  func acceptsBuffer(from source: AnyObject, isMicrophone: Bool) -> Bool {
+    currentRun?.acceptsBuffer(from: source, isMicrophone: isMicrophone) ?? false
+  }
+
+  func handleStreamStop(_ stopped: AnyObject, error: Error) {
+    currentRun?.handleStop(stopped, error: error)
+  }
+
+  /// Ends the partial frames before the outage so resumed audio starts on its own timestamps.
+  private func markStreamGap() {
+    microphoneQueue.sync {
+      flushMicrophoneNativeSamples()
+      microphoneNativeSampleRate = nil
+      microphoneFramer.finish().forEach { onChunk?($0) }
+    }
+    guard isSystemStreamOutputInstalled else { return }
+    systemQueue.sync {
+      flushSystemNativeSamples()
+      systemNativeSampleRate = nil
+      systemFramer.finish().forEach { onChunk?($0) }
+    }
   }
 }
