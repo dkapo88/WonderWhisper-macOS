@@ -56,6 +56,8 @@ enum DesignTokens {
     static let cardFill = dynamic(light: 0xF5F5F5, dark: 0x121214)
     /// The one separator and hairline colour: card edges and row splits.
     static let separator = dynamic(light: 0xE5E5EA, dark: 0x1F1F22)
+    /// The edge of an outline button.
+    static let outline = dynamic(light: 0xC7C7CC, dark: 0x3A3A3D)
     /// A selected row on the window or a card, with semibold text.
     static let selection = dynamic(light: 0xE8E8EA, dark: 0x1C1C1F)
     /// A selected row in the sidebar.
@@ -72,6 +74,8 @@ enum DesignTokens {
     /// system material over other apps rather than on the window background.
     static let panelCardFill = Color(nsColor: .quaternarySystemFill)
     static let panelSeparator = Color(nsColor: .separatorColor)
+    /// The symbol that marks a command in the Timeline.
+    static let command = Color(nsColor: .systemPurple)
     /// A live recording (meeting or dictation).
     static let recording = Color.red
     static let success = Color.green

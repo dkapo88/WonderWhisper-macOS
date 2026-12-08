@@ -20,6 +20,8 @@ struct ModelComparisonResult: Identifiable, Equatable {
 
 struct ModelComparisonView: View {
   @ObservedObject var vm: DictationViewModel
+  /// A transcript to start from (a Timeline entry's Compare Models); taken once, then cleared.
+  @Binding var initialText: String?
 
   @State private var rawText = ""
   @State private var selectedModelIDs: Set<String> = []
@@ -82,6 +84,28 @@ struct ModelComparisonView: View {
       }
 
       Section {
+        HStack {
+          Picker("Run mode", selection: $runMode) {
+            ForEach(ModelComparisonRunMode.allCases) { mode in
+              Text(mode.title).tag(mode)
+            }
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .fixedSize()
+          .disabled(isProcessing)
+          .help("Run models at the same time or one after another")
+          Spacer()
+          Button("Compare") {
+            Task { await runComparison() }
+          }
+          .buttonStyle(.primary)
+          .disabled(!canProcess)
+          .help("Run the raw text through every selected model")
+        }
+      }
+
+      Section {
         if results.isEmpty {
           Text(isProcessing ? "Processing…" : "Results appear here after you run a comparison.")
             .foregroundStyle(.secondary)
@@ -94,28 +118,14 @@ struct ModelComparisonView: View {
         Text("Results")
       }
     }
-    .toolbar {
-      ToolbarItemGroup(placement: .primaryAction) {
-        Picker("Run mode", selection: $runMode) {
-          ForEach(ModelComparisonRunMode.allCases) { mode in
-            Text(mode.title).tag(mode)
-          }
-        }
-        .pickerStyle(.segmented)
-        .disabled(isProcessing)
-        .help("Run models at the same time or one after another")
-
-        Button {
-          Task { await runComparison() }
-        } label: {
-          Label("Compare", systemImage: "play")
-            .labelStyle(.titleAndIcon)
-        }
-        .disabled(!canProcess)
-        .help("Run the raw text through every selected model")
+    .onAppear {
+      ensureInitialSelection()
+      if let text = initialText {
+        rawText = text
+        results = []
+        initialText = nil
       }
     }
-    .onAppear(perform: ensureInitialSelection)
     .onChange(of: vm.favoriteOpenRouterModels) { _, _ in
       reconcileSelectionWithFavorites()
     }
@@ -273,5 +283,5 @@ private enum ModelComparisonRunMode: String, CaseIterable, Identifiable {
 }
 
 #Preview {
-  ModelComparisonView(vm: DictationViewModel())
+  ModelComparisonView(vm: DictationViewModel(), initialText: .constant(nil))
 }

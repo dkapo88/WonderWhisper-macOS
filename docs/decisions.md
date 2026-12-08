@@ -3,6 +3,17 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Main window shell (issue #80)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| A Timeline of dictations, commands and meetings by day replaces History; the sidebar filters it (All, Dictations, Commands, Meetings) | Separate History and Meetings lists | The owner approved the Timeline home; one place shows what happened today. |
+| An entry is a command when its saved `promptID` is the Command prompt's; entries without one are dictations | Guess from the output or the LLM messages | Exact for new entries, and old files decode unchanged. |
+| A header drawn in the page under a hidden title bar | Toolbar items | Toolbar items draw a band and their own bezels; the approved header has neither. |
+| Compare Models (and Hermes until #120 removes it) move to the header's More menu | Keep them in the sidebar | The sidebar holds only the Timeline filters and the pages that set up each mode. |
+| Meetings stays the existing list and detail until the meeting page is redrawn | Redraw it now | Keeps this change to the shell; the meeting page follows separately. |
+| Render tests draw borderless windows far off every display | Titled windows placed off screen | AppKit moved titled windows back on screen during the run. |
+
 ## 2026-12-08: Dark neutral theme (issue #80)
 
 | Choice | Rejected | Why |

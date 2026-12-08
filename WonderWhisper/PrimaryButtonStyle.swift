@@ -25,6 +25,29 @@ extension ButtonStyle where Self == PrimaryButtonStyle {
   static var primary: PrimaryButtonStyle { PrimaryButtonStyle() }
 }
 
+/// A secondary action beside the primary one: a hairline outline and primary text, no fill.
+struct OutlineButtonStyle: ButtonStyle {
+  @Environment(\.isEnabled) private var isEnabled
+  @Environment(\.controlSize) private var controlSize
+
+  func makeBody(configuration: Configuration) -> some View {
+    let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.control, style: .continuous)
+    return configuration.label
+      .font(controlSize == .small ? .callout : .body)
+      .foregroundStyle(.primary)
+      .padding(.horizontal, controlSize == .small ? DesignTokens.Spacing.xSmall : 10)
+      .padding(.vertical, controlSize == .small ? 2 : DesignTokens.Spacing.xxSmall)
+      .background(configuration.isPressed ? DesignTokens.Palette.selection : .clear, in: shape)
+      .overlay(shape.strokeBorder(DesignTokens.Palette.outline, lineWidth: 0.5))
+      .opacity(isEnabled ? 1 : 0.4)
+      .contentShape(shape)
+  }
+}
+
+extension ButtonStyle where Self == OutlineButtonStyle {
+  static var outline: OutlineButtonStyle { OutlineButtonStyle() }
+}
+
 #Preview {
   HStack {
     Button("Save") {}.buttonStyle(.primary)

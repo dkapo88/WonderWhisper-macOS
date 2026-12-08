@@ -8,26 +8,35 @@
 import AppKit
 import SwiftUI
 
+/// The main window: a slim black sidebar (Timeline filters, then the pages that set up each
+/// mode) and a page with one header (title, search, a More menu and Start Meeting). The window
+/// has no title bar band; the traffic lights sit over the sidebar. Paper "A · darker".
 struct ContentView: View {
   @ObservedObject var vm: DictationViewModel
   @Environment(\.openSettings) private var openSettings
   @Environment(\.openWindow) private var openWindow
   @State private var missingPermissions: [String] = []
+  @State private var search = ""
+  @State private var isSearching = false
+  /// The transcript Compare Models opens with, from a Timeline entry's menu.
+  @State private var comparisonText: String?
 
   var body: some View {
     NavigationSplitView {
-      // The same column width as the Settings sidebar, so both windows read as one app.
-      MainSidebarList(selection: selectionBinding)
-        .navigationSplitViewColumnWidth(
-          min: DesignTokens.Width.settingsSidebar,
-          ideal: DesignTokens.Width.settingsSidebar,
-          max: 260
-        )
+      MainSidebar(vm: vm, history: vm.history, meetings: vm.meetingCoordinator, selection: selectionBinding)
+        .navigationSplitViewColumnWidth(min: 180, ideal: Layout.sidebar, max: 260)
         .safeAreaInset(edge: .bottom, spacing: 0) {
           settingsButton
         }
     } detail: {
       VStack(spacing: 0) {
+        MainHeader(
+          page: vm.simpleSidebarSelection,
+          meetings: vm.meetingCoordinator,
+          search: $search,
+          isSearching: $isSearching,
+          onSelect: { vm.simpleSidebarSelection = $0 }
+        )
         if !missingPermissions.isEmpty {
           PermissionsBanner(missing: missingPermissions) {
             SettingsRouter.shared.show(.permissions)
@@ -37,8 +46,11 @@ struct ContentView: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
       .background(DesignTokens.Palette.windowBackground)
-      .navigationTitle(vm.simpleSidebarSelection.title)
+      .ignoresSafeArea(.container, edges: .top)
+      .navigationTitle(vm.simpleSidebarSelection.pageTitle)
     }
+    .toolbar(removing: .sidebarToggle)
+    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     .frame(minWidth: 780, minHeight: 500)
     .onAppear {
       SettingsRouter.shared.openSettingsAction = openSettings
@@ -75,46 +87,107 @@ struct ContentView: View {
     // Lines the gear up with the sidebar row icons above it.
     .padding(.horizontal, DesignTokens.Spacing.medium + DesignTokens.Spacing.xxSmall)
     .padding(.vertical, DesignTokens.Spacing.small)
+    .background(DesignTokens.Palette.sidebarBackground)
     .help("Open Settings (⌘,)")
   }
 
   @ViewBuilder
   private var detail: some View {
-    switch vm.simpleSidebarSelection {
-    case .dictation:
-      SimplePromptEditorView(vm: vm, kind: .dictation)
-    case .command:
-      SimplePromptEditorView(vm: vm, kind: .command)
-    case .hermes:
-      HermesAgentView(vm: vm)
-    case .meetings:
-      MeetingView(coordinator: vm.meetingCoordinator)
-    case .vocabulary:
-      VocabularyView(vm: vm)
-    case .history:
-      SimpleHistoryView(vm: vm)
-    case .comparison:
-      ModelComparisonView(vm: vm)
+    let page = vm.simpleSidebarSelection
+    if let filter = page.timelineFilter {
+      TimelinePage(
+        vm: vm,
+        history: vm.history,
+        meetings: vm.meetingCoordinator,
+        filter: filter,
+        search: isSearching ? search : "",
+        onCompare: { entry in
+          comparisonText = entry.transcript
+          vm.simpleSidebarSelection = .comparison
+        },
+        onOpenMeeting: { session in
+          vm.meetingCoordinator.selectedSessionID = session.id
+          vm.simpleSidebarSelection = .meetings
+        }
+      )
+    } else {
+      switch page {
+      case .dictation:
+        SimplePromptEditorView(vm: vm, kind: .dictation)
+      case .command:
+        SimplePromptEditorView(vm: vm, kind: .command)
+      case .hermes:
+        HermesAgentView(vm: vm)
+      case .meetings:
+        MeetingView(coordinator: vm.meetingCoordinator)
+      case .vocabulary:
+        VocabularyView(vm: vm)
+      case .comparison:
+        ModelComparisonView(vm: vm, initialText: $comparisonText)
+      case .history, .dictations, .commands:
+        EmptyView()
+      }
     }
   }
 
   private func refreshPermissions() {
     missingPermissions = PermissionsView.missingPermissionTitles()
   }
+
+  enum Layout {
+    /// Paper: the sidebar column is 208 wide.
+    static let sidebar: CGFloat = 208
+  }
 }
 
-/// The sidebar of work surfaces, styled like the Settings sidebar: untitled groups (Library,
-/// Modes, Agents, Tools) set apart by space, one `SidebarItem` per page.
+/// The sidebar with live counts beside the Timeline filters.
+private struct MainSidebar: View {
+  @ObservedObject var vm: DictationViewModel
+  @ObservedObject var history: HistoryStore
+  @ObservedObject var meetings: MeetingCoordinator
+  @Binding var selection: SimpleSidebarItem?
+
+  var body: some View {
+    MainSidebarList(selection: $selection, counts: counts)
+  }
+
+  private var counts: [SimpleSidebarItem: Int] {
+    let entries = history.displayEntries.filter { !$0.isBlank }
+    let commands = entries.filter { $0.kind == .command }.count
+    let meetingCount = meetings.sessions.count + meetings.importedSessions.count
+    return [
+      .history: entries.count + meetingCount,
+      .dictations: entries.count - commands,
+      .commands: commands,
+      .meetings: meetingCount
+    ]
+  }
+}
+
+/// The sidebar list: the Timeline filters with counts, then "Set up" and its pages, each a
+/// `SidebarItem` on the black sidebar surface.
 struct MainSidebarList: View {
   @Binding var selection: SimpleSidebarItem?
+  var counts: [SimpleSidebarItem: Int] = [:]
 
   var body: some View {
     List(selection: $selection) {
       ForEach(SimpleSidebarItem.Group.allCases) { group in
         Section {
           ForEach(group.items) { item in
-            SidebarItem(item.title, systemImage: item.systemImage, isSelected: item == selection)
-              .tag(item)
+            SidebarItem(
+              item.title,
+              systemImage: item.systemImage,
+              isSelected: item == selection,
+              count: counts[item]
+            )
+            .tag(item)
+          }
+        } header: {
+          if let title = group.title {
+            Text(title)
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(DesignTokens.Palette.sidebarSymbol)
           }
         }
       }

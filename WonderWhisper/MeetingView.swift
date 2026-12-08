@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Meetings: a list of recorded meetings and the selected meeting's transcript. Recording
-/// controls live in the window toolbar; all configuration is in Settings → Meetings.
+/// Meetings: a list of recorded meetings and the selected meeting's transcript. Start Meeting
+/// and automatic detection live in the window header; all configuration is in Settings →
+/// Meetings.
 struct MeetingView: View {
   @ObservedObject var coordinator: MeetingCoordinator
   @State private var sessionPendingDeletion: MeetingSession?
@@ -13,7 +14,7 @@ struct MeetingView: View {
         EmptyStateView(
           "No meetings yet",
           systemImage: "person.2",
-          message: "Start one from the toolbar."
+          message: "Start one with Start Meeting."
         )
       } else {
         HSplitView {
@@ -25,7 +26,6 @@ struct MeetingView: View {
         }
       }
     }
-    .toolbar { toolbarContent }
     .alert(
       "Delete meeting?",
       isPresented: Binding(
@@ -43,62 +43,6 @@ struct MeetingView: View {
       }
     } message: { session in
       Text("This removes \(session.title), its transcript, and its locally stored audio.")
-    }
-  }
-
-  // MARK: - Toolbar
-
-  @ToolbarContentBuilder
-  private var toolbarContent: some ToolbarContent {
-    ToolbarItemGroup(placement: .primaryAction) {
-      Toggle(isOn: $coordinator.automaticDetectionEnabled) {
-        Label(
-          "Auto-detect",
-          systemImage: coordinator.automaticDetectionEnabled
-            ? "antenna.radiowaves.left.and.right"
-            : "antenna.radiowaves.left.and.right.slash"
-        )
-        .labelStyle(.titleAndIcon)
-      }
-      .toggleStyle(.button)
-      .help(
-        coordinator.automaticDetectionEnabled
-          ? "Automatic meeting detection is on"
-          : "Automatic meeting detection is off"
-      )
-      .accessibilityLabel("Automatic meeting detection")
-
-      Button {
-        SettingsRouter.shared.show(.meetings)
-      } label: {
-        Label("Meeting Settings", systemImage: "gearshape")
-      }
-      .help("Meeting settings")
-
-      recordButton
-    }
-  }
-
-  @ViewBuilder private var recordButton: some View {
-    if coordinator.activeSessionID == nil {
-      Button {
-        Task { await coordinator.startManualMeeting() }
-      } label: {
-        Label("Start Meeting", systemImage: "record.circle")
-          .labelStyle(.titleAndIcon)
-      }
-      .disabled(coordinator.isLoadingSessions || coordinator.isStarting || coordinator.isStopping)
-      .help("Record your microphone and all Mac audio")
-    } else {
-      Button(role: .destructive) {
-        Task { await coordinator.stopMeeting() }
-      } label: {
-        Label("Stop Meeting", systemImage: "stop.circle.fill")
-          .labelStyle(.titleAndIcon)
-          .foregroundStyle(.red)
-      }
-      .disabled(coordinator.isStopping)
-      .help("Stop recording this meeting")
     }
   }
 
@@ -133,7 +77,7 @@ struct MeetingView: View {
         EmptyStateView(
           "No meetings yet",
           systemImage: "person.2",
-          message: "Start one from the toolbar."
+          message: "Start one with Start Meeting."
         )
       } else {
         List(selection: $coordinator.selectedSessionID) {
