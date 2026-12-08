@@ -3,14 +3,21 @@ import SwiftUI
 /// Settings → General → iCloud: the opt-in switch, status line and "Sync Now".
 struct SettingsSyncSection: View {
   @ObservedObject var sync: SettingsSyncService
+  @ObservedObject var records: RecordSyncService
   @State private var confirmsRepair = false
 
   /// What travels and what stays per Mac, shown behind the toggle's info button.
   static let syncScopeMessage = "Vocabulary, prompts, models, shortcuts and preferences match "
     + "on every Mac signed in to your iCloud account. API keys stay in each Mac's Keychain and "
     + "are never synced, so add them on every Mac. Microphones, folders, integration "
-    + "connections and history also stay on each Mac. Settings are stored in iCloud Drive › "
+    + "connections also stay on each Mac. Settings are stored in iCloud Drive › "
     + "WonderWhisper › settings.json."
+
+  static let recordsScopeMessage = "Dictation history and meetings from every Mac with this on "
+    + "appear here, marked with the Mac they came from. Recordings and screenshots stay on the "
+    + "Mac that made them, and meetings from another Mac can't be edited here. Deleting an entry "
+    + "or a meeting on any Mac deletes it everywhere (the Mac that made it moves it to the Bin). "
+    + "Stored in iCloud Drive › WonderWhisper › Records."
 
   static let recoveryMessage = "This Mac's settings will replace the selected iCloud copies "
     + "on all Macs. Previous copies are backed up next to settings.json before they are replaced."
@@ -62,9 +69,21 @@ struct SettingsSyncSection: View {
         Text(notice)
           .settingsFootnote()
       }
+
+      SettingsToggleRow(
+        "Sync history and meetings",
+        subtitle: "Text and notes only. Audio stays on each Mac.",
+        info: Self.recordsScopeMessage,
+        isOn: Binding(
+          get: { records.isEnabled },
+          set: { enabled in Task { await records.setEnabled(enabled) } }
+        )
+      )
+      .disabled(!records.isICloudAvailable && !records.isEnabled)
     } header: {
       Text("iCloud")
     }
+    .onAppear { records.refreshAvailability() }
     .alert(
       "iCloud already has WonderWhisper settings",
       isPresented: choiceBinding

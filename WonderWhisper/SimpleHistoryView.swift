@@ -18,11 +18,11 @@ private struct HistoryContent: View {
   @State private var selectedEntryForDebug: HistoryEntry?
 
   private var visibleEntries: [HistoryEntry] {
-    history.entries.filter { !Self.isEmpty($0) }
+    history.displayEntries.filter { !Self.isEmpty($0) }
   }
 
   private var hiddenEmptyCount: Int {
-    history.entries.count - visibleEntries.count
+    history.displayEntries.count - visibleEntries.count
   }
 
   var body: some View {
@@ -59,7 +59,10 @@ private struct HistoryContent: View {
       ForEach(groups) { group in
         Section {
           ForEach(group.entries, id: \.id) { entry in
-            HistoryRow(entry: entry, preview: Self.preview(for: entry))
+            HistoryRow(
+              entry: entry, preview: Self.preview(for: entry),
+              origin: history.importedOrigins[entry.id]
+            )
               .tag(entry.id)
               .contextMenu { contextMenu(for: entry) }
           }
@@ -82,8 +85,11 @@ private struct HistoryContent: View {
     Button("Copy Text", systemImage: "doc.on.doc") {
       copy(entry.output.isEmpty ? entry.transcript : entry.output)
     }
-    Button("Reprocess", systemImage: "arrow.clockwise") {
-      Task { await vm.reprocessHistoryEntry(entry) }
+    if !history.isImported(entry) {
+      Button("Reprocess", systemImage: "arrow.clockwise") {
+        Task { await vm.reprocessHistoryEntry(entry) }
+      }
+      .disabled(vm.isDictationBusy)
     }
     if entry.audioFilename != nil {
       Button("Show Audio in Finder", systemImage: "waveform") {
@@ -140,13 +146,16 @@ private struct HistoryContent: View {
 
   private func headerActions(for entry: HistoryEntry, iconOnly: Bool) -> some View {
     HStack(spacing: DesignTokens.Spacing.xSmall) {
-      Button {
-        Task { await vm.reprocessHistoryEntry(entry) }
-      } label: {
-        Label("Reprocess", systemImage: "arrow.clockwise")
+      if !history.isImported(entry) {
+        Button {
+          Task { await vm.reprocessHistoryEntry(entry) }
+        } label: {
+          Label("Reprocess", systemImage: "arrow.clockwise")
+        }
+        .iconOnlyLabel(iconOnly)
+        .disabled(vm.isDictationBusy)
+        .help("Run this recording through the current model and prompt again")
       }
-      .iconOnlyLabel(iconOnly)
-      .help("Run this recording through the current model and prompt again")
 
       Menu {
         if entry.llmSystemMessage != nil || entry.llmUserMessage != nil {
@@ -252,6 +261,8 @@ struct HistoryDayGroup: Identifiable, Equatable {
 private struct HistoryRow: View {
   let entry: HistoryEntry
   let preview: String
+  /// The Mac an imported entry came from; nil for this Mac's own.
+  let origin: String?
 
   var body: some View {
     HStack(spacing: DesignTokens.Spacing.xSmall) {
@@ -267,6 +278,10 @@ private struct HistoryRow: View {
             .lineLimit(1)
             .fixedSize()
             .layoutPriority(1)
+          if let origin {
+            Text(" · \(origin)")
+              .lineLimit(1)
+          }
         }
         .font(DesignTokens.Typography.caption)
         .foregroundStyle(.secondary)

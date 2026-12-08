@@ -47,8 +47,8 @@ final class StreamingTranscriptOverlay {
     // waveform, which self-subscribes like this, kept working). Single predicate so a
     // mid-session engine switch (or a non-live engine) also hides correctly.
     viewModel.$isRecording
-      .combineLatest(viewModel.$simpleVoiceEngine)
-      .map { isRecording, engine in isRecording && engine.showsLiveTranscript }
+      .combineLatest(viewModel.$simpleVoiceEngine, viewModel.$parakeetLiveActive)
+      .map(Self.isShown)
       .removeDuplicates()
       .sink { [weak self] shouldShow in
         guard let self else { return }
@@ -78,6 +78,10 @@ final class StreamingTranscriptOverlay {
         Task { @MainActor in self.positionAtTopCenter() }
       }
       .store(in: &cancellables)
+  }
+
+  nonisolated static func isShown(_ on: Bool, _ engine: SimpleVoiceEngine, _ live: Bool) -> Bool {
+    on && (engine.showsLiveTranscript || live)
   }
 
   /// Show the overlay with animation
