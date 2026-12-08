@@ -77,6 +77,25 @@ def main() -> int:
         tolerant = run(work, "check", nulls)
         assert tolerant.returncode == 1 and "nullable() (unused)" in tolerant.stdout, tolerant
 
+        # A malformed scan or baseline fails closed with exit 2, never as a clean pass.
+        scan = work / "scan.json"
+        for bad in ["{}", '{"error": "boom"}', "[123]", "[{}, 5]", "not json", ""]:
+            scan.write_text(bad)
+            for mode in ("check", "update"):
+                out = subprocess.run(
+                    [sys.executable, str(SCRIPT), mode, "--results", str(scan),
+                     "--baseline", str(work / "baseline.json")],
+                    capture_output=True, text=True,
+                )
+                assert out.returncode == 2, (bad, mode, out.returncode, out.stdout)
+                assert "periphery-results-invalid" in out.stderr, out.stderr
+        for bad in ["[]", "{}", '{"version": 1, "entries": {}}', '{"version": 1, "entries": [1]}',
+                    "not json"]:
+            (work / "baseline.json").write_text(bad)
+            out = run(work, "check", [result("legacy()", "s:legacy", 10)])
+            assert out.returncode == 2, (bad, out.returncode, out.stdout)
+            assert "periphery-results-invalid" in out.stderr, out.stderr
+
     print("periphery_baseline: all checks passed")
     return 0
 

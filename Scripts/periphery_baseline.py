@@ -10,6 +10,9 @@ check   exits 1 and names each unused declaration that is not in the baseline; b
         breaks the check.
 update  rewrites the baseline from the scan (sorted, repo-relative paths, no line numbers).
 
+Exit codes: 0 no new dead code, 1 new dead code, 2 unreadable or malformed scan or baseline
+(fails closed: a scan that is not a JSON list of result objects never counts as clean).
+
 A declaration is matched by its USR (Periphery's "ids"), which survives line moves and edits to
 the declaration's body. Results without ids (unused imports) match on file, kind, name and hint.
 """
@@ -58,13 +61,46 @@ def key(entry: dict) -> str:
     return "decl:" + "|".join([entry["file"], entry["kind"], entry["name"], entry["hint"]])
 
 
+class InputError(Exception):
+    """The scan or baseline file cannot be trusted; the check must not pass."""
+
+
+def read_json(path: Path, what: str):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise InputError(f"{what} {path} is not readable JSON: {error}") from error
+
+
+def load_results(path: Path) -> list[dict]:
+    data = read_json(path, "scan results")
+    if not isinstance(data, list):
+        raise InputError(f"scan results {path} must be a JSON list of results, "
+                         f"got {type(data).__name__}")
+    for index, item in enumerate(data):
+        if not isinstance(item, dict):
+            raise InputError(f"scan results {path}: item {index} must be an object, "
+                             f"got {type(item).__name__}")
+    return data
+
+
 def load_baseline(path: Path) -> list[dict]:
     if not path.exists():
         return []
-    data = json.loads(path.read_text())
+    data = read_json(path, "baseline")
+    if not isinstance(data, dict):
+        raise InputError(f"baseline {path} must be a JSON object, got {type(data).__name__}")
     if data.get("version") != BASELINE_VERSION:
-        raise SystemExit(f"{path}: unsupported baseline version {data.get('version')!r}")
-    return data["entries"]
+        raise InputError(f"baseline {path}: unsupported version {data.get('version')!r}")
+    entries = data.get("entries")
+    if not isinstance(entries, list):
+        raise InputError(f"baseline {path}: \"entries\" must be a list")
+    for index, entry in enumerate(entries):
+        if not (isinstance(entry, dict) and isinstance(entry.get("usrs"), list)
+                and all(isinstance(entry.get(k), str) for k in ("file", "kind", "name", "hint"))):
+            raise InputError(f"baseline {path}: entry {index} must be an object with file, kind, "
+                             f"name, hint and a usrs list")
+    return entries
 
 
 def is_baselined(entry: dict, usrs: set[str], decl_keys: set[str]) -> bool:
@@ -130,11 +166,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--root", default="", help="prefix stripped from result paths")
     args = parser.parse_args(argv)
 
-    results = json.loads(args.results.read_text())
-    entries = normalise(results, args.root)
-    if args.mode == "update":
-        return update(entries, args.baseline)
-    return check(entries, load_baseline(args.baseline), str(args.baseline))
+    try:
+        entries = normalise(load_results(args.results), args.root)
+        if args.mode == "update":
+            return update(entries, args.baseline)
+        return check(entries, load_baseline(args.baseline), str(args.baseline))
+    except InputError as error:
+        print(f"error: periphery-results-invalid: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
