@@ -45,6 +45,7 @@ enum TranscriptionChoice: Hashable, Identifiable {
     switch self {
     case .parakeet(let kind): return .parakeet(kind)
     case .engine(.qwenLocal): return .qwen
+    case .engine(.cohereNanoLocal): return .cohereNano
     case .engine: return nil
     }
   }
