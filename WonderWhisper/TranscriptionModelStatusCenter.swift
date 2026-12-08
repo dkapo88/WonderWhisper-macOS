@@ -209,6 +209,12 @@ final class TranscriptionModelStatusCenter: ObservableObject {
   }
 
   nonisolated static let liveDownload: Downloader = { model, force, progress in
+    if force || !liveFilesPresent(model) {
+      try ModelDownloadPreflight.ensureSpace(
+        into: model == .qwen
+          ? QwenASRManager.effectiveCacheDirectory() : ParakeetManager.modelsDirectory
+      )
+    }
     switch model {
     case .parakeet(let kind):
       #if canImport(FluidAudio)

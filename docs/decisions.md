@@ -3,6 +3,14 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Disk-space check before local model downloads (issue #96)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Refuse a download unless twice the largest model (1 GB) plus 32 MB is free, read as capacity for important usage | Per-model sizes | Every local model is 0.56 to 1 GB; one figure needs no upkeep. |
+| Unknown capacity never blocks | Fail closed | A volume that cannot report space should not lose model downloads. |
+| No HTML sniffing, retry, staging or progress throttle of our own | Build them in the app | FluidAudio 0.18.5 already retries dropped connections, rejects HTML bodies, checks published sizes and moves each file into place; Qwen checks its safetensors headers; progress already skips sub-1% changes; files are replaced only after a load failure. |
+
 ## 2026-12-08: Detected meetings record the call app's microphone (issue #97)
 
 | Choice | Rejected | Why |
