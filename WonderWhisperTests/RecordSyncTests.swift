@@ -305,6 +305,31 @@ struct RecordSyncTests {
     #expect(meetings.syncSessionIDs == nil)
   }
 
+  @Test func aDeleteJournaledDuringAPassIsNotReimported() async {
+    let world = SyncWorld()
+    let a = world.mac("Mac A"), b = world.mac("Mac B")
+    let id = a.create("deleted mid-pass")
+    _ = await a.engine.sync()
+    b.local.hook.with { hook in
+      hook = { b.local.hook.with { $0 = nil }; _ = b.userDelete(id) }
+    }
+    _ = await b.engine.sync()
+    #expect(await b.engine.importedRecords.isEmpty)
+  }
+
+  @MainActor
+  @Test func meetingsFromAnotherMacAreBrowsableWithNoLocalMeetings() {
+    let root = SyncWorld.temporaryDirectory().appendingPathComponent("Meetings")
+    let meetings = MeetingCoordinator(store: MeetingSessionStore(rootDirectory: root))
+    #expect(meetings.hasNoMeetings)
+    let session = MeetingSession(
+      title: "Imported", startedAt: Date(), automaticallyStarted: false, status: .completed
+    )
+    meetings.setImportedSessions([(record: session, owner: "Mac B")])
+    #expect(meetings.sessions.isEmpty)
+    #expect(!meetings.hasNoMeetings)
+  }
+
   @Test func offSignedOutOrSwitchedOffMidPassWritesNothing() async {
     let world = SyncWorld()
     let a = world.mac("Mac A")

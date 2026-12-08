@@ -2920,6 +2920,9 @@ private extension String {
 extension MeetingCoordinator {
   var meetingsDirectory: URL { store.rootDirectory }
 
+  /// Neither this Mac's meetings nor any from another Mac.
+  var hasNoMeetings: Bool { sessions.isEmpty && importedSessions.isEmpty }
+
   var syncSessionIDs: [UUID]? {
     isLoadingSessions || sessionsLoadIncomplete ? nil : sessions.map(\.id)
   }

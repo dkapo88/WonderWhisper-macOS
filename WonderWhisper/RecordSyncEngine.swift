@@ -201,7 +201,11 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       }
     }
     guard isOn(), cloud.isAvailable else { return summary }
-    state.imported = next.filter { !deleted.contains($0.key) && own?[$0.key] == nil }
+    // A delete journaled while this pass was suspended counts too.
+    let late = RecordSyncJournal.read(journalURL)
+    state.imported = next.filter {
+      !deleted.contains($0.key) && !late.contains($0.key) && own?[$0.key] == nil
+    }
     return summary
   }
 

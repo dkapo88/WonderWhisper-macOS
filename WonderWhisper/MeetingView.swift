@@ -116,7 +116,7 @@ struct MeetingView: View {
 
   /// No meetings and nothing to report (no recording, error or loading).
   private var showsOnlyEmptyState: Bool {
-    coordinator.sessions.isEmpty && !coordinator.isLoadingSessions && !showsStatusRow
+    coordinator.hasNoMeetings && !coordinator.isLoadingSessions && !showsStatusRow
   }
 
   private var sidebar: some View {
@@ -129,8 +129,7 @@ struct MeetingView: View {
         Divider()
       }
 
-      if coordinator.sessions.isEmpty && coordinator.importedSessions.isEmpty
-        && !coordinator.isLoadingSessions {
+      if coordinator.hasNoMeetings && !coordinator.isLoadingSessions {
         EmptyStateView(
           "No meetings yet",
           systemImage: "person.2",
