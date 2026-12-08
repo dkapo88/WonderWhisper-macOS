@@ -159,7 +159,9 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       for folder in folders.sorted() where folder != folderID {
         let cachedHere = state.imported.filter { $0.value.folder == folder }
         guard let files = try? cloud.list(folder, kind) else {
-          next.merge(cachedHere) { first, _ in first }
+          next.merge(cachedHere) {
+            $0.envelope.modifiedAt.isOnOrAfter($1.envelope.modifiedAt) ? $0 : $1
+          }
           continue
         }
         for (name, file) in files.sorted(by: { $0.key < $1.key }) {

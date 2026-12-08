@@ -127,6 +127,21 @@ struct RecordSyncTests {
     #expect(await b.engine.importedRecords.isEmpty)
   }
 
+  /// A clone publishes the same record from two folders: an unlistable folder's cached copy
+  /// is still compared by date, so a newer copy shown before stays shown.
+  @Test func anUnlistableFolderKeepsItsNewerCachedCopyOverAnOlderClone() async {
+    let world = SyncWorld()
+    let older = world.mac("Mac A"), newer = world.mac("Mac B"), reader = world.mac("Mac C")
+    let id = UUID()
+    older.create("old copy", id: id)
+    newer.create("new copy", id: id)
+    for mac in [older, newer, reader] { _ = await mac.engine.sync() }
+    #expect(await reader.engine.importedRecords.map(\.record) == [Note(text: "new copy")])
+    reader.cloud.configure { $0.failing.insert(newer.folderID) }
+    _ = await reader.engine.sync()
+    #expect(await reader.engine.importedRecords.map(\.record) == [Note(text: "new copy")])
+  }
+
   @Test func offSignedOutOrSwitchedOffMidPassWritesNothing() async {
     let world = SyncWorld()
     let a = world.mac("Mac A")

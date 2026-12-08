@@ -552,6 +552,8 @@ final class MeetingCoordinator: ObservableObject {
     guard var currentSession = self.session(withID: session.id),
           canResumeMeeting(currentSession) else { return }
     let retainedAudioFiles = await store.audioFiles(for: currentSession.id)
+    // A delete from another Mac may have moved it to the Bin meanwhile.
+    guard self.session(withID: session.id) != nil, canResumeMeeting(currentSession) else { return }
     if !retainedAudioFiles.isEmpty {
       currentSession.audioFiles = retainedAudioFiles
       replace(currentSession)
@@ -2913,7 +2915,7 @@ extension MeetingCoordinator {
   /// A finished, idle meeting without its audio list and export path; nil while it is
   /// recording, processing, discarding or has unsaved notes.
   func syncableSession(_ id: UUID) -> MeetingSession? {
-    guard var session = session(withID: id), session.status.isTerminal,
+    guard !isStarting, !isStopping, var session = session(withID: id), session.status.isTerminal,
           session.pendingDiscard == nil, id != activeSessionID, discardingSessionID != id,
           finalizationTasks[id] == nil, !noteGenerationSessionIDs.contains(id),
           manualNotesDrafts[id] == nil else { return nil }
@@ -2923,10 +2925,16 @@ extension MeetingCoordinator {
   }
 
   /// A delete made on another Mac: the meeting goes to the Bin, once it is idle.
+  /// It leaves the list before the move, so a resume can't pick it up while it goes.
   func trashSyncedSession(_ id: UUID) async -> Bool {
-    guard syncableSession(id) != nil, (try? await store.trash(id)) != nil else { return false }
-    sessions.removeAll { $0.id == id }
+    guard syncableSession(id) != nil,
+          let index = sessions.firstIndex(where: { $0.id == id }) else { return false }
+    let session = sessions.remove(at: index)
     if selectedSessionID == id { selectedSessionID = sessions.first?.id }
+    guard (try? await store.trash(id)) != nil else {
+      sessions.insert(session, at: min(index, sessions.count))
+      return false
+    }
     return true
   }
 
