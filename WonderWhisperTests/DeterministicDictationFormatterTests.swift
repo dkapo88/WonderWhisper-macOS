@@ -43,6 +43,9 @@ struct DeterministicDictationFormatterTests {
       == "I will call. Send it tomorrow")
     #expect(format("He said \"go.\" Send on Tuesday scratch that send on Wednesday")
       == "He said \"go.\" Send on Wednesday")
+    #expect(format("I will call. Are you serious?! scratch that send it tomorrow")
+      == "I will call. Send it tomorrow")
+    #expect(format("I will call. Well... scratch that send it") == "I will call. Send it")
     #expect(format("done. book Tuesday new line scratch that") == "Done.")
   }
 
