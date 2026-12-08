@@ -114,8 +114,8 @@ struct DictationFinalizeInvariantTests {
     #expect(inserter.inserted == ["recovered words "])
   }
 
-  /// A settings change mid-dictation swaps the controller's transcriber. The session must still
-  /// be finalized by the Soniox stream it started, not by the newly selected provider.
+  /// A stop-time prompt with its own voice model swaps the controller's transcriber mid-session.
+  /// The session must still be finalized by the Soniox stream it started, which heard the audio.
   @Test func swappingTheProviderMidSessionFinalizesTheStreamThatStarted() async throws {
     let server = try Self.spokenServer()
     let port = try await server.start()
@@ -134,7 +134,27 @@ struct DictationFinalizeInvariantTests {
     await controller.toggle(userPrompt: "")
     let backup = try #require(recorder.recordingURL)
     defer { try? FileManager.default.removeItem(at: backup) }
-    await controller.updateTranscriberProvider(swappedIn)
+    // A stop-time prompt that names its own file engine replaces the session's transcriber.
+    await controller.applySessionOverride(
+      DictationConfiguration(
+        transcriber: swappedIn,
+        transcriberSettings: TranscriptionSettings(
+          endpoint: AppConfig.groqAudioTranscriptions,
+          model: "whisper-large-v3"
+        ),
+        llm: OpenRouterLLMProvider(client: OpenRouterHTTPClient(apiKeyProvider: { nil })),
+        llmSettings: LLMSettings(endpoint: AppConfig.openrouterChatCompletions, model: "test"),
+        llmEnabled: false,
+        screenContextEnabled: false,
+        screenContextCaptureMode: .text,
+        clipboardContextEnabled: false,
+        selectedTextEnabled: false,
+        activeTextFieldEnabled: false,
+        screenImageEnabled: false,
+        autoMuteEnabled: false
+      ),
+      replacingTranscriber: true
+    )
     await controller.finish(userPrompt: "", trigger: nil)
 
     #expect(server.textFrames.contains(""), "the started Soniox stream was never closed")
