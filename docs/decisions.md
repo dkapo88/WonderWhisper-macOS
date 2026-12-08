@@ -3,6 +3,12 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Model selection stays on each Mac (issue #83)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Sync added models, prompt templates and the prompts in use, but not which model is selected | Sync the selection too, as before | On-device models are downloaded per Mac and a Mac may want a lighter model; the owner asked for the models and prompts, not the choice. A Mac keeps whatever selection it has at upgrade. Entries an older build already wrote to `settings.json` are left untouched, so older builds keep syncing them among themselves. |
+
 ## 2026-12-08: Cohere Transcribe 2 Nano on device (issue #82)
 
 | Choice | Rejected | Why |

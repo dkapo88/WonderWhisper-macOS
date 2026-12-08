@@ -6,8 +6,8 @@ import Carbon.HIToolbox
 /// values into UserDefaults, so changes from another Mac show up without a relaunch.
 ///
 /// Each property is assigned only when the value actually differs, so unchanged settings don't
-/// re-run their `didSet` side effects. Keys that are read on use (`parakeet.version`,
-/// `qwen.injectVocabulary`, `meeting.ticketBaseURL`) need no entry here.
+/// re-run their `didSet` side effects. Keys that are read on use
+/// (`qwen.injectVocabulary`, `meeting.ticketBaseURL`) need no entry here.
 extension DictationViewModel {
   /// Applies one received batch. Every value is already in UserDefaults; the batch wrapper
   /// keeps property side effects from writing stale siblings back before all are assigned.
@@ -56,14 +56,11 @@ extension DictationViewModel {
       update(\.vocabSpelling, defaults.string(forKey: "vocab.spelling") ?? "")
     }
 
-    // Prompts, templates, favorites, model/engine selections and the Hermes/Beeper/Codex
+    // Prompts, templates, favorites, custom models and the Hermes/Beeper/Codex
     // hotkeys use loaders private to DictationViewModel.swift.
     reloadFileScopedSyncedSettings(changedKeys: keys)
 
     // Models
-    if has("llm.model") {
-      update(\.llmModel, defaults.string(forKey: "llm.model") ?? AppConfig.defaultLLMModel)
-    }
     if has("llm.enabled") { update(\.llmEnabled, bool("llm.enabled", true)) }
     if has("llm.openrouter.routing") {
       update(\.openrouterRouting, defaults.string(forKey: "llm.openrouter.routing") ?? "auto")
@@ -71,12 +68,6 @@ extension DictationViewModel {
     if has("llm.temperature") { update(\.llmTemperature, double("llm.temperature", 0.2)) }
 
     // Transcription
-    if has("transcription.model") {
-      update(
-        \.transcriptionModel,
-        defaults.string(forKey: "transcription.model") ?? AppConfig.defaultTranscriptionModel
-      )
-    }
     if has("transcription.language") {
       update(\.transcriptionLanguage, defaults.string(forKey: "transcription.language") ?? "en")
     }
@@ -229,10 +220,6 @@ extension MeetingCoordinator {
       defaults.object(forKey: key) as? Bool ?? fallback
     }
 
-    if has("meeting.transcription.engine") {
-      let engine = MeetingTranscriptionEngine.selected(defaults: defaults)
-      if transcriptionEngine != engine { transcriptionEngine = engine }
-    }
     if has(MeetingMicrophoneGateMode.defaultsKey) {
       let mode = MeetingMicrophoneGateMode.selected(defaults: defaults)
       if microphoneGateMode != mode { microphoneGateMode = mode }
@@ -240,10 +227,6 @@ extension MeetingCoordinator {
     if has("meeting.notes.generate") {
       let value = bool("meeting.notes.generate", false)
       if generateMeetingNotes != value { generateMeetingNotes = value }
-    }
-    if has("meeting.notes.model") {
-      let value = defaults.string(forKey: "meeting.notes.model") ?? "openai/gpt-5.4-nano"
-      if noteModel != value { noteModel = value }
     }
     if has(MeetingNoteGenerator.promptDefaultsKey) {
       let value = MeetingNoteGenerator.resolvedPrompt(
@@ -254,10 +237,6 @@ extension MeetingCoordinator {
     if has("meeting.context.enabled") {
       let value = bool("meeting.context.enabled", false)
       if liveObsidianContextEnabled != value { liveObsidianContextEnabled = value }
-    }
-    if has("meeting.context.model") {
-      let value = defaults.string(forKey: "meeting.context.model") ?? "openai/gpt-5.4-nano"
-      if contextModel != value { contextModel = value }
     }
     if has("meeting.overlay.enabled") {
       let value = bool("meeting.overlay.enabled", true)

@@ -2276,21 +2276,9 @@ final class DictationViewModel: ObservableObject {
             let models = Self.loadSimpleCustomModels()
             if simpleCustomModels != models { simpleCustomModels = models }
         }
-        if keys.contains(SimpleDefaultsKey.selectedModel) {
-            let model = Self.loadSimpleSelectedModel()
-            if simpleSelectedModel != model { simpleSelectedModel = model }
-        }
         if keys.contains(SimpleDefaultsKey.llmEnabled) {
             let enabled = Self.loadSimpleLLMEnabled()
             if simpleLLMEnabled != enabled { simpleLLMEnabled = enabled }
-        }
-        if keys.contains(SimpleDefaultsKey.voiceEngine) {
-            let engine = Self.loadSimpleVoiceEngine()
-            if simpleVoiceEngine != engine { simpleVoiceEngine = engine }
-        }
-        if keys.contains(SimpleDefaultsKey.openRouterTranscriptionModel) {
-            let model = Self.loadOpenRouterTranscriptionModel()
-            if openRouterTranscriptionModel != model { openRouterTranscriptionModel = model }
         }
         if keys.contains("llm.openrouter.reasoning") {
             let reasoning = Self.loadOpenRouterReasoning()
