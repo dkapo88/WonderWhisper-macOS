@@ -3,7 +3,6 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
-
 ## 2026-12-08: History and meetings sync one way (issue #83)
 
 | Choice | Rejected | Why |
@@ -17,6 +16,12 @@ in [spec.md](spec.md).
 | The folder id is random and stored with the Mac's hardware UUID; a Migration Assistant clone mints its own | Use the computer name or copy the id | Two Macs writing one folder would break the single-writer rule. |
 | A file that isn't downloaded or can't be read keeps its cached copy; only a readable listing without it drops a record. Envelopes carry `schema`; a newer schema is ignored and never rewritten | Treat unreadable as deleted | An evicted or half-synced file must never look like a delete. |
 | Text and metadata only | Sync audio and screenshots | Size and privacy; recordings stay on the Mac that made them. |
+
+## 2026-12-08: Model selection stays on each Mac (issue #83)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Sync added models, prompt templates and the prompts in use, but not which model is selected | Sync the selection too, as before | On-device models are downloaded per Mac and a Mac may want a lighter model; the owner asked for the models and prompts, not the choice. A Mac keeps whatever selection it has at upgrade. Entries an older build already wrote to `settings.json` are left untouched, so older builds keep syncing them among themselves. |
 
 ## 2026-12-08: Cleanup guardrails (issue #90)
 

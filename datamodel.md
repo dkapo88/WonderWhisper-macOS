@@ -743,7 +743,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `clipboardContext.enabled` | Bool | Clipboard context enabled |
 | `vocab.custom` | String | Custom vocabulary list |
 | `vocab.spelling` | String | Text replacement rules |
-| `parakeet.version` | String | Dictation Parakeet model: `bark-clean`, `unified`, `ultra` or `nemotron-unified`; legacy `v3` reads as `ultra`, unknown values as `unified`. Unset means `parakeet.unsetDefault` when present (existing installs: `unified`), else `bark-clean` (new installs). Synced as a string for cross-version compatibility; never written by the launch migration. Meetings always use Unified. |
+| `parakeet.version` | String | Dictation Parakeet model: `bark-clean`, `unified`, `ultra` or `nemotron-unified`; legacy `v3` reads as `ultra`, unknown values as `unified`. Unset means `parakeet.unsetDefault` when present (existing installs: `unified`), else `bark-clean` (new installs). Per-Mac, not synced (model selection stays on each Mac); never written by the launch migration. Meetings always use Unified. |
 | `parakeet.unsetDefault` | String | Per-Mac, not synced. What an unset `parakeet.version` means on an install that ran a version before Bark Clean became the default: `unified`. Written once by the launch migration (`ParakeetModelDefaults`); absent on new installs. |
 | `parakeet.barkCleanDefault.migrated` | Bool | Per-Mac, not synced. Set once the Bark Clean default migration has run on this Mac (new or existing install). |
 | `parakeet.barkCleanRecommendation.pending` | Bool | Per-Mac, not synced. Shows the one-time "New recommended model" note in Settings → Transcription; set for existing installs not on Bark Clean, cleared by Dismiss or by choosing Bark Clean. |
@@ -839,8 +839,11 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 
 When iCloud settings sync is on, the keys listed in `SettingsSyncRegistry.synced` are mirrored to
 `~/Library/Mobile Documents/com~apple~CloudDocs/WonderWhisper/settings.json` (iCloud Drive →
-WonderWhisper), including the bool `parakeet.vocabularyBoosting.enabled`. Keychain values are
-never read. Format (`SettingsSyncDocument`, schema 3;
+WonderWhisper), including the bool `parakeet.vocabularyBoosting.enabled`. Added models, prompt
+templates and the prompts in use sync; which model each Mac has selected (`simple.model.selected`,
+`llm.model`, `simple.voice.engine`, `transcription.model`, `transcription.openrouter.model`,
+`parakeet.version`, `meeting.transcription.engine`, `meeting.notes.model`, `meeting.context.model`)
+stays on each Mac. Keychain values are never read. Format (`SettingsSyncDocument`, schema 3;
 `lastWriteAt` is display-only, integer milliseconds since 1970):
 
 ```json
@@ -1043,6 +1046,9 @@ struct AppConfig {
   #83): new key `sync.historyAndMeetings.enabled`, the `Records/<folder id>/` layout with
   `history`, `meetings` and `tombstones`, and local state in `Sync/`. See iCloud Records. No
   change to `History/` or `Meetings/`.
+- **v1.33 (December 8, 2026)**: Settings sync no longer carries which model each Mac has
+  selected (issue #83): the nine selection keys moved from `SettingsSyncRegistry.synced` to
+  `excluded`. Added models, prompt templates and prompts in use still sync.
 - **v1.32 (December 8, 2026)**: Added Cohere Transcribe 2 cloud dictation (issue #82). New
   `simple.voice.engine` values `cohereTranscribe2` and `cohereTranscribe2Nano` (stored model IDs
   `cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano`, sent to the API as is) and the
