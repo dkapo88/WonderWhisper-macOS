@@ -47,7 +47,13 @@ struct TimelinePage: View {
           .padding(.horizontal, DesignTokens.Spacing.large)
           .frame(maxWidth: .infinity)
       }
-      if groups.isEmpty {
+      if groups.isEmpty && history.hasMoreEntries && filter != .meetings {
+        // Older pages may hold matches for this filter or search: keep loading.
+        ProgressView()
+          .controlSize(.small)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .task(id: history.isLoadingMore) { loadMoreIfIdle() }
+      } else if groups.isEmpty {
         emptyState
       } else {
         ScrollView {
@@ -62,12 +68,12 @@ struct TimelinePage: View {
                 )
               }
             }
-            if history.hasMoreEntries {
+            if history.hasMoreEntries && filter != .meetings {
               ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity)
                 .padding(DesignTokens.Spacing.medium)
-                .onAppear { history.loadNextPage() }
+                .task(id: history.isLoadingMore) { loadMoreIfIdle() }
             }
           }
           .frame(maxWidth: Layout.column)
@@ -80,6 +86,10 @@ struct TimelinePage: View {
     .sheet(item: $promptEntry) { entry in
       PromptDebugView(entry: entry)
     }
+  }
+
+  private func loadMoreIfIdle() {
+    if history.hasMoreEntries && !history.isLoadingMore { history.loadNextPage() }
   }
 
   private func isExpanded(_ id: UUID, newest: UUID?) -> Bool {
@@ -304,11 +314,17 @@ private struct TimelineEntryRow: View {
 
   var body: some View {
     HStack(alignment: .top, spacing: 0) {
-      Text(entry.date.formatted(date: .omitted, time: .shortened))
-        .font(.system(size: 11))
-        .foregroundStyle(.secondary)
-        .frame(width: TimelinePage.Layout.timeColumn, alignment: .leading)
-        .padding(.top, isExpanded ? 16 : 3)
+      Button(action: onToggle) {
+        Text(entry.date.formatted(date: .omitted, time: .shortened))
+          .font(.system(size: 11))
+          .foregroundStyle(.secondary)
+          .frame(width: TimelinePage.Layout.timeColumn, alignment: .leading)
+          .padding(.top, isExpanded ? 16 : 3)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .help(isExpanded ? "Collapse" : "Expand")
+      .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
       if isExpanded {
         card
       } else {
@@ -456,6 +472,10 @@ private struct TimelineEntryRow: View {
 
   @ViewBuilder
   private func menuItems(includeQuickActions: Bool) -> some View {
+    if isExpanded {
+      Button("Collapse", systemImage: "chevron.up", action: onToggle)
+      Divider()
+    }
     if includeQuickActions {
       Button("Copy Text", systemImage: "doc.on.doc") { copy(entry.displayText) }
       if !isImported {

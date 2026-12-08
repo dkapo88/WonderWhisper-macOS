@@ -11,6 +11,8 @@ struct MainHeader: View {
   var onSelect: (SimpleSidebarItem) -> Void
 
   @FocusState private var searchFocused: Bool
+  /// Why Start Meeting did not start one (a missing key, say), shown on any page.
+  @State private var startError: String?
 
   var body: some View {
     HStack(spacing: 6) {
@@ -34,6 +36,16 @@ struct MainHeader: View {
     .frame(height: Layout.height)
     .onChange(of: page) { _, newPage in
       if newPage.timelineFilter == nil { closeSearch() }
+    }
+    .alert(
+      "Couldn\u{2019}t start the meeting",
+      isPresented: Binding(get: { startError != nil }, set: { if !$0 { startError = nil } }),
+      presenting: startError
+    ) { _ in
+      Button("Meeting Settings\u{2026}") { SettingsRouter.shared.show(.meetings) }
+      Button("OK", role: .cancel) {}
+    } message: { error in
+      Text(error)
     }
   }
 
@@ -111,6 +123,9 @@ struct MainHeader: View {
           await meetings.stopMeeting()
         } else {
           await meetings.startManualMeeting()
+          if meetings.activeSessionID == nil, let error = meetings.lastError {
+            startError = error
+          }
         }
       }
     } label: {
