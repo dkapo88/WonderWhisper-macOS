@@ -813,7 +813,7 @@ final class DictationViewModel: ObservableObject {
         let legacyBasePrompt = AppConfig.defaults.string(forKey: "llm.userPrompt") ?? ""
 
         let keychain = KeychainService()
-        let http = GroqHTTPClient(apiKeyProvider: { keychain.getSecret(forKey: AppConfig.groqAPIKeyAlias) })
+        let http = MultipartHTTPClient(.groq, apiKeyProvider: { keychain.getSecret(forKey: AppConfig.groqAPIKeyAlias) })
 
         let activeTranscriptionModel = Self.voiceModel(
             for: simpleVoiceEngine,
@@ -885,7 +885,7 @@ final class DictationViewModel: ObservableObject {
             )
         } else if activeTranscriptionModel == AppConfig.defaultXAITranscriptionModel {
             transcriber = XAITranscriptionProvider(
-                client: XAIHTTPClient(apiKeyProvider: {
+                client: MultipartHTTPClient(.xai, apiKeyProvider: {
                     KeychainService().getSecret(forKey: AppConfig.xaiAPIKeyAlias)
                 })
             )
@@ -898,7 +898,7 @@ final class DictationViewModel: ObservableObject {
             )
         } else if CohereTranscriptionProvider.isCohereModel(activeTranscriptionModel) {
             transcriber = CohereTranscriptionProvider(
-                client: CohereHTTPClient(apiKeyProvider: {
+                client: MultipartHTTPClient(.cohere, apiKeyProvider: {
                     KeychainService().getSecret(forKey: AppConfig.cohereAPIKeyAlias)
                 })
             )
@@ -947,7 +947,7 @@ final class DictationViewModel: ObservableObject {
         // transcribe files) recovers from the always-on backup recording instead of
         // silently dropping the utterance. Degrades gracefully if no Groq key is set.
         let fileFallbackTranscriber = GroqTranscriptionProvider(
-            client: GroqHTTPClient(apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) })
+            client: MultipartHTTPClient(.groq, apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) })
         )
         controller = DictationController(
             recorder: recorder,
@@ -5967,7 +5967,7 @@ final class DictationViewModel: ObservableObject {
         } else if model == "groq-streaming" {
             // Keep the existing engine identifier for settings compatibility, but use
             // Groq's stable file upload path. Soniox is the real-time streaming engine.
-            provider = GroqTranscriptionProvider(client: GroqHTTPClient(apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) }))
+            provider = GroqTranscriptionProvider(client: MultipartHTTPClient(.groq, apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) }))
         } else if model == "soniox-streaming" {
             let sonioxProvider = SonioxStreamingProvider(
                 apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.sonioxAPIKeyAlias) },
@@ -6004,18 +6004,18 @@ final class DictationViewModel: ObservableObject {
             provider = xaiStreamingProvider
         } else if model == AppConfig.defaultXAITranscriptionModel {
             provider = XAITranscriptionProvider(
-                client: XAIHTTPClient(apiKeyProvider: {
+                client: MultipartHTTPClient(.xai, apiKeyProvider: {
                     KeychainService().getSecret(forKey: AppConfig.xaiAPIKeyAlias)
                 })
             )
         } else if CohereTranscriptionProvider.isCohereModel(model) {
             provider = CohereTranscriptionProvider(
-                client: CohereHTTPClient(apiKeyProvider: {
+                client: MultipartHTTPClient(.cohere, apiKeyProvider: {
                     KeychainService().getSecret(forKey: AppConfig.cohereAPIKeyAlias)
                 })
             )
         } else {
-            provider = GroqTranscriptionProvider(client: GroqHTTPClient(apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) }))
+            provider = GroqTranscriptionProvider(client: MultipartHTTPClient(.groq, apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) }))
         }
 
         transcriptionProviderCache[model] = provider

@@ -132,7 +132,7 @@ struct MultipartClientWireTests {
     #expect(parts.last == "--\r\n")
     let inner = Array(parts.dropFirst().dropLast())
     #expect(inner.count == 5)
-    // Field order is not specified for the dictionary the Groq client used to take; the set is.
+    // Groq field order was never specified (the client took a dictionary), so compare as a set.
     let fieldParts = Set(inner.prefix(3))
     #expect(fieldParts == [
       "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper\r\n",
@@ -326,44 +326,28 @@ struct MultipartClientWireTests {
     WireStubProtocol.install(stub)
     defer { WireStubProtocol.install(nil) }
     let session = WireStubProtocol.session()
+    let profile: MultipartHTTPClient.Profile
     switch kind {
-    case .groq:
-      return try await GroqHTTPClient(
-        apiKeyProvider: { key }, session: session, retryBaseDelay: 0.001
-      ).postMultipart(
-        to: kind.url, fields: Dictionary(uniqueKeysWithValues: fields),
-        files: files.map { $0.groq }, timeout: timeout, context: context
-      )
-    case .cohere:
-      return try await CohereHTTPClient(
-        apiKeyProvider: { key }, session: session, retryBaseDelay: 0.001
-      ).postMultipart(
-        to: kind.url, fields: fields, file: files[0].cohere, timeout: timeout, context: context
-      )
-    case .xai:
-      return try await XAIHTTPClient(
-        apiKeyProvider: { key }, session: session, retryBaseDelay: 0.001
-      ).postMultipart(
-        to: kind.url, fields: fields, file: files[0].xai, timeout: timeout, context: context
-      )
+    case .groq: profile = .groq
+    case .cohere: profile = .cohere
+    case .xai: profile = .xai
     }
+    return try await MultipartHTTPClient(
+      profile, apiKeyProvider: { key }, session: session, retryBaseDelay: 0.001
+    ).postMultipart(
+      to: kind.url, fields: fields, files: files.map { $0.file }, timeout: timeout, context: context
+    )
   }
 }
 
-/// One upload file, convertible to each client's file type (the only place the test names them).
+/// One upload file for the clients under test.
 private struct RequestFile {
   let fieldName: String
   let filename: String
   let mimeType: String
   let data: Data
 
-  var groq: GroqHTTPClient.MultipartFile {
-    .init(fieldName: fieldName, filename: filename, mimeType: mimeType, data: data)
-  }
-  var cohere: CohereHTTPClient.MultipartFile {
-    .init(fieldName: fieldName, filename: filename, mimeType: mimeType, data: data)
-  }
-  var xai: XAIHTTPClient.MultipartFile {
+  var file: MultipartHTTPClient.MultipartFile {
     .init(fieldName: fieldName, filename: filename, mimeType: mimeType, data: data)
   }
 }

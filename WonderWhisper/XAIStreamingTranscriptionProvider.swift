@@ -39,7 +39,7 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
   init(apiKeyProvider: @escaping () -> String?, endpointURL: URL? = nil) {
     self.apiKeyProvider = apiKeyProvider
     self.endpointURL = endpointURL
-    self.fallbackProvider = XAITranscriptionProvider(client: XAIHTTPClient(apiKeyProvider: apiKeyProvider))
+    self.fallbackProvider = XAITranscriptionProvider(client: MultipartHTTPClient(.xai, apiKeyProvider: apiKeyProvider))
   }
 
   nonisolated func transcribe(fileURL: URL, settings: TranscriptionSettings) async throws -> String {

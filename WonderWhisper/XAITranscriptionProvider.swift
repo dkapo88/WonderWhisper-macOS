@@ -7,9 +7,9 @@ final class XAITranscriptionProvider: TranscriptionProvider {
         subsystem: "com.danekapoor.hermeswhisper",
         category: "XAI-STT-SP"
     )
-    private let client: XAIHTTPClient
+    private let client: MultipartHTTPClient
 
-    init(client: XAIHTTPClient) {
+    init(client: MultipartHTTPClient) {
         self.client = client
     }
 
@@ -39,7 +39,7 @@ final class XAITranscriptionProvider: TranscriptionProvider {
         }
 
         let data = try Data(contentsOf: fileURL)
-        let file = XAIHTTPClient.MultipartFile(
+        let file = MultipartHTTPClient.MultipartFile(
             fieldName: "file",
             filename: fileURL.lastPathComponent,
             mimeType: mimeType,
@@ -73,7 +73,7 @@ final class XAITranscriptionProvider: TranscriptionProvider {
         let responseData = try await client.postMultipart(
             to: settings.endpoint,
             fields: fields,
-            file: file,
+            files: [file],
             timeout: settings.timeout,
             context: settings.context
         )
@@ -117,4 +117,18 @@ final class XAITranscriptionProvider: TranscriptionProvider {
         default: return nil
         }
     }
+}
+
+extension MultipartHTTPClient.Profile {
+    static let xai = MultipartHTTPClient.Profile(
+        spLog: OSLog(subsystem: AppConfig.bundleIdentifier, category: "XAI-Network-SP"),
+        telemetry: .uploadSignpost("XAIUpload"),
+        defaultSession: { xaiSession }
+    )
+
+    private static let xaiSession: URLSession = {
+        let cfg = NetworkConfiguration.createConfiguration(timeout: 20, maxConnections: 4)
+        cfg.timeoutIntervalForResource = 180
+        return URLSession(configuration: cfg)
+    }()
 }
