@@ -630,6 +630,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
             // Not an error: downloadAndLoad fetches whatever is missing.
             log.notice("[Parakeet] \(name, privacy: .public) files missing=\(String(describing: missing), privacy: .public); downloading")
             AppLog.dictation.log("[Parakeet] \(name) files missing=\(String(describing: missing)); downloading")
+            try ModelDownloadPreflight.ensureSpace(into: modelsDirectory)
         }
         // Ultra and Bark Clean each ship a single encoder build (no precision variants).
         // The canonical folder (FluidAudio's default in a normal launch; scratch in QA builds).
@@ -680,6 +681,9 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         AppLog.dictation.log("[Parakeet] ensureModelsLoaded (\(name)) dir=\(unifiedDir.path)")
         // int8 encoder (default): identical WER to fp16, half the download.
         let mgr = UnifiedAsrManager(config: UnifiedConfig(family: family))
+        if !ParakeetManager.modelsPresent(for: kind) {
+            try ModelDownloadPreflight.ensureSpace(into: baseDir)
+        }
         // Downloads the "offline" (full-attention 15 s) variant if missing,
         // then loads it. `baseDir` is the FluidAudio/Models root; the manager
         // appends the repo folder itself.
@@ -872,6 +876,7 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         let directory = ParakeetManager.modelDirectory(for: kind)
         AppLog.dictation.log("[Parakeet] ensureModelsLoaded (\(kind.rawValue)) dir=\(directory.path)")
         if !isInstalled(kind) {
+            try ModelDownloadPreflight.ensureSpace(into: ParakeetManager.modelsDirectory)
             try await ParakeetManager.downloadUnifiedLive(progress: downloadProgressHandler(for: kind))
         }
         let mgr = StreamingUnifiedAsrManager()

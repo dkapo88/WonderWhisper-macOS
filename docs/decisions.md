@@ -12,6 +12,14 @@ in [spec.md](spec.md).
 | Continuation reads only the 200 characters before the caret, with active-field context on and the target app still frontmost | Use the whole field value | The field value says nothing about where the caret is. |
 | No spoken numbers, emoji or "at name" mentions | Spoken-number, emoji and mention catalogues | Bark already normalises numbers; "meet at noon" would become a mention. |
 
+## 2026-12-08: Disk-space check before local model downloads (issue #96)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Refuse a download unless twice the largest model (1 GB) plus 32 MB is free, read as capacity for important usage | Per-model sizes | Every local model is 0.56 to 1 GB; one figure needs no upkeep. |
+| Unknown capacity never blocks | Fail closed | A volume that cannot report space should not lose model downloads. |
+| No HTML sniffing, retry, staging or progress throttle of our own | Build them in the app | FluidAudio 0.18.5 already retries dropped connections, rejects HTML bodies, checks published sizes and moves each file into place; Qwen checks its safetensors headers; progress already skips sub-1% changes; files are replaced only after a load failure. |
+
 ## 2026-12-08: Meeting and Compare pages (issue #80)
 
 | Choice | Rejected | Why |

@@ -1507,74 +1507,54 @@ final class DictationViewModel: ObservableObject {
             return
         }
 
-        let kc = KeychainService()
-        do {
-            try kc.setSecret(value, forKey: AppConfig.groqAPIKeyAlias)
-            settingsNotice = "Groq API key saved."
+        saveAPIKey(value, alias: AppConfig.groqAPIKeyAlias, label: "Groq") {
             transcriptionProviderCache.removeValue(forKey: "groq-streaming")
             transcriptionProviderCache.removeValue(forKey: AppConfig.defaultTranscriptionModel)
-        } catch {
-            settingsNotice = "Could not save Groq API key: \(error.localizedDescription)"
         }
     }
 
     func saveOpenRouterKey(_ value: String) {
-        let kc = KeychainService()
-        do {
-            try kc.setSecret(value, forKey: AppConfig.openrouterAPIKeyAlias)
-            settingsNotice = "OpenRouter API key saved."
+        saveAPIKey(value, alias: AppConfig.openrouterAPIKeyAlias, label: "OpenRouter") {
             NotificationCenter.default.post(name: .llmCredentialsDidChange, object: nil)
-        } catch {
-            settingsNotice = "Could not save OpenRouter API key: \(error.localizedDescription)"
         }
     }
 
     func saveVercelGatewayKey(_ value: String) {
-        let kc = KeychainService()
-        do {
-            try kc.setSecret(value, forKey: AppConfig.vercelGatewayAPIKeyAlias)
-            settingsNotice = "Vercel AI Gateway API key saved."
+        saveAPIKey(value, alias: AppConfig.vercelGatewayAPIKeyAlias, label: "Vercel AI Gateway") {
             NotificationCenter.default.post(name: .llmCredentialsDidChange, object: nil)
-        } catch {
-            settingsNotice = "Could not save Vercel AI Gateway API key: \(error.localizedDescription)"
         }
     }
 
     func saveSonioxApiKey(_ value: String) {
-        let kc = KeychainService()
-        do {
-            try kc.setSecret(value, forKey: AppConfig.sonioxAPIKeyAlias)
-            settingsNotice = "Soniox API key saved."
-        } catch {
-            settingsNotice = "Could not save Soniox API key: \(error.localizedDescription)"
-            return
+        saveAPIKey(value, alias: AppConfig.sonioxAPIKeyAlias, label: "Soniox") {
+            // Clear the cached provider so it gets recreated with the new key
+            transcriptionProviderCache.removeValue(forKey: "soniox-streaming")
         }
-        // Clear the cached provider so it gets recreated with the new key
-        transcriptionProviderCache.removeValue(forKey: "soniox-streaming")
     }
 
     func saveXaiApiKey(_ value: String) {
-        let kc = KeychainService()
-        do {
-            try kc.setSecret(value, forKey: AppConfig.xaiAPIKeyAlias)
-            settingsNotice = "xAI API key saved."
+        saveAPIKey(value, alias: AppConfig.xaiAPIKeyAlias, label: "xAI") {
             transcriptionProviderCache.removeValue(forKey: AppConfig.defaultXAITranscriptionModel)
             transcriptionProviderCache.removeValue(forKey: AppConfig.defaultXAIStreamingTranscriptionModel)
-        } catch {
-            settingsNotice = "Could not save xAI API key: \(error.localizedDescription)"
         }
     }
 
     func saveCohereApiKey(_ value: String) {
-        let kc = KeychainService()
-        do {
-            try kc.setSecret(value, forKey: AppConfig.cohereAPIKeyAlias)
-            settingsNotice = "Cohere API key saved."
+        saveAPIKey(value, alias: AppConfig.cohereAPIKeyAlias, label: "Cohere") {
             for model in CohereTranscriptionProvider.models {
                 transcriptionProviderCache.removeValue(forKey: model)
             }
+        }
+    }
+
+    /// Stores the key, reports the outcome in `settingsNotice`, and runs `onSaved` only on success.
+    private func saveAPIKey(_ value: String, alias: String, label: String, onSaved: () -> Void) {
+        do {
+            try KeychainService().setSecret(value, forKey: alias)
+            settingsNotice = "\(label) API key saved."
+            onSaved()
         } catch {
-            settingsNotice = "Could not save Cohere API key: \(error.localizedDescription)"
+            settingsNotice = "Could not save \(label) API key: \(error.localizedDescription)"
         }
     }
 
@@ -1655,53 +1635,49 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    func setSimpleScreenContext(_ value: Bool, for kind: SimplePromptKind) {
+    /// Applies `edit` to a copy of the kind's settings and stores the result.
+    private func editSimple(for kind: SimplePromptKind, _ edit: (inout SimplePromptSettings) -> Void) {
         var settings = simpleSettings(for: kind)
-        guard settings.enableScreenContext != value else { return }
-        settings.enableScreenContext = value
+        edit(&settings)
         applySimpleSettings(settings, for: kind)
+    }
+
+    /// Stores `value` at `keyPath` unless it is already there.
+    private func setSimple<Value: Equatable>(
+        _ keyPath: WritableKeyPath<SimplePromptSettings, Value>,
+        to value: Value,
+        for kind: SimplePromptKind
+    ) {
+        guard simpleSettings(for: kind)[keyPath: keyPath] != value else { return }
+        editSimple(for: kind) { $0[keyPath: keyPath] = value }
+    }
+
+    func setSimpleScreenContext(_ value: Bool, for kind: SimplePromptKind) {
+        setSimple(\.enableScreenContext, to: value, for: kind)
     }
 
     func setSimpleClipboard(_ value: Bool, for kind: SimplePromptKind) {
-        var settings = simpleSettings(for: kind)
-        guard settings.enableClipboardContext != value else { return }
-        settings.enableClipboardContext = value
-        applySimpleSettings(settings, for: kind)
+        setSimple(\.enableClipboardContext, to: value, for: kind)
     }
 
     func setSimpleSelectedText(_ value: Bool, for kind: SimplePromptKind) {
-        var settings = simpleSettings(for: kind)
-        guard settings.enableSelectedText != value else { return }
-        settings.enableSelectedText = value
-        applySimpleSettings(settings, for: kind)
+        setSimple(\.enableSelectedText, to: value, for: kind)
     }
 
     func setSimpleActiveTextField(_ value: Bool, for kind: SimplePromptKind) {
-        var settings = simpleSettings(for: kind)
-        guard settings.enableActiveTextField != value else { return }
-        settings.enableActiveTextField = value
-        applySimpleSettings(settings, for: kind)
+        setSimple(\.enableActiveTextField, to: value, for: kind)
     }
 
     func setSimpleSelection(_ selection: HotkeyManager.Selection?, for kind: SimplePromptKind) {
-        var settings = simpleSettings(for: kind)
-        guard settings.selection != selection else { return }
-        settings.selection = selection
-        applySimpleSettings(settings, for: kind)
+        setSimple(\.selection, to: selection, for: kind)
     }
 
     func updateSimpleHeader(kind: SimplePromptKind, text: String) {
-        var settings = simpleSettings(for: kind)
-        guard settings.header != text else { return }
-        settings.header = text
-        applySimpleSettings(settings, for: kind)
+        setSimple(\.header, to: text, for: kind)
     }
 
     func updateSimpleFooter(kind: SimplePromptKind, text: String) {
-        var settings = simpleSettings(for: kind)
-        guard settings.footer != text else { return }
-        settings.footer = text
-        applySimpleSettings(settings, for: kind)
+        setSimple(\.footer, to: text, for: kind)
     }
 
     /// iCloud settings sync: runs `apply` (which assigns received values to cached properties)
@@ -1750,37 +1726,28 @@ final class DictationViewModel: ObservableObject {
     }
 
     func restoreSimpleHeader(for kind: SimplePromptKind) {
-        var settings = simpleSettings(for: kind)
-        settings.header = SimpleModeDefaults.systemHeader(for: kind)
-        applySimpleSettings(settings, for: kind)
+        editSimple(for: kind) { $0.header = SimpleModeDefaults.systemHeader(for: kind) }
     }
 
     func restoreSimpleFooter(for kind: SimplePromptKind) {
-        var settings = simpleSettings(for: kind)
-        settings.footer = SimpleModeDefaults.systemFooter(for: kind)
-        applySimpleSettings(settings, for: kind)
+        editSimple(for: kind) { $0.footer = SimpleModeDefaults.systemFooter(for: kind) }
     }
 
     func updateSimpleRules(kind: SimplePromptKind, text: String) {
-        var settings = simpleSettings(for: kind)
-        if settings.rules == text { return }
-        settings.rules = text
-        applySimpleSettings(settings, for: kind)
+        setSimple(\.rules, to: text, for: kind)
     }
 
     func restoreSimpleRules(for kind: SimplePromptKind) {
-        var settings = simpleSettings(for: kind)
-        settings.rules = SimpleModeDefaults.defaultRules(for: kind)
-        applySimpleSettings(settings, for: kind)
+        editSimple(for: kind) { $0.rules = SimpleModeDefaults.defaultRules(for: kind) }
     }
 
     func applyDictationPromptTemplate(id: UUID) {
         guard let template = dictationPromptTemplates.first(where: { $0.id == id }) else { return }
         selectedDictationPromptTemplateID = id
-        var settings = simpleSettings(for: .dictation)
-        settings.rules = template.rules
-        settings.footer = template.footer
-        applySimpleSettings(settings, for: .dictation)
+        editSimple(for: .dictation) {
+            $0.rules = template.rules
+            $0.footer = template.footer
+        }
     }
 
     func saveCurrentDictationPromptTemplate(named name: String) {
@@ -3159,34 +3126,12 @@ final class DictationViewModel: ObservableObject {
         )
     }
 
-    private func postProcessBeeperTranscriptIfNeeded(
+    func postProcessBeeperTranscriptIfNeeded(
         _ rawTranscript: String,
         turn: DictationController.TranscriptionOnlyResult
     ) async -> String {
-        await postProcessTranscriptIfNeeded(
-            rawTranscript,
-            enabled: beeperPostProcessingEnabled,
-            appName: "Beeper",
-            selectedText: turn.selectedText,
-            activeTextField: turn.activeTextField,
-            screenContextTerms: nil,
-            clipboardText: nil,
-            label: "Beeper"
-        )
-    }
-
-    private func postProcessTranscriptIfNeeded(
-        _ rawTranscript: String,
-        enabled: Bool,
-        appName: String?,
-        selectedText: String?,
-        activeTextField: String?,
-        screenContextTerms: String?,
-        clipboardText: String?,
-        label: String
-    ) async -> String {
         let trimmed = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard enabled, simpleLLMEnabled else {
+        guard beeperPostProcessingEnabled, simpleLLMEnabled else {
             return trimmed
         }
 
@@ -3197,13 +3142,13 @@ final class DictationViewModel: ObservableObject {
             )
         let userMessage = PromptBuilder.buildUserMessage(
             transcription: trimmed,
-            selectedText: selectedText,
-            activeTextField: activeTextField,
-            appName: appName,
+            selectedText: turn.selectedText,
+            activeTextField: turn.activeTextField,
+            appName: "Beeper",
             screenContents: nil,
-            screenContextTerms: screenContextTerms,
+            screenContextTerms: nil,
             customVocabulary: vocabCustom,
-            clipboardText: clipboardText
+            clipboardText: nil
         )
 
         do {
@@ -3234,8 +3179,8 @@ final class DictationViewModel: ObservableObject {
             let final = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
             return final.isEmpty ? trimmed : final
         } catch {
-            AppLog.dictation.error("\(label) post-processing failed: \(error.localizedDescription)")
-            settingsNotice = "\(label) post-processing failed; sent raw transcript."
+            AppLog.dictation.error("Beeper post-processing failed: \(error.localizedDescription)")
+            settingsNotice = "Beeper post-processing failed; sent raw transcript."
             return trimmed
         }
     }
@@ -3349,7 +3294,7 @@ final class DictationViewModel: ObservableObject {
     }
 
     private func prepareBeeperContextCapture() {
-        clearBeeperContextCapture(cancel: true)
+        cancelBeeperContextCapture()
         guard beeperClipboardContextEnabled else { return }
         let recordingStartedAt = Date()
         let clipboardMonitor = hermesClipboardMonitor
@@ -3373,10 +3318,8 @@ final class DictationViewModel: ObservableObject {
         return await task?.value
     }
 
-    private func clearBeeperContextCapture(cancel: Bool) {
-        if cancel {
-            beeperClipboardTask?.cancel()
-        }
+    private func cancelBeeperContextCapture() {
+        beeperClipboardTask?.cancel()
         beeperClipboardTask = nil
     }
 
@@ -3392,7 +3335,7 @@ final class DictationViewModel: ObservableObject {
             )
         }
         if cancelContext {
-            clearBeeperContextCapture(cancel: true)
+            cancelBeeperContextCapture()
         }
         if let chatID,
            beeperMutedUntil(chatID: chatID).map({ $0 > Date() }) != true {
