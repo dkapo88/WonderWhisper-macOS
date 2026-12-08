@@ -30,5 +30,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       vm?.applySyncedSettings(changedKeys: keys)
     }
     settingsSync.start()
+    vm.recordSync.start()
   }
 }
