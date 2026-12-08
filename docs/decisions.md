@@ -3,6 +3,15 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Spoken commands without cleanup, opt-in (issue #95)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Three commands, only with cleanup off and the setting on (default off) | Keep commands LLM-only (decision of 2026-11-04) | Cleanup off is the fast, private, offline mode; raw output stays verbatim by default. |
+| A command counts only as a whole sentence ("New line.", "Scratch that.") | Mid-sentence spoken punctuation with literal-use guards | Tested phrases such as "Use comma as the separator", "period cramps" and "scratch that area" kept breaking; the transcribers already punctuate. |
+| "Scratch that." removes nothing when the sentence's start is uncertain | Guess the boundary | Removing too much is worse than leaving a sentence. |
+| No continuation casing and no caret read | Lower-case after mid-sentence text read through Accessibility | It lowered names after "and", broke non-English spacing and put Accessibility waits on the paste path. |
+
 ## 2026-12-08: Disk-space check before local model downloads (issue #96)
 
 | Choice | Rejected | Why |

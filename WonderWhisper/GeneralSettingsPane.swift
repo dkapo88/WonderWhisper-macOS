@@ -5,6 +5,8 @@ import SwiftUI
 struct GeneralSettingsPane: View {
   @ObservedObject var vm: DictationViewModel
   @ObservedObject private var updater = UpdaterController.shared
+  @AppStorage(DeterministicDictationFormatter.enabledKey, store: AppConfig.defaults)
+  private var spokenCommandsWithoutCleanup = false
 
   var body: some View {
     SettingsPage {
@@ -18,6 +20,14 @@ struct GeneralSettingsPane: View {
             + "apps that accept it, such as Slack, Notes and Mail. Plain text is always "
             + "included.",
           isOn: $vm.pasteFormatted
+        )
+        SettingsToggleRow(
+          "Spoken commands without cleanup",
+          subtitle: "Line breaks and \"scratch that\" when LLM cleanup is off.",
+          info: "Say \"New line\", \"New paragraph\" or \"Scratch that\" as a sentence of its own. "
+            + "\"Scratch that\" removes the sentence before it in the same dictation. Everything "
+            + "else is inserted as transcribed. With cleanup on, the cleanup model handles commands.",
+          isOn: $spokenCommandsWithoutCleanup
         )
         HistoryRetentionRow(history: vm.history)
       }

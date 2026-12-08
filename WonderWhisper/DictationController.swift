@@ -57,6 +57,8 @@ actor DictationController {
     private let screenContext: ScreenContextService
     private let history: HistoryStore?
     private let conversationHistoryStore: ConversationHistoryStore
+    /// Holds `dictation.deterministicFormatting.enabled`; tests pass their own suite.
+    private let formattingDefaults: UserDefaults
 
     private var llmEnabled: Bool = true
     private var screenContextEnabled: Bool = true
@@ -128,7 +130,8 @@ actor DictationController {
          screenContext: ScreenContextService = ScreenContextService(),
          history: HistoryStore? = nil,
          fileFallbackTranscriber: TranscriptionProvider? = nil,
-         releaseTail: TimeInterval = DictationController.defaultReleaseTail) {
+         releaseTail: TimeInterval = DictationController.defaultReleaseTail,
+         formattingDefaults: UserDefaults = AppConfig.defaults) {
         self.recorder = recorder
         self.releaseTail = releaseTail
         self.transcriber = transcriber
@@ -140,6 +143,7 @@ actor DictationController {
         self.history = history
         self.fileFallbackTranscriber = fileFallbackTranscriber
         self.conversationHistoryStore = ConversationHistoryStore()
+        self.formattingDefaults = formattingDefaults
     }
 
     private var currentPrompt: PromptConfiguration?
@@ -729,18 +733,34 @@ actor DictationController {
                 }
             }
 
+            // Spoken command sentences without cleanup, before the user's spelling rules.
+            var formattedLocally = false
+            if !llmEnabled,
+               formattingDefaults.bool(forKey: DeterministicDictationFormatter.enabledKey),
+               let formatted = DeterministicDictationFormatter.format(output) {
+                output = formatted
+                formattedLocally = true
+            }
             // Apply deterministic text replacements on final output
             let rules = AppConfig.defaults.string(forKey: "vocab.spelling") ?? ""
             if !rules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 output = TextReplacement.apply(to: output, withRules: rules)
             }
-            // Ensure a single trailing space to facilitate continued dictation
-            output = output.trimmingCharacters(in: .whitespacesAndNewlines) + " "
+            if formattedLocally {
+                // Keeps a spoken line break at either end.
+                output = DeterministicDictationFormatter.finishForInsertion(output)
+            } else {
+                // Ensure a single trailing space to facilitate continued dictation
+                output = output.trimmingCharacters(in: .whitespacesAndNewlines) + " "
+            }
 
             state = .inserting
             os_signpost(.begin, log: spLog, name: "HW.insert.total", signpostID: pipeId)
             let pasteStart = DictationClock.now()
-            inserter.insert(output, targetProcessIdentifier: insertionTargetProcessIdentifier)
+            // Empty only when "scratch that" removed everything.
+            if !output.isEmpty {
+                inserter.insert(output, targetProcessIdentifier: insertionTargetProcessIdentifier)
+            }
             stageTimings?.pasteIssued = DictationClock.now()
             stageTimings?.pasteIssue = DictationClock.now() - pasteStart
             stageTimings?.outcome = "pasteIssued"

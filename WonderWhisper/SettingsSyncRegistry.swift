@@ -116,6 +116,7 @@ enum SettingsSyncRegistry {
     // General UX toggles
     Setting("insertion.pasteFormatted", .general, .bool),
     Setting("insertion.useAX", .general, .bool),
+    Setting("dictation.deterministicFormatting.enabled", .general, .bool),
     Setting("screenContext.enabled", .general, .bool),
     Setting("screenContext.captureMode", .general, .oneOf(captureModes)),
     Setting("clipboardContext.enabled", .general, .bool),
