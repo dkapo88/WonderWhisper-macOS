@@ -12,6 +12,17 @@ in [spec.md](spec.md).
 | Any microphone, not only Bluetooth; the settings subtitle names the costs (microphone indicator on, headset music in call quality) | Bluetooth only; automatic caps when media plays | The owner picks the time; a wired mic gains little but nothing breaks. |
 | Release when the time runs out, measured from the moment capture turns warm and checked again at reuse (an expired hold always starts cold), or on sleep, display sleep, screen lock, user switch, any display change (covers a lid closed onto an external display), a route change, a meeting starting, a microphone setting change and quit | Release on the timer only | An open microphone should never outlive the reason for it. Releases run on the thread that triggers them, never behind the recording's file close. The setting is read at the hold itself, and a meeting's start releases the microphone before it opens it and blocks new holds until it ends. A legacy-recorder flag set outside the app is caught at the next start; a route change that keeps the engine's format and a screen saver that neither locks nor sleeps the display wait for the timer. |
 
+## 2026-12-08: Local server LLM cleanup (issue #94)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| A local Ollama or LM Studio server, reached through its OpenAI-compatible API; its models are favorites with a `local:` prefix | Run a model inside the app with MLX | Nothing resident in the app and no new linked dependency. A built-in model needs MLXLLM compiled in, roughly 500 lines, about 1 GB resident for a 1.5B model, and small models over-edit the cleanup prompt. |
+| No key, no app headers and no OpenRouter `provider`/`reasoning` fields to the local server | Reuse the gateway request as is | A local server needs none of them, and a key must never go to a host the user typed. |
+| Plain http only to localhost, 127.0.0.1 or ::1; any other host must be https and typed by the user | Allow LAN http | A cleanup request carries the transcript and screen context. |
+| The base URL stays on each Mac; local favorites sync like every added model; selection is per Mac (#83) | Sync the URL | A host and port belong to one Mac. A synced local favorite selected on a Mac without the server only falls back to the raw transcript. |
+| No built-in on-device model for now (owner's decision) | Build MLX cleanup next | It would link the large MLXLLM library and hold about 1 GB while in use, against the lightness goal; the local server route covers the need. |
+| The existing cleanup timeout and raw-transcript fallback, with a readable "not running" or "did not answer" error | A separate local timeout or a reachability probe before each dictation | A refused connection fails at once; a probe would add a request to every dictation. |
+
 ## 2026-12-08: Local live streaming dictation (issue #93)
 
 | Choice | Rejected | Why |
