@@ -207,6 +207,12 @@ struct TranscriptionSettingsPane: View {
         detail: "Soniox V6 dictation and meetings.",
         onSave: vm.saveSonioxApiKey
       )
+      APIKeyRow(
+        title: "Cohere",
+        alias: AppConfig.cohereAPIKeyAlias,
+        detail: "Cohere Transcribe 2 and Nano. No vocabulary boosting.",
+        onSave: vm.saveCohereApiKey
+      )
     } header: {
       SettingsSectionTitle(
         "Cloud API keys",
