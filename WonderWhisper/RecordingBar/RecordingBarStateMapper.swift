@@ -17,9 +17,10 @@ struct RecordingBarStateMapper {
   /// This session's text was pasted. Idle alone cannot tell a paste from an empty dictation,
   /// and only a paste earns the tick.
   private var inserted = false
-  /// When recording last stopped. An error is only taken from outside a live session shortly
-  /// after (a failed start), not from unrelated work such as a History Reprocess.
-  private var recordingEndedAt: Date?
+  /// When recording last stopped (uptime clock, so wall-clock changes cannot reopen it). An
+  /// error is only taken from outside a live session shortly after (a failed start), not from
+  /// unrelated work such as a History Reprocess.
+  private var recordingEndedAt: TimeInterval?
 
   private static let liveStatuses: Set<String> = [
     "Recording", "Transcribing", "Processing", "Inserting"
@@ -27,7 +28,9 @@ struct RecordingBarStateMapper {
 
   private var isLive: Bool { state == .recording || state == .processing }
 
-  mutating func update(isRecording: Bool, status: String, now: Date = Date()) -> RecordingBarState {
+  mutating func update(
+    isRecording: Bool, status: String, now: TimeInterval = DictationClock.now()
+  ) -> RecordingBarState {
     if isRecording {
       if state != .recording {
         sawLiveStatus = false
@@ -43,7 +46,7 @@ struct RecordingBarStateMapper {
       reachedLiveStage()
       if isLive { state = .processing }
     } else if status.hasPrefix("Error"), status != statusAtStart,
-              isLive || recordingEndedAt.map({ now.timeIntervalSince($0) < 2 }) == true {
+              isLive || recordingEndedAt.map({ now - $0 < 2 }) == true {
       state = .error(message: Self.shortReason(for: status))
       statusAtStart = status
     } else if status == "Idle", isLive {

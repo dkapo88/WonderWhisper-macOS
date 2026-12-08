@@ -108,7 +108,7 @@ struct RecordingBarStateMapperTests {
     var shows = 0
     let controller = RecordingBarOverlayController(orderFront: { _ in shows += 1 })
     let model = controller.barView.model
-    let start = Date()
+    let start = DictationClock.now()
     controller.update(isRecording: false, status: "Idle", now: start)
     controller.update(isRecording: true, status: "Idle", now: start)
     controller.update(isRecording: false, status: "Idle", now: start)
@@ -128,7 +128,7 @@ struct RecordingBarStateMapperTests {
   @MainActor @Test func anErrorFromOtherWorkLeavesTheHiddenBarAlone() {
     var shows = 0
     let controller = RecordingBarOverlayController(orderFront: { _ in shows += 1 })
-    let start = Date()
+    let start = DictationClock.now()
     controller.update(isRecording: true, status: "Recording", now: start)
     controller.update(isRecording: false, status: "Idle", now: start)
     shows = 0

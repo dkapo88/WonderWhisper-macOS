@@ -77,7 +77,7 @@ final class RecordingBarOverlayController {
 
   private var shownState: RecordingBarState = .hidden
 
-  func update(isRecording: Bool, status: String, now: Date = Date()) {
+  func update(isRecording: Bool, status: String, now: TimeInterval = DictationClock.now()) {
     apply(mapper.update(isRecording: isRecording, status: status, now: now))
   }
 

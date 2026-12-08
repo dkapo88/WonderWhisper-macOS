@@ -701,7 +701,10 @@ actor DictationController {
             stageTimings?.pasteIssue = DictationClock.now() - pasteStart
             stageTimings?.outcome = "pasteIssued"
             os_signpost(.end, log: spLog, name: "HW.insert.total", signpostID: pipeId)
-            if !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { await onInserted?() }
+            // Not awaited: Idle reaches the bar only via a later status poll, so this lands first.
+            if let onInserted, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Task { @MainActor in await onInserted() }
+            }
 
             state = .idle
 
