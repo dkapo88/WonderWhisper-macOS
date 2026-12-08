@@ -125,7 +125,6 @@ actor ParakeetBoostingCoordinator<Manager: AnyObject & Sendable> {
   // MARK: - Private
 
   private func align(_ manager: Manager, desired: [String]) async -> Outcome {
-    let id = ObjectIdentifier(manager)
     let current = configuredTerms(of: manager)
     if desired.isEmpty {
       // Fresh or already neutral: nothing to clear.
