@@ -34,6 +34,8 @@ struct DeterministicDictationFormatterTests {
       == "First line\nThird")
     #expect(format("scratch that hello") == "Hello")
     #expect(format("hello scratch that") == "")
+    #expect(format("hello new line scratch that goodbye") == "Goodbye")
+    #expect(format("done. book Tuesday new line scratch that") == "Done.")
   }
 
   @Test func literalUsesStayAsWords() {
@@ -43,7 +45,8 @@ struct DeterministicDictationFormatterTests {
       "The grace period ends Friday", "Type the words new line here", "Over a period of time",
       "Add a comma here", "Export comma-separated values", "Imaging of the sigmoid colon",
       "Scratch that itch", "Comma is a mark", "He wrote \"period\" twice",
-      "Put a question mark over it", "Don't scratch that"
+      "Put a question mark over it", "Don't scratch that",
+      "He wrote \"use new line here\" yesterday", "She said “then scratch that idea” twice"
     ] {
       #expect(format(literal) == literal, "\(literal)")
     }
@@ -61,6 +64,10 @@ struct DeterministicDictationFormatterTests {
     #expect(finish(format("hello")) == "Hello ")
     #expect(finish(" " + format("check")) == " Check ")
     #expect(finish("") == "")
+    // Rich-text paste would trim these, so they go as plain text.
+    #expect(InsertionService.needsPlainText(" check "))
+    #expect(InsertionService.needsPlainText("First line\n"))
+    #expect(!InsertionService.needsPlainText("Hello, world. "))
   }
 
   @Test func inputOverTheLengthCapPassesThroughUntouched() {

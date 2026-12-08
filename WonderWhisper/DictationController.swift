@@ -739,7 +739,9 @@ actor DictationController {
                 output = DeterministicDictationFormatter.format(
                     output,
                     precedingText: textBeforeCaretForInsertion(),
-                    keepCapitalized: transcriberSettings.vocabularyTerms
+                    keepCapitalized: VocabularyTextCorrector.parseVocabulary(
+                        AppConfig.defaults.string(forKey: "vocab.custom") ?? ""
+                    )
                 )
             }
             // Apply deterministic text replacements on final output

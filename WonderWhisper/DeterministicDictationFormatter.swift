@@ -60,6 +60,7 @@ enum DeterministicDictationFormatter {
 
   private static let literalAfterScratch: Set<String> = ["itch", "off", "out"]
   private static let quotes: Set<Character> = ["\"", "'", "“", "”", "‘", "’"]
+  private static let doubleQuotes: Set<Character> = ["\"", "“", "”"]
   private static let edgePunctuation = CharacterSet(charactersIn: ".,!?;:\"'“”‘’()")
   private static let keptCapitalized: Set<String> = [
     "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "January",
@@ -77,12 +78,20 @@ enum DeterministicDictationFormatter {
     guard !tokens.isEmpty else { return text }
     let cores = tokens.map { $0.trimmingCharacters(in: edgePunctuation).lowercased() }
 
+    // Tokens inside double quotes, so a quoted command stays a word.
+    var inQuote = false
+    let quoted = tokens.map { token -> Bool in
+      let marks = token.filter { doubleQuotes.contains($0) }.count
+      defer { if marks % 2 == 1 { inQuote.toggle() } }
+      return inQuote || marks > 0
+    }
+
     var out = ""
     var capitalizeNext = true
     var index = 0
     while index < tokens.count {
       // A mark with nothing before it in this transcript stays a word.
-      if let (length, command) = match(at: index, tokens: tokens, cores: cores),
+      if let (length, command) = match(at: index, tokens: tokens, cores: cores, quoted: quoted),
          !(out.isEmpty && command.isMark) {
         apply(command, to: &out, capitalizeNext: &capitalizeNext)
         index += length
@@ -111,13 +120,14 @@ enum DeterministicDictationFormatter {
   // MARK: - Commands
 
   private static func match(
-    at index: Int, tokens: [String], cores: [String]
+    at index: Int, tokens: [String], cores: [String], quoted: [Bool]
   ) -> (Int, Command)? {
     guard commandFirstWords.contains(cores[index]) else { return nil }
     for phrase in phrases {
       let end = index + phrase.words.count
       guard end <= cores.count,
             phrase.words.indices.allSatisfy({ cores[index + $0] == phrase.words[$0] }) else { continue }
+      if quoted[index..<end].contains(true) { return nil }
       let spoken = tokens[index..<end]
       if spoken.contains(where: { $0.first.map(quotes.contains) == true
         || $0.last.map(quotes.contains) == true }) { return nil }
@@ -154,9 +164,9 @@ enum DeterministicDictationFormatter {
   }
 
   /// Removes the sentence (or line) before "scratch that", including the recogniser's own
-  /// full stop or comma at its end.
+  /// full stop or comma at its end. A line break right before it belongs to that sentence.
   private static func dropLastSentence(_ out: inout String) {
-    while let last = out.last, last == " " { out.removeLast() }
+    while let last = out.last, last == " " || last == "\n" { out.removeLast() }
     if let last = out.last, ".?!".contains(last) { out.removeLast() }
     while let last = out.last, last == " " || ",;:".contains(last) { out.removeLast() }
     if let cut = out.lastIndex(where: { ".?!\n".contains($0) }) {
