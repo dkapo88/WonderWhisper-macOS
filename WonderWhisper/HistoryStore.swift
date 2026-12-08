@@ -5,6 +5,13 @@ import OSLog
 @MainActor
 final class HistoryStore: ObservableObject {
     @Published private(set) var entries: [HistoryEntry] = []
+    /// Other Macs' entries from iCloud sync, kept apart: never saved here and never counted by
+    /// retention. At most `maxEntries` of the newest are shown.
+    @Published private(set) var importedEntries: [HistoryEntry] = []
+    private(set) var importedOrigins: [UUID: String] = [:]
+    /// Called before a user's delete removes anything; false means it couldn't be recorded
+    /// for sync and must not happen yet.
+    var onUserDelete: ((UUID) -> Bool)?
     @Published private(set) var hasMoreEntries: Bool = false
     @Published var isLoadingMore: Bool = false
     @Published var maxEntries: Int {
@@ -318,7 +325,32 @@ final class HistoryStore: ObservableObject {
         }
     }
 
+    /// This Mac's entries and other Macs' entries, newest first.
+    var displayEntries: [HistoryEntry] {
+        let own = Set(entries.map(\.id))
+        return (entries + importedEntries.filter { !own.contains($0.id) })
+            .sorted { $0.date > $1.date }
+    }
+
+    var historyDirectory: URL { baseDir }
+
+    func isImported(_ entry: HistoryEntry) -> Bool {
+        importedOrigins[entry.id] != nil
+    }
+
+    func setImported(_ imported: [(record: HistoryEntry, owner: String)]) {
+        let newest = imported.sorted { $0.record.date > $1.record.date }.prefix(maxEntries)
+        importedOrigins = Dictionary(newest.map { ($0.record.id, $0.owner) }) { first, _ in first }
+        importedEntries = newest.map(\.record)
+    }
+
     func delete(entry: HistoryEntry) {
+        guard onUserDelete?(entry.id) ?? true else { return }
+        if isImported(entry) {
+            importedEntries.removeAll { $0.id == entry.id }
+            importedOrigins.removeValue(forKey: entry.id)
+            return
+        }
         let fm = FileManager.default
         // Remove JSON
         let jsonURL = entriesDir.appendingPathComponent("\(entry.id).json")

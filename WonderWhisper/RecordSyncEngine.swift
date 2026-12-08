@@ -1,0 +1,248 @@
+import Foundation
+
+/// One of this Mac's own records as published in its iCloud folder.
+struct RecordSyncEnvelope<Record: Codable & Sendable>: Codable, Sendable {
+  static var currentSchema: Int { 1 }
+  var schema = RecordSyncEnvelope.currentSchema
+  var id: UUID
+  var owner: String
+  var modifiedAt: Date
+  var record: Record
+}
+
+/// This Mac's own records of one kind. Sync never writes or edits them; it only moves one to
+/// the Bin after a user's delete on some Mac.
+protocol RecordSyncLocal: Sendable {
+  associatedtype Record: Codable & Sendable
+  /// Nil when the records can't be listed right now, so a failed listing never reads as empty.
+  func list() async -> [UUID: Date]?
+  /// Nil when unreadable or busy (recording, processing).
+  func read(_ id: UUID) async -> Record?
+  /// False when the record is busy and must wait for a later pass.
+  func trash(_ id: UUID) async -> Bool
+}
+
+/// One pass of one-way sync for one kind (history or meetings).
+///
+/// Each Mac is the only writer of its own folder (`<root>/<folder id>/<kind>/`), so no two Macs
+/// can overwrite each other. Other Macs' records are a rebuildable cache (`state.imported`).
+/// A user's delete anywhere is an empty `<folder id>/tombstones/<id>.json`, never removed, so
+/// delete always wins; nothing else ever removes a local record.
+actor RecordSyncEngine<Local: RecordSyncLocal> {
+  typealias Record = Local.Record
+  typealias Envelope = RecordSyncEnvelope<Record>
+
+  struct Imported: Codable, Sendable {
+    var folder: String
+    var fileDate: Date
+    var envelope: Envelope
+  }
+
+  struct State: Codable, Sendable {
+    /// Own records: the local modification date last published.
+    var published: [UUID: Date] = [:]
+    var imported: [UUID: Imported] = [:]
+  }
+
+  struct Summary: Sendable {
+    var published = 0
+    var unpublished = 0
+    var trashed = 0
+    var failures = 0
+  }
+
+  static var tombstones: String { "tombstones" }
+
+  let kind: String
+  let folderID: String
+  private let owner: String
+  private let local: Local
+  private let cloud: any RecordSyncCloud
+  private let stateURL: URL?
+  private let journalURL: URL
+  private let isOn: @Sendable () -> Bool
+  private(set) var state: State
+
+  init(
+    kind: String, folderID: String, owner: String, local: Local, cloud: any RecordSyncCloud,
+    stateURL: URL?, journalURL: URL, isOn: @escaping @Sendable () -> Bool
+  ) {
+    (self.kind, self.folderID, self.owner, self.local) = (kind, folderID, owner, local)
+    (self.cloud, self.stateURL, self.journalURL, self.isOn) = (cloud, stateURL, journalURL, isOn)
+    state = stateURL.flatMap { try? Data(contentsOf: $0) }
+      .flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
+  }
+
+  var importedRecords: [(record: Record, owner: String)] {
+    state.imported.values.sorted { $0.envelope.id.uuidString < $1.envelope.id.uuidString }
+      .map { ($0.envelope.record, $0.envelope.owner) }
+  }
+
+  func clearImported() {
+    state.imported = [:]
+    save()
+  }
+
+  /// Rechecked after every suspension: a switch-off, sign-out or cancel mid-pass must stop the
+  /// very next write.
+  private func allowed() -> Bool {
+    !Task.isCancelled && isOn() && cloud.isAvailable
+  }
+
+  func sync() async -> Summary {
+    var summary = Summary()
+    guard allowed() else { return summary }
+    defer { save() }
+    let journal = RecordSyncJournal.read(journalURL)
+    let folders = try? cloud.folders()
+
+    // 1. Deletes from every Mac. The journal counts at once, even before its tombstone lands.
+    var deleted = journal
+    var mine: Set<UUID>?
+    for folder in Set((folders ?? []) + [folderID]).sorted() {
+      guard let files = try? cloud.list(folder, Self.tombstones) else { continue }
+      let ids = Set(files.keys.compactMap(Self.id(fromFileName:)))
+      deleted.formUnion(ids)
+      if folder == folderID { mine = ids }
+    }
+    for id in journal.subtracting(mine ?? journal).sorted(by: Self.order) {
+      guard allowed() else { return summary }
+      do { try cloud.write(Data(), to: folderID, Self.tombstones, Self.fileName(id)) } catch {
+        summary.failures += 1
+      }
+    }
+
+    // 2. Own records: deleted ones go to the Bin, then the own folder mirrors the rest.
+    let own = await local.list()
+    if var own {
+      for id in own.keys.filter(deleted.contains).sorted(by: Self.order) {
+        guard allowed() else { return summary }
+        if await local.trash(id) {
+          summary.trashed += 1
+          own.removeValue(forKey: id)
+        }
+      }
+      own = own.filter { !deleted.contains($0.key) }
+      let publishedFiles = try? cloud.list(folderID, kind)
+      for (id, date) in own.sorted(by: { Self.order($0.key, $1.key) }) {
+        let present = publishedFiles.map { $0[Self.fileName(id)] != nil } ?? true
+        guard state.published[id] != date || !present,
+              let record = await local.read(id) else { continue }
+        guard allowed() else { return summary }
+        let envelope = Envelope(id: id, owner: owner, modifiedAt: date, record: record)
+        do {
+          try cloud.write(Self.encode(envelope), to: folderID, kind, Self.fileName(id))
+          state.published[id] = date
+          summary.published += 1
+        } catch {
+          summary.failures += 1
+        }
+      }
+      for name in (publishedFiles ?? [:]).keys.sorted() {
+        guard let id = Self.id(fromFileName: name), own[id] == nil else { continue }
+        guard allowed() else { return summary }
+        do {
+          try cloud.remove(folderID, kind, name)
+          state.published.removeValue(forKey: id)
+          summary.unpublished += 1
+        } catch {
+          summary.failures += 1
+        }
+      }
+    }
+
+    // 3. Other Macs' records. Not downloaded or unreadable never means gone: the cached copy
+    //    stays until a readable listing no longer has it.
+    var next = state.imported
+    if let folders {
+      next = [:]
+      for folder in folders.sorted() where folder != folderID {
+        let cachedHere = state.imported.filter { $0.value.folder == folder }
+        guard let files = try? cloud.list(folder, kind) else {
+          next.merge(cachedHere) { first, _ in first }
+          continue
+        }
+        for (name, file) in files.sorted(by: { $0.key < $1.key }) {
+          guard let id = Self.id(fromFileName: name) else { continue }
+          var candidate = cachedHere[id]
+          if case .ready(let date) = file, candidate?.fileDate != date,
+             let data = try? cloud.read(folder, kind, name),
+             let envelope = Self.decode(data), envelope.id == id {
+            candidate = Imported(folder: folder, fileDate: date, envelope: envelope)
+          }
+          // Two folders with one record (a cloned Mac): the newer copy wins.
+          guard let candidate else { continue }
+          if let other = next[id],
+             other.envelope.modifiedAt.isOnOrAfter(candidate.envelope.modifiedAt) {
+            continue
+          }
+          next[id] = candidate
+        }
+      }
+    }
+    guard isOn() else { return summary }
+    state.imported = next.filter { !deleted.contains($0.key) && own?[$0.key] == nil }
+    return summary
+  }
+
+  private func save() {
+    guard let stateURL, let data = try? JSONEncoder().encode(state) else { return }
+    try? FileManager.default.createDirectory(
+      at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true
+    )
+    try? data.write(to: stateURL, options: .atomic)
+  }
+
+  static func order(_ lhs: UUID, _ rhs: UUID) -> Bool { lhs.uuidString < rhs.uuidString }
+
+  static func fileName(_ id: UUID) -> String { "\(id.uuidString).json" }
+
+  static func id(fromFileName name: String) -> UUID? {
+    guard name.hasSuffix(".json") else { return nil }
+    return UUID(uuidString: String(name.dropLast(".json".count)))
+  }
+
+  static func encode(_ envelope: Envelope) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return try encoder.encode(envelope)
+  }
+
+  /// Nil for a newer schema: it is ignored, and never rewritten since only its owner writes it.
+  static func decode(_ data: Data) -> Envelope? {
+    guard let header = try? JSONDecoder().decode(RecordSyncSchemaHeader.self, from: data),
+          header.schema <= Envelope.currentSchema else { return nil }
+    return try? JSONDecoder().decode(Envelope.self, from: data)
+  }
+}
+
+private struct RecordSyncSchemaHeader: Decodable {
+  let schema: Int
+}
+
+/// User deletes, one id per line, flushed to disk before the record is removed so a quit in
+/// between can't lose the delete. Append-only, since tombstones are never withdrawn.
+enum RecordSyncJournal {
+  static func append(_ id: UUID, to url: URL) -> Bool {
+    let manager = FileManager.default
+    do {
+      try manager.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+      )
+      if !manager.fileExists(atPath: url.path) { try Data().write(to: url) }
+      let handle = try FileHandle(forWritingTo: url)
+      defer { try? handle.close() }
+      try handle.seekToEnd()
+      try handle.write(contentsOf: Data("\(id.uuidString)\n".utf8))
+      try handle.synchronize()
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  static func read(_ url: URL) -> Set<UUID> {
+    let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    return Set(text.split(whereSeparator: \.isNewline).compactMap { UUID(uuidString: String($0)) })
+  }
+}

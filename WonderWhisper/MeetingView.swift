@@ -129,7 +129,8 @@ struct MeetingView: View {
         Divider()
       }
 
-      if coordinator.sessions.isEmpty && !coordinator.isLoadingSessions {
+      if coordinator.sessions.isEmpty && coordinator.importedSessions.isEmpty
+        && !coordinator.isLoadingSessions {
         EmptyStateView(
           "No meetings yet",
           systemImage: "person.2",
@@ -137,10 +138,12 @@ struct MeetingView: View {
         )
       } else {
         List(selection: $coordinator.selectedSessionID) {
-          ForEach(MeetingDayGroup.groups(for: coordinator.sessions)) { group in
+          ForEach(
+            MeetingDayGroup.groups(for: coordinator.sessions + coordinator.importedSessions)
+          ) { group in
             Section(group.title) {
               ForEach(group.sessions) { session in
-                MeetingRow(session: session)
+                MeetingRow(session: session, origin: coordinator.importedOrigins[session.id])
                   .tag(session.id)
               }
             }
@@ -175,9 +178,15 @@ struct MeetingView: View {
 
   // MARK: - Detail
 
+  /// A meeting from another Mac: read-only here (no edits, resume, exports or webhooks).
+  private var importedSelection: MeetingSession? {
+    coordinator.importedSessions.first { $0.id == coordinator.selectedSessionID }
+  }
+
   @ViewBuilder
   private var detail: some View {
-    if let session = coordinator.selectedSession {
+    if let session = coordinator.selectedSession ?? importedSelection {
+      let isImported = coordinator.importedOrigins[session.id] != nil
       MeetingDetailView(
         session: session,
         isActive: session.id == coordinator.activeSessionID,
@@ -195,7 +204,7 @@ struct MeetingView: View {
           suggest: { Task { await coordinator.requestSpeakerNameSuggestions(for: session.id) } }
         ),
         isSuggestingSpeakerNames: coordinator.speakerSuggestionSessionIDs.contains(session.id),
-        canResume: coordinator.canResumeMeeting(session),
+        canResume: !isImported && coordinator.canResumeMeeting(session),
         onResume: { Task { await coordinator.resumeMeeting(session) } },
         canRetryDiscard: coordinator.canRetryDiscard(session),
         onRetryDiscard: { Task { await coordinator.retryDiscard(session.id) } },
@@ -209,7 +218,7 @@ struct MeetingView: View {
         onRevealAudio: { Task { await coordinator.revealAudio(session) } },
         onDelete: { sessionPendingDeletion = session },
         webhookEndpoints: coordinator.webhooks.enabledEndpoints,
-        canSendToWebhooks: coordinator.canSendToWebhooks(session),
+        canSendToWebhooks: !isImported && coordinator.canSendToWebhooks(session),
         onSendToWebhook: { coordinator.sendToWebhooks(session, endpointID: $0) },
         webhookRecords: coordinator.webhooks.latestRecords(forNote: session.id),
         onRetryWebhook: { coordinator.retryWebhookDelivery($0) },
@@ -230,6 +239,8 @@ struct MeetingView: View {
 
 private struct MeetingRow: View {
   let session: MeetingSession
+  /// The Mac an imported meeting came from; nil for this Mac's own.
+  let origin: String?
 
   var body: some View {
     VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall / 2) {
@@ -254,7 +265,8 @@ private struct MeetingRow: View {
 
   private var metadata: String {
     let time = session.startedAt.formatted(date: .omitted, time: .shortened)
-    return "\(time) · \(MeetingDurationText.text(for: session.duration))"
+    let base = "\(time) · \(MeetingDurationText.text(for: session.duration))"
+    return origin.map { "\(base) · \($0)" } ?? base
   }
 }
 
@@ -676,6 +688,7 @@ private struct MeetingDetailView: View {
         prompt: Text("Attendees, comma separated")
       )
       .textFieldStyle(.plain)
+      .disabled(contentActionsDisabled)
       .focused($attendeesAreFocused)
       .onSubmit(commitAttendees)
       .onChange(of: attendeesAreFocused) { wasFocused, isFocused in

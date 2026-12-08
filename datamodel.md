@@ -677,6 +677,7 @@ QA Debug builds (see Overview) use the same layout under `$WW_QA_ROOT/Applicatio
 │   └── conversations/
 │       ├── <promptID>_messages.json    # PromptConversationMessage[]
 │       └── <promptID>_metadata.json    # ConversationHistoryMetadata
+├── Sync/                  # iCloud Records state (identity.json, *-state.json, deletes.log)
 ├── HermesChat/
     ├── sessions.json      # Last retained HermesChatSession[] rows
     └── messages.json      # Legacy flat HermesChatMessage[] rows, migrated on load
@@ -832,6 +833,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `settingsSync.counter` | Int | Round-3 standalone counter, now part of `localState`; deleted on launch. Was: highest counter issued or accepted. Each edit is stamped `max(counter, highest seen in the file) + 1`. Out-of-range values reset to 0; cleared when sync is turned off. Never synced |
 | `settingsSync.clock` | Int (ms) | Schema-1 wall clock. No longer used; deleted on launch |
 | `settingsSync.firstEnableMode` | String | Unfinished explicit choice (`preferCloud`, `preferLocal`, `initialUpload`), kept until a sync succeeds so a download wait, IO failure or relaunch can't change it. Never synced |
+| `sync.historyAndMeetings.enabled` | Bool | Sync history and meetings is on for this Mac (opt-in, default off). See iCloud Records. Never synced |
 
 ### iCloud Settings File
 
@@ -891,6 +893,42 @@ are never promoted after another Mac's Replace. `settingsSync.localState` persis
 
 Display dates must be finite and within ±10^15 ms. Only read and incorporated conflict versions
 are resolved, after a successful write; remaining versions are removed only when none is pending.
+
+### iCloud Records (history and meetings)
+
+When **Sync history and meetings** is on (`sync.historyAndMeetings.enabled`, per Mac, default
+off), each Mac publishes its own history entries and meetings, text and metadata only, to its own
+folder in iCloud Drive and shows the other Macs' as imported copies:
+
+```
+~/Library/Mobile Documents/com~apple~CloudDocs/WonderWhisper/Records/
+└── <folder id>/              # one per installation; only that Mac writes here
+    ├── history/<uuid>.json   # envelope around a HistoryEntry (no audio or screenshot fields)
+    ├── meetings/<uuid>.json  # envelope around a finished MeetingSession (no audio files or export path)
+    └── tombstones/<uuid>.json # empty: a user deleted this record on this Mac; never removed
+```
+
+Envelope (`RecordSyncEnvelope`, JSON, sorted keys):
+`{"schema": 1, "id": "<uuid>", "owner": "<Mac name>", "modifiedAt": <date>, "record": {...}}`.
+A file with a newer `schema` is ignored and never rewritten. A file that isn't downloaded
+(`ubiquitousItemDownloadingStatus` is `notDownloaded`, or an older `.<name>.icloud`
+placeholder) or can't be read keeps the copy already shown; only a readable listing without the
+file drops it.
+
+Local state, never synced, under `Application Support/HermesWhisper/Sync/`:
+- `identity.json`: `{folderID, hardwareID}`. A copy on other hardware (Migration Assistant)
+  mints a new folder id.
+- `history-state.json`, `meetings-state.json`: `published` (own record id to the local date last
+  published) and `imported` (other Macs' copies with their folder and file date). Imported copies
+  are a cache: never written into `History/` or `Meetings/`, never counted by the history limit
+  (at most `history.maxEntries` of the newest are shown), cleared when the switch is turned off.
+- `deletes.log`: one record id per line, appended and flushed before a user's delete removes
+  anything while sync is on, then published as a tombstone. Append-only.
+
+A tombstone from any Mac hides the record everywhere; the owner moves its own copy (with audio
+and screenshots) to the Bin and removes its published file. Retention, cleanup or a missing file
+never creates a tombstone. Off, signed out (no iCloud Drive folder), offline or out of space,
+nothing is written and nothing is shown.
 
 ### Keychain Storage
 
@@ -1001,6 +1039,10 @@ struct AppConfig {
 
 ### Changelog
 
+- **v1.34 (December 8, 2026)**: History and meetings sync one way through iCloud Drive (issue
+  #83): new key `sync.historyAndMeetings.enabled`, the `Records/<folder id>/` layout with
+  `history`, `meetings` and `tombstones`, and local state in `Sync/`. See iCloud Records. No
+  change to `History/` or `Meetings/`.
 - **v1.32 (December 8, 2026)**: Added Cohere Transcribe 2 cloud dictation (issue #82). New
   `simple.voice.engine` values `cohereTranscribe2` and `cohereTranscribe2Nano` (stored model IDs
   `cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano`, sent to the API as is) and the

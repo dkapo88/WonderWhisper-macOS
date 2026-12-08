@@ -1,7 +1,7 @@
 import Foundation
 
 actor MeetingSessionStore {
-  private let rootDirectory: URL
+  nonisolated let rootDirectory: URL
   private let fileManager: FileManager
   private let encoder: JSONEncoder
   private let decoder: JSONDecoder
@@ -229,6 +229,16 @@ actor MeetingSessionStore {
         && (url.lastPathComponent.hasPrefix("microphone-")
           || url.lastPathComponent.hasPrefix("system-"))
     } ?? []
+  }
+
+  /// Moves a meeting's folder (manifest, notes and audio) to the Bin: a delete made on another Mac.
+  func trash(_ sessionID: UUID) throws {
+    let directory = rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true)
+    if fileManager.fileExists(atPath: directory.path) {
+      try fileManager.trashItem(at: directory, resultingItemURL: nil)
+    }
+    manualNotesRevisions.removeValue(forKey: sessionID)
+    recordingRunIDs.removeValue(forKey: sessionID)
   }
 
   func delete(_ session: MeetingSession) throws {

@@ -156,6 +156,12 @@ enum MeetingDetectionPolicy {
 @MainActor
 final class MeetingCoordinator: ObservableObject {
   @Published private(set) var sessions: [MeetingSession] = []
+  /// Other Macs' meetings from iCloud sync: shown read-only, never saved here.
+  @Published private(set) var importedSessions: [MeetingSession] = []
+  private(set) var importedOrigins: [UUID: String] = [:]
+  /// Called before a user's delete removes anything; false means the delete couldn't be
+  /// recorded for sync and must not happen yet.
+  var onUserDelete: ((UUID) -> Bool)?
   @Published var selectedSessionID: UUID?
   @Published private(set) var activeSessionID: UUID?
   @Published private(set) var isLoadingSessions = true
@@ -1482,10 +1488,23 @@ final class MeetingCoordinator: ObservableObject {
   }
 
   func delete(_ session: MeetingSession) async {
-    guard !isStarting, !isStopping, session.id != activeSessionID else { return }
-    guard finalizationTasks[session.id] == nil,
-          !noteGenerationSessionIDs.contains(session.id) else {
-      lastError = "Wait for meeting processing to finish before deleting it."
+    let isImported = importedSessions.contains { $0.id == session.id }
+    if !isImported {
+      guard !isStarting, !isStopping, session.id != activeSessionID else { return }
+      guard finalizationTasks[session.id] == nil,
+            !noteGenerationSessionIDs.contains(session.id) else {
+        lastError = "Wait for meeting processing to finish before deleting it."
+        return
+      }
+    }
+    // Recorded for iCloud sync before anything is removed, so a quit can't lose the delete.
+    guard onUserDelete?(session.id) ?? true else {
+      lastError = "Could not record the delete for iCloud sync. Try again."
+      return
+    }
+    if isImported {
+      importedSessions.removeAll { $0.id == session.id }
+      selectedSessionID = sessions.first?.id
       return
     }
     do {
@@ -2881,6 +2900,43 @@ private extension String {
   var nonEmpty: String? { isEmpty ? nil : self }
 }
 
+
+// MARK: - iCloud record sync
+
+extension MeetingCoordinator {
+  var meetingsDirectory: URL { store.rootDirectory }
+
+  var syncSessionIDs: [UUID]? {
+    isLoadingSessions ? nil : sessions.map(\.id)
+  }
+
+  /// A finished, idle meeting without its audio list and export path; nil while it is
+  /// recording, processing, discarding or has unsaved notes.
+  func syncableSession(_ id: UUID) -> MeetingSession? {
+    guard var session = session(withID: id), session.status.isTerminal,
+          session.pendingDiscard == nil, id != activeSessionID, discardingSessionID != id,
+          finalizationTasks[id] == nil, !noteGenerationSessionIDs.contains(id),
+          manualNotesDrafts[id] == nil else { return nil }
+    session.audioFiles = []
+    session.exportedMarkdownPath = nil
+    return session
+  }
+
+  /// A delete made on another Mac: the meeting goes to the Bin, once it is idle.
+  func trashSyncedSession(_ id: UUID) async -> Bool {
+    guard syncableSession(id) != nil, (try? await store.trash(id)) != nil else { return false }
+    sessions.removeAll { $0.id == id }
+    if selectedSessionID == id { selectedSessionID = sessions.first?.id }
+    return true
+  }
+
+  func setImportedSessions(_ imported: [(record: MeetingSession, owner: String)]) {
+    let own = Set(sessions.map(\.id))
+    let shown = imported.filter { !own.contains($0.record.id) }
+    importedOrigins = Dictionary(shown.map { ($0.record.id, $0.owner) }) { first, _ in first }
+    importedSessions = shown.map(\.record).sorted { $0.startedAt > $1.startedAt }
+  }
+}
 
 #if DEBUG
 // QA only: a scripted live meeting with test data, so the live transcript surfaces can be
