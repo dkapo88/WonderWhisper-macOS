@@ -89,6 +89,9 @@ actor DictationController {
     private var activeStreamingProvider: TranscriptionProvider? {
         didSet { onParakeetLiveChange?(activeStreamingProvider is ParakeetTranscriptionProvider) }
     }
+    /// Facts for a Soniox session's `context.general`, read synchronously at start so they
+    /// never delay recording. Screen capture is not awaited: it starts after the stream.
+    private let sonioxSessionFacts: SonioxSessionFacts
     /// Told when this dictation's captured Parakeet live session starts or ends (overlay).
     private var onParakeetLiveChange: (@Sendable (Bool) -> Void)?
     /// File-capable transcriber used to recover an empty streaming result. Soniox cannot
@@ -131,8 +134,11 @@ actor DictationController {
          history: HistoryStore? = nil,
          fileFallbackTranscriber: TranscriptionProvider? = nil,
          releaseTail: TimeInterval = DictationController.defaultReleaseTail,
-         formattingDefaults: UserDefaults = AppConfig.defaults) {
+         formattingDefaults: UserDefaults = AppConfig.defaults,
+         sonioxSessionFacts: @escaping SonioxSessionFacts =
+            DictationController.liveSonioxSessionFacts) {
         self.recorder = recorder
+        self.sonioxSessionFacts = sonioxSessionFacts
         self.releaseTail = releaseTail
         self.transcriber = transcriber
         self.transcriberSettings = transcriberSettings
@@ -147,6 +153,16 @@ actor DictationController {
     }
 
     private var currentPrompt: PromptConfiguration?
+
+    typealias SonioxSessionFacts = @Sendable () -> [SonioxContext.GeneralEntry]
+
+    /// The user's name and the app in front when dictation starts. Both are in-memory reads.
+    static let liveSonioxSessionFacts: SonioxSessionFacts = {
+        SonioxContext.dictationGeneral(
+            userName: MeetingSpeakerDirectory.currentUserName(),
+            activeApp: NSWorkspace.shared.frontmostApplication?.localizedName
+        )
+    }
 
     func setOnUserFacingError(_ callback: @escaping @Sendable (String) async -> Void) {
         onUserFacingError = callback
@@ -231,6 +247,7 @@ actor DictationController {
 
                 if let soniox = transcriber as? SonioxStreamingProvider {
                     await soniox.updateSettings(transcriberSettings)
+                    await soniox.setSessionGeneralContext(sonioxSessionFacts())
                     await soniox.setInputSampleRate(16_000)
                     try await soniox.beginRealtime()
                     do {

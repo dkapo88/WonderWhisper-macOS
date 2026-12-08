@@ -9,7 +9,7 @@ import Testing
 struct SonioxV6WireTests {
   private static let testKey = "test-soniox-key"
 
-  /// Participant names first (one holds a comma), then vocabulary, then the meeting terms.
+  /// Participant names first (one holds a comma), then the user's own vocabulary.
   private static let participantNames = ["Rivera, Jr.", "Ada Lovelace"]
   private static let customVocabulary = "Kubernetes, ada lovelace"
   private static let spellingCorrections = "kube cuddle -> kubectl"
@@ -323,9 +323,8 @@ struct SonioxV6WireTests {
       let json = try Self.json(body)
       #expect(json["model"] as? String == "stt-async-v6")
       #expect(json["language_hints"] == nil)
-      // The fixed meeting terms are always present.
-      let context = try #require(json["context"] as? [String: Any])
-      #expect(context["terms"] as? [String] == MeetingTranscriptionService.meetingTerms)
+      // No vocabulary and no participants: nothing hard-coded is sent in their place.
+      #expect(json["context"] == nil)
     }
   }
 

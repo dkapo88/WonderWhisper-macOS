@@ -1724,6 +1724,24 @@ final class MeetingCoordinator: ObservableObject {
     )
   }
 
+  /// What Soniox is told about a meeting before it starts. A dated placeholder title is
+  /// not a topic, so it is left out.
+  nonisolated static func sonioxGeneralContext(
+    for session: MeetingSession,
+    userName: String?
+  ) -> [SonioxContext.GeneralEntry] {
+    SonioxContext.meetingGeneral(
+      title: session.title,
+      titleIsPlaceholder: isGeneratedTitleReplaceable(
+        session.title,
+        detectedApp: session.detectedApp
+      ),
+      userName: userName,
+      attendees: session.attendees,
+      meetingApp: session.detectedApp
+    )
+  }
+
   /// The names cloud recognition is biased towards: the user, then the attendees.
   nonisolated static func participantNames(userName: String?, attendees: [String]) -> [String] {
     var seen: Set<String> = []
@@ -1954,6 +1972,10 @@ final class MeetingCoordinator: ObservableObject {
         participantNames: Self.participantNames(
           userName: MeetingSpeakerDirectory.currentUserName(),
           attendees: session.attendees
+        ),
+        sonioxGeneralContext: Self.sonioxGeneralContext(
+          for: session,
+          userName: MeetingSpeakerDirectory.currentUserName()
         ),
         microphoneGateMode: session.microphoneGateMode ?? .off,
         microphoneMuteRecorder: muteRecorder,

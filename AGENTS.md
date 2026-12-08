@@ -266,7 +266,7 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   raw tracks with Soniox Async V6 (`stt-async-v6`) so system-audio speaker labels survive; if that fails, local Parakeet
   remains the fallback. The async request sends `context.terms` from the same builder as the live
   streams (`MeetingTranscriptionService.vocabularyTerms`: the session's user and attendees first,
-  then vocabulary, then the fixed meeting terms), evaluated once when recovery starts and shared by
+  then the user's vocabulary; no fixed terms), evaluated once when recovery starts and shared by
   both source requests; live context is not stored, so recovery does not replay the historic terms.
   Every Soniox WebSocket sends its key in the `Authorization: Bearer` header only (Soniox refuses a
   key sent only in the start message from 15 January 2027); the start message carries no key. One cumulative late 100 ms frame is tolerated on the Grok stream before full
@@ -460,6 +460,11 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-09: Soniox V6 gets more context (issue #24): meeting streams send `context.general`
+  (topic, user, attendees, attendee email domains, meeting app) and dictation sends the user's
+  name and frontmost app, read without delaying the start. The fixed workplace meeting terms are
+  gone; only names and the user's vocabulary are sent as terms. `SonioxContext` keeps the whole
+  context within 10,000 characters.
 - 2026-12-09: Record sync publishes each record under the date read with it (issue #108):
   `RecordSyncLocal.read` returns the record and its modification date from one snapshot, so an
   edit landing between a pass's listing and its read is never published under the older date.
