@@ -142,6 +142,60 @@ struct RecordSyncTests {
     #expect(await reader.engine.importedRecords.map(\.record) == [Note(text: "new copy")])
   }
 
+  /// #108: an edit landing between a pass's listing and its read is published under its own
+  /// date, not the older listed one, so a clone's copy dated between the two never wins over it.
+  @Test func anEditBetweenListAndReadIsPublishedWithItsOwnDate() async throws {
+    let world = SyncWorld()
+    let owner = world.mac("Mac A"), clone = world.mac("Mac B"), reader = world.mac("Mac C")
+    let id = owner.create("listed")
+    let listed = try #require(owner.local.store.get.records[id]?.date)
+    // The hook runs on the pass's list (call 1), then on its read (call 2): the edit lands
+    // right before the read.
+    let calls = Locked(0)
+    owner.local.hook.with { hook in
+      hook = {
+        guard calls.with({ $0 += 1; return $0 }) == 2 else { return }
+        owner.edit(id, "edited")
+      }
+    }
+    _ = await owner.engine.sync()
+    owner.local.hook.with { $0 = nil }
+    let edited = try #require(owner.local.store.get.records[id]?.date)
+    #expect(listed < edited)
+    let file = try #require(world.file(owner.folderID, "notes", id))
+    let envelope = try #require(RecordSyncEngine<FakeLocal>.decode(file))
+    #expect(envelope.record == Note(text: "edited"))
+    #expect(envelope.modifiedAt == edited)
+
+    // Another Mac publishes the same record dated between the listed and the edited dates.
+    let between = listed.addingTimeInterval(edited.timeIntervalSince(listed) / 2)
+    clone.local.store.with {
+      $0.records[id] = FakeLocal.Entry(note: Note(text: "clone"), date: between)
+    }
+    _ = await clone.engine.sync()
+    _ = await reader.engine.sync()
+    #expect(await reader.engine.importedRecords.map(\.record) == [Note(text: "edited")])
+    #expect(owner.local.note(id) == Note(text: "edited"))
+    #expect(await owner.engine.sync().published == 0)
+  }
+
+  /// History publishes under the date its listing reports, so an unchanged entry is not
+  /// published again on every pass.
+  @Test func historyReadsAnEntryWithItsListedDate() async throws {
+    let directory = Self.makeLibrary(
+      at: SyncWorld.temporaryDirectory().appendingPathComponent("Mac A"), count: 2
+    )
+    let local = HistorySyncLocal(historyDirectory: directory)
+    let listed = try #require(await local.list())
+    #expect(listed.count == 2)
+    for (id, date) in listed {
+      let snapshot = try #require(await local.read(id))
+      #expect(snapshot.modifiedAt == date)
+      #expect(snapshot.record.id == id)
+      #expect(snapshot.record.audioFilename == nil)
+    }
+  }
+
   @Test func aSeenTombstoneStaysAppliedWhenItsFolderCantBeListed() async {
     let world = SyncWorld()
     let a = world.mac("Mac A"), b = world.mac("Mac B"), c = world.mac("Mac C")
@@ -699,10 +753,11 @@ private final class FakeLocal: RecordSyncLocal, @unchecked Sendable {
     return current.listFails ? nil : current.records.mapValues(\.date)
   }
 
-  func read(_ id: UUID) async -> Note? {
+  func read(_ id: UUID) async -> (record: Note, modifiedAt: Date)? {
     hook.get?()
     let current = store.get
-    return current.busy.contains(id) ? nil : current.records[id]?.note
+    guard !current.busy.contains(id), let entry = current.records[id] else { return nil }
+    return (entry.note, entry.date)
   }
 
   /// Runs just before a Bin move, after the engine's own checks.

@@ -10,20 +10,32 @@ struct MeetingSyncLocal: RecordSyncLocal {
     guard let ids = await MainActor.run(body: { coordinator()?.syncSessionIDs }) else { return nil }
     var dates: [UUID: Date] = [:]
     for id in ids {
-      let directory = meetingsDirectory.appendingPathComponent(id.uuidString)
-      let date = { (name: String) in
-        try? directory.appendingPathComponent(name)
-          .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-      }
       // A manifest that can't be read makes the listing incomplete: skip this pass.
-      guard let manifest = date("manifest.json") else { return nil }
-      dates[id] = max(manifest, date("manual-notes.md") ?? manifest)
+      guard let date = modificationDate(id) else { return nil }
+      dates[id] = date
     }
     return dates
   }
 
-  func read(_ id: UUID) async -> MeetingSession? {
-    await MainActor.run { coordinator()?.syncableSession(id) }
+  /// The meeting and its date are taken in one main-actor turn, so no edit through the
+  /// coordinator lands between them.
+  func read(_ id: UUID) async -> (record: MeetingSession, modifiedAt: Date)? {
+    await MainActor.run { () -> (record: MeetingSession, modifiedAt: Date)? in
+      guard let session = coordinator()?.syncableSession(id),
+            let date = modificationDate(id) else { return nil }
+      return (session, date)
+    }
+  }
+
+  /// The newer of the manifest's and the manual notes' dates; nil without a readable manifest.
+  private func modificationDate(_ id: UUID) -> Date? {
+    let directory = meetingsDirectory.appendingPathComponent(id.uuidString)
+    let date = { (name: String) in
+      try? directory.appendingPathComponent(name)
+        .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }
+    guard let manifest = date("manifest.json") else { return nil }
+    return max(manifest, date("manual-notes.md") ?? manifest)
   }
 
   func trash(_ id: UUID, if allowed: @escaping @Sendable () -> Bool) async -> Bool {

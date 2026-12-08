@@ -460,6 +460,9 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-09: Record sync publishes each record under the date read with it (issue #108):
+  `RecordSyncLocal.read` returns the record and its modification date from one snapshot, so an
+  edit landing between a pass's listing and its read is never published under the older date.
 - 2026-12-09: Added the Periphery dead-code check (issue #147): `Scripts/check-deadcode.sh`,
   `.periphery.yml` and a baseline of the existing unused declarations; `Scripts/check.sh` runs it
   as its fifth step and CI installs Periphery 3.8.0.
