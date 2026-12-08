@@ -13,6 +13,15 @@ in [spec.md](spec.md).
 | Focus rings, text selection and native menus keep the system accent | Override them | They are drawn by AppKit from the user's system accent; overriding them means replacing native controls. |
 | Floating panels keep system fills (`panelCardFill`, `panelSeparator`) | The window card colours | They sit on material over other apps, not on the window background. |
 
+## 2026-12-08: Detected meetings record the call app's microphone (issue #97)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| On System default, a detected meeting records from the input the call app is using (`kAudioProcessPropertyDevices`) | Always the system default | Me should be the voice the call hears, for example AirPods picked inside Zoom. |
+| A microphone the user chose always wins | Call app first in every case | An explicit choice is respected; no new setting. |
+| Manual meetings unchanged | Guess which app is the call | Without a detected app there is no reliable call process to ask. |
+| If the call app's microphone fails to start, that run is ended and the meeting starts once on System default, with no gain change; a later stream restart looks the call app's microphone up again; a user stop or permission error never falls back | Leave the failed attempt running; raise the gain of a device the user did not pick | Only the stream that recorded counts, and a fallback should not touch an input's volume. |
+
 ## 2026-12-08: Meeting microphone stream restarts instead of ending the meeting (issue #97)
 
 | Choice | Rejected | Why |

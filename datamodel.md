@@ -930,7 +930,9 @@ Local state, never synced, under `Application Support/HermesWhisper/Sync/`:
   (every imported copy is listed; `history.maxEntries` applies to this Mac's own entries only),
   cleared when the switch is turned off. A pass imports before it publishes this Mac's own
   records, so the cached and new copies show at launch and within seconds of a first enable;
-  the state is also saved every 100 publishes, so a quit mid-publish keeps its progress.
+  the state is also saved every 100 publishes, so a quit mid-publish keeps its progress. The
+  state is written only when it changed and is loaded on first use off the main actor, and the
+  lists are updated only when the imported copies changed.
   `tombstones`: ids of valid tombstones already seen, kept so an unlistable folder can't bring a
   deleted record back.
 - `deletes.log`: one record id per line, appended (on a new line) and flushed before a user's

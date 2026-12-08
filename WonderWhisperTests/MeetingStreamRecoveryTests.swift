@@ -121,6 +121,40 @@ struct MeetingStreamRecoveryTests {
     _ = await harness.service.stop()
   }
 
+  @Test func aFailedFirstStartFallsBackOnceAndRetiresTheFailedStream() async throws {
+    let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01])
+    let streams = FakeStreams(firstStartError: Self.transient)
+    var fellBackCalls = 0
+    let fellBack = try await harness.service.startStream(
+      using: streams.make,
+      fallBack: { fellBackCalls += 1 }
+    )
+    #expect(fellBack)
+    #expect(fellBackCalls == 1)
+    #expect(streams.made.count == 2)
+    #expect(streams.made[0].stopCalled)
+    #expect(harness.service.currentStream === streams.made[1])
+
+    harness.service.handleStreamStop(streams.made[0], error: Self.transient)
+    #expect(!harness.service.acceptsBuffer(from: streams.made[0], isMicrophone: true))
+    try await Task.sleep(nanoseconds: 200_000_000)
+    #expect(streams.made.count == 2)
+    #expect(harness.errors.all.isEmpty)
+    _ = await harness.service.stop()
+  }
+
+  @Test func aUserStopDuringTheFirstStartDoesNotFallBack() async throws {
+    let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01])
+    let streams = FakeStreams(firstStartError: Self.userStopped)
+    var fellBackCalls = 0
+    await #expect(throws: (any Error).self) {
+      try await harness.service.startStream(using: streams.make, fallBack: { fellBackCalls += 1 })
+    }
+    #expect(fellBackCalls == 0)
+    #expect(streams.made.count == 1)
+    _ = await harness.service.stop()
+  }
+
   @Test func stopAfterAPermanentErrorStillReleasesTheMeeting() async throws {
     let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01])
     let streams = FakeStreams()
@@ -318,10 +352,17 @@ private final class FakeStreams: @unchecked Sendable {
   private var streams: [FakeStream] = []
   private let gateFirst: Bool
   private let gateReplacements: Bool
+  private let firstStartError: Error?
   private let replacementStartError: Error?
 
-  init(gateFirst: Bool = false, gateReplacements: Bool = false, replacementStartError: Error? = nil) {
+  init(
+    gateFirst: Bool = false,
+    gateReplacements: Bool = false,
+    firstStartError: Error? = nil,
+    replacementStartError: Error? = nil
+  ) {
     self.gateFirst = gateFirst
+    self.firstStartError = firstStartError
     self.gateReplacements = gateReplacements
     self.replacementStartError = replacementStartError
   }
@@ -333,7 +374,7 @@ private final class FakeStreams: @unchecked Sendable {
       let isReplacement = !streams.isEmpty
       let stream = FakeStream(
         gated: isReplacement ? gateReplacements : gateFirst,
-        startError: isReplacement ? replacementStartError : nil
+        startError: isReplacement ? replacementStartError : firstStartError
       )
       streams.append(stream)
       return stream
