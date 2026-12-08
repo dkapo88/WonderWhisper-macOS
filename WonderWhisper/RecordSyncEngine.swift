@@ -202,7 +202,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       let key = id.uuidString
       present.insert(key)
       if fileDate == .distantPast { downloading.insert(id) }
-      if fileDate == .distantPast || state.cloud[key]?.fileDate == fileDate { continue }
+      if fileDate == .distantPast { continue }
+      if fileDate != .distantFuture, state.cloud[key]?.fileDate == fileDate { continue }
       let raw = (try? cloud.read(name)) ?? []
       let versions = raw.compactMap { try? Self.decode($0) }.filter { $0.id == id }
       guard let winner = Self.winner(versions) else {

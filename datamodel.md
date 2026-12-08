@@ -933,7 +933,8 @@ local-only re-save ranks by its agreed cloud date). Cloud files are never remove
 the window is simply not synced, and a record this Mac once had but removed without a user delete
 (retention) is never downloaded again. When the cloud file has conflict versions, the winner is
 written first and only the versions that were read are resolved, so a version that arrives in
-between waits for the next pass. Meetings sync only in a terminal status, never while recording, processing,
+between waits for the next pass. A file that still has unresolved conflict versions is read on every pass, even when the
+current file's date has not changed. Meetings sync only in a terminal status, never while recording, processing,
 discarding or with unsaved edits.
 
 Per-Mac state lives in `HermesWhisper/Sync/history-state.json` and `meetings-state.json`

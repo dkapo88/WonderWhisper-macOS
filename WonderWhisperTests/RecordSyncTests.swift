@@ -28,6 +28,9 @@ struct RecordSyncTests {
     func list() throws -> [String: Date] {
       lock.withLock {
         var listed = files.mapValues(\.date)
+        for name in conflicts.keys where conflicts[name]?.isEmpty == false && listed[name] != nil {
+          listed[name] = .distantFuture
+        }
         for name in evicted where listed[name] != nil { listed[name] = .distantPast }
         return listed
       }

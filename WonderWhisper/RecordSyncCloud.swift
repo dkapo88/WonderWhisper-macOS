@@ -8,6 +8,7 @@ protocol RecordSyncCloud: Sendable {
   var isAvailable: Bool { get }
   /// Every record file, with its modification date. A file iCloud has not downloaded yet is
   /// requested and listed with `.distantPast`: it exists, but can't be read this pass.
+  /// A file with unresolved conflict versions is listed with `.distantFuture`: read it every pass.
   func list() throws -> [String: Date]
   /// The current file first, then any unresolved iCloud conflict versions of it.
   func read(_ name: String) throws -> [Data]
@@ -50,7 +51,9 @@ struct RecordSyncFolder: RecordSyncCloud {
       }
       guard url.pathExtension == Self.fileExtension else { continue }
       let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
-      files[name] = values?.contentModificationDate ?? .distantPast
+      // A conflict version can arrive without the current file changing: keep reading it.
+      let conflicted = NSFileVersion.unresolvedConflictVersionsOfItem(at: url)?.isEmpty == false
+      files[name] = conflicted ? .distantFuture : values?.contentModificationDate ?? .distantPast
     }
     return files
   }

@@ -135,10 +135,24 @@ struct RecordSyncInterleavingTests {
 
     /// Called at every await point inside a pass on `mac`: another Mac acts or syncs, the user
     /// acts on this Mac, or sync is turned off mid-pass.
-    func interleave(_ mac: Int) async {
+    func interleave(_ mac: Int, editing id: UUID? = nil) async {
       guard depth == 0, chance(0.25) else { return }
       depth += 1
       defer { depth -= 1 }
+      if let id, macs[mac].records[id] != nil, chance(0.3) {
+        // The user edits the very record this pass is reading.
+        let stamp = stamp(mac)
+        counter += 1
+        let text = "t\(counter)"
+        macs[mac].records[id] = (text, stamp)
+        stamps[text] = stamp
+        if stamp > latest[id]?.stamp ?? -.infinity {
+          latest[id] = (stamp, text)
+          resaved[id] = nil
+        }
+        trace.append("  M\(mac) edits \(id.uuidString.suffix(3)) while it is read: \(text) @\(stamp)")
+        return
+      }
       switch Int.random(in: 0..<4, using: &rng) {
       case 0:
         let other = (mac + 1 + Int.random(in: 0..<(macs.count - 1), using: &rng)) % macs.count
@@ -188,7 +202,7 @@ struct RecordSyncInterleavingTests {
           world?.trace.append("  evicted \(name.prefix(36).suffix(3))")
           listed[name] = .distantPast
         } else {
-          listed[name] = files[name]?.date
+          listed[name] = conflicts[name]?.isEmpty == false ? .distantFuture : files[name]?.date
         }
       }
       return listed
@@ -225,7 +239,8 @@ struct RecordSyncInterleavingTests {
         conflicts[name, default: []].append(data)
         world?.trace.append("  write became conflict \(name.prefix(36).suffix(3))")
         let returned = nextDate()
-        files[name]?.date = nextDate()
+        // Other Macs may see the conflict version arrive without the current file changing.
+        if world?.chance(0.5) == true { files[name]?.date = nextDate() }
         return returned
       }
       let date = nextDate()
@@ -288,7 +303,7 @@ struct RecordSyncInterleavingTests {
     func windowLimit() async -> Int? { limit }
 
     func read(_ id: UUID) async -> Note? {
-      await world.interleave(index)
+      await world.interleave(index, editing: id)
       return records[id].map { Note(text: $0.text) }
     }
 
