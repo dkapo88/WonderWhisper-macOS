@@ -227,7 +227,7 @@ final class InsertionService: DictationTextInserting {
         AppLog.insertion.log("Insertion: synthesizing Cmd+V")
         suppressSyntheticPasteHotkeys()
         let src = CGEventSource(stateID: .hidSystemState)
-        let keyV: CGKeyCode = CGKeyCode(kVK_ANSI_V)
+        let keyV = resolvePasteKeyCode()
         let keyCmd: CGKeyCode = 0x37 // left Command virtual key
 
         // Detect currently held modifiers that could interfere with paste (not Command)
@@ -270,6 +270,59 @@ final class InsertionService: DictationTextInserting {
         }
     }
 
+    /// The key that types "v" with Command held under the current keyboard layout, so the
+    /// Cmd+V fallback still pastes on Dvorak, AZERTY and similar. Input-source APIs must run
+    /// on the main thread.
+    private func resolvePasteKeyCode() -> CGKeyCode {
+        var keyCode = CGKeyCode(kVK_ANSI_V)
+        let resolve = {
+            guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else { return }
+            keyCode = Self.pasteKeyCode(inputSource: source)
+        }
+        if Thread.isMainThread {
+            resolve()
+        } else {
+            DispatchQueue.main.sync { resolve() }
+        }
+        return keyCode
+    }
+
+    static func pasteKeyCode(inputSource: TISInputSource) -> CGKeyCode {
+        guard let raw = TISGetInputSourceProperty(inputSource, kTISPropertyUnicodeKeyLayoutData) else {
+            return CGKeyCode(kVK_ANSI_V)
+        }
+        let layoutData = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+        return pasteKeyCode(layoutData: layoutData)
+    }
+
+    static func pasteKeyCode(layoutData: Data) -> CGKeyCode {
+        layoutData.withUnsafeBytes { buffer -> CGKeyCode in
+            guard let base = buffer.baseAddress, buffer.count >= MemoryLayout<UCKeyboardLayout>.size else {
+                return CGKeyCode(kVK_ANSI_V)
+            }
+            let layout = base.assumingMemoryBound(to: UCKeyboardLayout.self)
+            return pasteKeyCode { keyCode in
+                var deadKeyState: UInt32 = 0
+                var length = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                let status = UCKeyTranslate(
+                    layout, keyCode, UInt16(kUCKeyActionDown), UInt32((cmdKey >> 8) & 0xFF),
+                    UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit),
+                    &deadKeyState, chars.count, &length, &chars
+                )
+                return status == noErr ? String(utf16CodeUnits: chars, count: length) : nil
+            }
+        }
+    }
+
+    /// First key code whose Command character is "v", trying the ANSI V key first. Layouts
+    /// with no such key (some non-Latin ones) keep the ANSI V key, which macOS also uses.
+    static func pasteKeyCode(commandCharacter: (CGKeyCode) -> String?) -> CGKeyCode {
+        let ansiV = CGKeyCode(kVK_ANSI_V)
+        let candidates = [ansiV] + (0..<128).map { CGKeyCode($0) }.filter { $0 != ansiV }
+        return candidates.first { commandCharacter($0)?.lowercased() == "v" } ?? ansiV
+    }
+
     private func suppressSyntheticPasteHotkeys() {
         HotkeyManager.suppressActivation(for: Self.syntheticPasteSuppressionDuration)
     }
@@ -285,11 +338,45 @@ final class InsertionService: DictationTextInserting {
               let menubarCF = menubarObj,
               CFGetTypeID(menubarCF) == AXUIElementGetTypeID() else { return false }
         let menubar = menubarCF as! AXUIElement
-        if let item = findPasteMenuItem(in: menubar) {
+        if let item = findTopLevelPasteMenuItem(in: menubar) ?? findPasteMenuItem(in: menubar) {
             let res = AXUIElementPerformAction(item, kAXPressAction as CFString)
             return res == .success
         }
         return false
+    }
+
+    /// Fast path: Paste sits directly in a top-level menu (Edit), so read only those items,
+    /// with one batched AX call each, instead of walking every submenu. Hundreds of AX calls
+    /// become a few dozen. Returns nil when nothing matches; the full walk then runs.
+    private func findTopLevelPasteMenuItem(in menubar: AXUIElement) -> AXUIElement? {
+        let attributes = [kAXRoleAttribute, kAXTitleAttribute, kAXMenuItemCmdCharAttribute] as CFArray
+        // The first bar item is the Apple menu, which never holds Paste.
+        for barItem in axChildren(of: menubar).dropFirst() {
+            guard let menu = axChildren(of: barItem).first else { continue }
+            for item in axChildren(of: menu) {
+                AXUIElementSetMessagingTimeout(item, 0.25)
+                var valuesObj: CFArray?
+                guard AXUIElementCopyMultipleAttributeValues(item, attributes, [], &valuesObj) == .success,
+                      let values = valuesObj as? [AnyObject], values.count == 3,
+                      values[0] as? String == kAXMenuItemRole as String else { continue }
+                if Self.isPasteMenuItem(title: values[1] as? String, cmdChar: values[2] as? String) {
+                    return item
+                }
+            }
+        }
+        return nil
+    }
+
+    private func axChildren(of element: AXUIElement) -> [AXUIElement] {
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        var childrenObj: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenObj) == .success
+        else { return [] }
+        return childrenObj as? [AXUIElement] ?? []
+    }
+
+    static func isPasteMenuItem(title: String?, cmdChar: String?) -> Bool {
+        (title?.lowercased() ?? "").contains("paste") || cmdChar?.lowercased() == "v"
     }
 
     private func findPasteMenuItem(in element: AXUIElement, depth: Int = 0) -> AXUIElement? {
@@ -306,11 +393,9 @@ final class InsertionService: DictationTextInserting {
             if role == (kAXMenuItemRole as String) {
                 var titleObj: CFTypeRef?
                 _ = AXUIElementCopyAttributeValue(child, kAXTitleAttribute as CFString, &titleObj)
-                let title = (titleObj as? String)?.lowercased() ?? ""
                 var cmdCharObj: CFTypeRef?
                 _ = AXUIElementCopyAttributeValue(child, kAXMenuItemCmdCharAttribute as CFString, &cmdCharObj)
-                let cmdChar = (cmdCharObj as? String)?.lowercased()
-                if title.contains("paste") || cmdChar == "v" {
+                if Self.isPasteMenuItem(title: titleObj as? String, cmdChar: cmdCharObj as? String) {
                     return child
                 }
             }
