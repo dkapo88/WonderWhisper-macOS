@@ -125,13 +125,20 @@ enum MeetingWebhookStatusFormatter {
   static func latestSend(
     in records: [MeetingWebhookDeliveryRecord]
   ) -> MeetingWebhookDeliveryRecord? {
+    guard let newest = newestSend(in: records) else { return nil }
+    return representative(of: records.filter { $0.sendKey == newest.sendKey })
+  }
+
+  /// The record of the highest-ranked send in `records`; ties keep the earlier record.
+  static func newestSend(
+    in records: [MeetingWebhookDeliveryRecord]
+  ) -> MeetingWebhookDeliveryRecord? {
     var newest: MeetingWebhookDeliveryRecord?
     for record in records {
       if let current = newest, current.sendRank >= record.sendRank { continue }
       newest = record
     }
-    guard let newest else { return nil }
-    return representative(of: records.filter { $0.sendKey == newest.sendKey })
+    return newest
   }
 
   /// The record that best describes one send, from the newest record of every part (by index):

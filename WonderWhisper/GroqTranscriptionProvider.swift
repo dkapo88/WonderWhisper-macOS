@@ -4,9 +4,9 @@ import os.signpost
 
 final class GroqTranscriptionProvider: TranscriptionProvider {
     private let spLog = OSLog(subsystem: AppConfig.bundleIdentifier, category: "GroqFile-SP")
-    private let client: GroqHTTPClient
+    private let client: MultipartHTTPClient
 
-    init(client: GroqHTTPClient) {
+    init(client: MultipartHTTPClient) {
         self.client = client
     }
 
@@ -55,17 +55,17 @@ final class GroqTranscriptionProvider: TranscriptionProvider {
     
     // New primary transcription method that works with Data objects
     func transcribeData(data: Data, filename: String, mimeType: String, settings: TranscriptionSettings, cacheKey: TranscriptionCacheKey? = nil) async throws -> String {
-        let file = GroqHTTPClient.MultipartFile(
+        let file = MultipartHTTPClient.MultipartFile(
             fieldName: "file",
             filename: filename,
             mimeType: mimeType,
             data: data
         )
-        var fields: [String: String] = ["model": settings.model]
+        var fields: [(String, String)] = [("model", settings.model)]
         if let language = Self.resolvedLanguage(for: settings) {
-            fields["language"] = language
+            fields.append(("language", language))
         }
-        fields["temperature"] = "0"
+        fields.append(("temperature", "0"))
 
         // Signpost around upload+response to measure wall-clock
         let signpostID = OSSignpostID(log: spLog)
@@ -164,4 +164,45 @@ final class GroqTranscriptionProvider: TranscriptionProvider {
         return d
     }()
 
+}
+
+// MARK: - Multipart client profile and URLSession delegate
+extension MultipartHTTPClient.Profile {
+    static let groq = MultipartHTTPClient.Profile(
+        spLog: OSLog(subsystem: AppConfig.bundleIdentifier, category: "Network-SP"),
+        telemetry: .requestLog,
+        defaultSession: { groqSession },
+        retryableURLErrorCodes: transientURLErrorCodes,
+        extraHeaders: ["Accept-Encoding": "gzip, deflate, br, lzfse"],
+        validateKey: { key in
+            guard KeychainService.isPlausibleGroqAPIKey(key) else {
+                throw ProviderError.invalidAPIKey("Expected a Groq key beginning with gsk_ and no whitespace.")
+            }
+        }
+    )
+
+    private static let groqSession: URLSession = {
+        let cfg = NetworkConfiguration.createConfiguration(timeout: 10, maxConnections: 8)
+        cfg.timeoutIntervalForResource = 30
+        cfg.connectionProxyDictionary = nil // Direct connections
+        return URLSession(configuration: cfg, delegate: GroqURLSessionDelegate.shared, delegateQueue: nil)
+    }()
+}
+
+final class GroqURLSessionDelegate: NSObject, URLSessionTaskDelegate {
+    static let shared = GroqURLSessionDelegate()
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let tx = metrics.transactionMetrics.last else { return }
+        let proto = tx.networkProtocolName ?? "<unknown>"
+        let dns = tx.domainLookupEndDate?.timeIntervalSince(tx.domainLookupStartDate ?? tx.fetchStartDate ?? Date())
+        let connect = tx.connectEndDate?.timeIntervalSince(tx.connectStartDate ?? tx.domainLookupEndDate ?? tx.fetchStartDate ?? Date())
+        let tls = tx.secureConnectionEndDate?.timeIntervalSince(tx.secureConnectionStartDate ?? tx.connectStartDate ?? tx.fetchStartDate ?? Date())
+        let req = tx.request
+        let reqId = req.value(forHTTPHeaderField: "X-WW-Request-ID") ?? "?"
+        let ctx = req.value(forHTTPHeaderField: "X-WW-Context") ?? "-"
+        let ttfb = tx.responseStartDate?.timeIntervalSince(tx.requestStartDate ?? tx.fetchStartDate ?? Date())
+        let transfer = tx.responseEndDate?.timeIntervalSince(tx.responseStartDate ?? tx.responseEndDate ?? Date())
+        AppLog.network.log("Metrics req=\(reqId) ctx=\(ctx) proto=\(proto) dns=\(dns ?? -1)s connect=\(connect ?? -1)s tls=\(tls ?? -1)s ttfb=\(ttfb ?? -1)s transfer=\(transfer ?? -1)s")
+    }
 }

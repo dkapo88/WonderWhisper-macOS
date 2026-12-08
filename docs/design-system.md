@@ -51,12 +51,14 @@ page.
 | | `sidebarSymbol` | #98989D / #6E6E73 | Unselected sidebar symbols |
 | | `primary` on `onPrimary` | #F5F5F7 on #1D1D1F / #1D1D1F on #FFFFFF | The one filled action, default buttons |
 | | `controlTint` | #636366 / #1D1D1F | Checkboxes, progress bars, anything else that would take the accent |
+| | `outline` | #3A3A3D / #C7C7CC | The edge of an outline button |
+| | `command` | system purple | The command mark on Timeline rows |
 | | `panelCardFill`, `panelSeparator` | system fills | Cards and hairlines on floating panels (material over other apps) |
 | | `recording`, `error` | red | Live recording, failures |
 | | `success` | green | Saved, enabled |
 | | `warning`, `experimental` | orange | Needs attention, experimental features |
 | Width | `settingsWindow` × `settingsWindowHeight` | 840 × 620 | Settings window, sidebar included |
-| | `settingsSidebar` | 172 | Settings and main window sidebar column (in Settings applied as a minimum width; the column width alone is ignored in the fixed window) |
+| | `settingsSidebar` | 172 | Settings sidebar column (applied as a minimum width; the column width alone is ignored in the fixed window). The main window sidebar is 208 (`ContentView.Layout.sidebar`) |
 | | `settingsContent` | 720 | Readable width for forms and meeting text |
 
 The surfaces step from the sidebar (black in dark) to the window background to cards. The
@@ -80,6 +82,9 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 | `SidebarItem` / `.sidebarSurface()` | `SidebarItem.swift` | A row in the main window or Settings sidebar, and the black sidebar list under it |
 | `.neutralListSelection()` / `.neutralRowBackground(isSelected:)` | `NeutralSelection.swift` | Neutral selection for any selectable `List`: the list keeps native selection, rows draw the tone |
 | `PrimaryButtonStyle` (`.buttonStyle(.primary)`) | `PrimaryButtonStyle.swift` | The one filled action on a screen and the default button of a sheet |
+| `OutlineButtonStyle` (`.buttonStyle(.outline)`) | `PrimaryButtonStyle.swift` | A second labelled action beside the filled one (Reprocess beside Copy) |
+| `MainHeader` | `MainHeader.swift` | The main window header: page title, search and More as icons, Start Meeting filled |
+| `TimelinePage` | `TimelinePage.swift` | Dictations, commands and meetings by day; one entry open at a time |
 | `.iconOnlyLabel(_:)` | `MeetingView.swift` | Inside `ViewThatFits`, drops a row of labelled actions to icons (title kept for VoiceOver) instead of clipping |
 | `MeetingNoteChip` | `MeetingCompanionComponents.swift` | A note the live meeting panel drew on (context cards, Ask answers) |
 | `.meetingPanelSurface()` | `MeetingCompanionComponents.swift` | Material on the panel radius with a hairline, for the live meeting panel and toast |
@@ -89,12 +94,15 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 - **Settings window:** a sidebar of pages in `SettingsTab.sidebarGroups` (General;
   Transcription, Models, Audio; Meetings, Shortcuts; Integrations, Permissions). The window
   title is the page title. `SettingsRouter.shared.show(_:)` selects a page.
-- **Main window:** follows Settings. The sidebar has the same untitled groups (Library, Modes,
-  Tools), `SidebarItem` rows and column width; the window title is the page title, with
-  no toolbar subtitle. Pages are `SettingsPage` forms (Dictation, Command, Vocabulary, Compare)
-  or a list and detail split (History, Meetings): list rows are one line of text plus
-  one muted metadata line, the detail has a `pageTitle` heading, one or two labelled actions and
-  an `ellipsis.circle` menu for the rest, and text on `CardSurface` cards.
+- **Main window:** no title bar band; the traffic lights sit over a 208 wide black sidebar.
+  The sidebar holds the Timeline filters (All, Dictations, Commands, Meetings) with counts,
+  then "Set up" (Dictation, Command, Vocabulary), with Settings at the bottom. Each page has
+  one `MainHeader` (52 tall, on the page surface, no divider). Compare Models, meeting detection
+  and Settings live in its More menu. The Timeline is a 680 wide column: the first day has a
+  large title, the day's counts and the engine with the template picker; later days a smaller
+  title over a hairline. Entries show time, three lines of text and one metadata line; the open
+  entry is a card with Copy (filled), Reprocess (outline) and a menu for Compare Models, View
+  Prompt and Show Audio. Dictation, Command and Vocabulary are `SettingsPage` forms.
 - **Meetings:** the list is grouped by day, each row a title plus one metadata line. The meeting
   page has a title, chips, attendees and speakers, then Notes / Transcript for finished
   meetings with notes.
@@ -117,14 +125,16 @@ TEST_RUNNER_WW_RENDER_DIR=/path/to/out xcodebuild -project WonderWhisper.xcodepr
 ```
 
 `renderMainWindow` (in the same suite) renders every main-window page at the default
-(1100 × 720) and minimum (780 × 500) sizes with made-up history and vocabulary,
+(1100 × 720) and minimum (780 × 500) sizes with made-up history, vocabulary and meetings,
 beside the Settings window. `renderOverlays` and `LiveMeetingRenderTests` render the floating overlays
 and each live meeting tab at its default and minimum sizes, with made-up data and no overlay
 controller running.
 
-`WW_RENDER_APPEARANCES=dark` (or `light`) limits the appearances. When screen capture access is
-already granted, window renders are window-server composites, so materials such as the sidebar
-show. They never ask for access. Keep output folders out of Git (`ui-audit/` is ignored).
+`WW_RENDER_APPEARANCES=dark` (or `light`) limits the appearances. Every render draws a
+borderless window placed far off every display and reads its view directly; nothing is
+activated, made key or captured from the screen, so renders have no title bar or traffic
+lights. Text in a sidebar uses `Palette` colours rather than vibrant `.primary`, which draws
+nothing off screen. Keep output folders out of Git (`ui-audit/` is ignored).
 
 ## Still to move onto the system
 

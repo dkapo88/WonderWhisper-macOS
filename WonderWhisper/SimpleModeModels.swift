@@ -24,35 +24,38 @@ enum SimplePromptKind: String, Codable, CaseIterable, Identifiable {
 }
 
 enum SimpleSidebarItem: String, CaseIterable, Identifiable {
+  /// The Timeline of everything. Keeps the raw value of the History page it replaced, so a
+  /// persisted History selection opens the Timeline.
   case history
+  case dictations
+  case commands
   case meetings
   case dictation
   case command
   case vocabulary
+  /// Reachable from the header's More menu, not the sidebar.
   case comparison
 
-  /// Sidebar groups, in display order. Configuration lives in the Settings window (Cmd+,);
-  /// the sidebar holds work surfaces only.
+  /// Sidebar groups, in display order: the Timeline filters, then the pages that set up each
+  /// mode. Configuration lives in the Settings window (Cmd+,).
   enum Group: String, CaseIterable, Identifiable {
-    case library
-    case modes
-    case tools
+    case activity
+    case setUp
 
     var id: String { rawValue }
 
-    var title: String {
+    /// A small heading over the group; nil for the first group.
+    var title: String? {
       switch self {
-      case .library: return "Library"
-      case .modes: return "Modes"
-      case .tools: return "Tools"
+      case .activity: return nil
+      case .setUp: return "Set up"
       }
     }
 
     var items: [SimpleSidebarItem] {
       switch self {
-      case .library: return [.history, .meetings]
-      case .modes: return [.dictation, .command]
-      case .tools: return [.vocabulary, .comparison]
+      case .activity: return [.history, .dictations, .commands, .meetings]
+      case .setUp: return [.dictation, .command, .vocabulary]
       }
     }
   }
@@ -63,23 +66,42 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
 
   var title: String {
     switch self {
+    case .history: return "All"
+    case .dictations: return "Dictations"
+    case .commands: return "Commands"
+    case .meetings: return "Meetings"
     case .dictation: return "Dictation"
     case .command: return "Command"
-    case .meetings: return "Meetings"
     case .vocabulary: return "Vocabulary"
-    case .history: return "History"
-    case .comparison: return "Compare"
+    case .comparison: return "Compare Models"
     }
+  }
+
+  /// The heading at the top of the page.
+  var pageTitle: String {
+    self == .history ? "All activity" : title
   }
 
   var systemImage: String {
     switch self {
-    case .dictation: return "mic"
-    case .command: return "wand.and.stars"
+    case .history: return "list.bullet.rectangle"
+    case .dictations: return "mic"
+    case .commands: return "wand.and.stars"
     case .meetings: return "person.2"
-    case .vocabulary: return "character.book.closed"
-    case .history: return "clock"
+    case .dictation: return "text.alignleft"
+    case .command: return "apple.terminal"
+    case .vocabulary: return "doc.text"
     case .comparison: return "square.split.2x1"
+    }
+  }
+
+  /// The Timeline filter this page shows, or nil for a page of its own.
+  var timelineFilter: TimelineFilter? {
+    switch self {
+    case .history: return .all
+    case .dictations: return .dictations
+    case .commands: return .commands
+    case .meetings, .dictation, .command, .vocabulary, .comparison: return nil
     }
   }
 }

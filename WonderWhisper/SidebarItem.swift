@@ -7,21 +7,35 @@ struct SidebarItem: View {
   let title: String
   let systemImage: String
   var isSelected = false
+  /// A count at the trailing edge (main window filters); nil shows none.
+  var count: Int?
 
-  init(_ title: String, systemImage: String, isSelected: Bool = false) {
+  init(_ title: String, systemImage: String, isSelected: Bool = false, count: Int? = nil) {
     self.title = title
     self.systemImage = systemImage
     self.isSelected = isSelected
+    self.count = count
   }
 
   var body: some View {
     Label {
-      Text(title)
-        .fontWeight(isSelected ? .semibold : .regular)
-        .foregroundStyle(.primary)
+      HStack(spacing: DesignTokens.Spacing.xSmall) {
+        // Token colours rather than the vibrant label colours, so the text reads the same on
+        // the black sidebar whatever material sits behind it.
+        Text(title)
+          .fontWeight(isSelected ? .semibold : .regular)
+          .foregroundStyle(DesignTokens.Palette.primary)
+        if let count {
+          Spacer(minLength: 0)
+          Text(count, format: .number)
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(DesignTokens.Palette.sidebarSymbol)
+        }
+      }
     } icon: {
       Image(systemName: systemImage)
-        .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(DesignTokens.Palette.sidebarSymbol))
+        .foregroundStyle(isSelected ? DesignTokens.Palette.primary : DesignTokens.Palette.sidebarSymbol)
     }
     .neutralRowBackground(
       isSelected: isSelected,

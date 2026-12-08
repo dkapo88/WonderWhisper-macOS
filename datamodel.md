@@ -120,6 +120,7 @@ erDiagram
         Double transcriptionSeconds "optional"
         Double llmSeconds "optional"
         Double totalSeconds "optional"
+        UUID promptID "optional"
     }
 ```
 
@@ -131,6 +132,7 @@ erDiagram
 - Focused text field contents
 - Performance metrics
 - LLM prompts used (for transparency)
+- `promptID`: the prompt the session ran with. The Timeline counts an entry as a command when it equals the Command prompt's ID; entries without it (saved before it existed) are dictations. Reprocessing keeps it.
 
 **Storage**: Files persisted in `~/Library/Application Support/HermesWhisper/History/`
 - `entries/` - JSON files (one per entry)
@@ -662,7 +664,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `simple.dictation.settings` | Data | Dictation prompt settings. On load, rules that exactly match an earlier default are upgraded once to the current default and saved; any other rules text is left as is |
 | `simple.command.settings` | Data | Command prompt settings |
 | `simple.dictation.promptTemplates` | Data | Custom dictation prompt templates |
-| `simple.sidebar.selection` | String | Selected sidebar item |
+| `simple.sidebar.selection` | String | Selected sidebar item. Defaults to `history` (the All Timeline); `dictations`, `commands` and `meetings` are the other Timeline filters |
 | `qa.meetings.forceFullRecovery` | Bool | Debug QA builds only (compiled out of Release): rebuild the whole meeting transcript from retained audio at Stop |
 | `qa.insertion.targetBundle` | String | Debug QA builds only (compiled out of Release): the only bundle id a QA build may paste into |
 | `qa.meetings.failSonioxAsyncRecovery` | Bool | Debug QA builds only (compiled out of Release): make Soniox async recovery fail so local recovery runs |

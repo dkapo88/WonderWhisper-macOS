@@ -308,7 +308,6 @@ final class DictationViewModel: ObservableObject {
         didSet { persistFavoriteOpenRouterModels() }
     }
 
-    @Published var hermesResponseWindowState: HermesResponseWindowState?
     @Published var hermesResponseWindowStates: [HermesResponseWindowState] = []
     @Published var beeperEnabled: Bool = AppConfig.defaults.object(forKey: "beeper.enabled") as? Bool ?? false {
         didSet {
@@ -450,7 +449,6 @@ final class DictationViewModel: ObservableObject {
     @Published var beeperIsSending: Bool = false
     @Published var beeperIsAwaitingResponse: Bool = false
     @Published var beeperLastSentText: String = ""
-    @Published var beeperLastPendingMessageID: String?
     @Published var beeperLastResponseText: String = ""
     @Published var beeperLastResponseSender: String = ""
 
@@ -505,8 +503,6 @@ final class DictationViewModel: ObservableObject {
     private var controller: DictationController!
     private var isApplyingPromptFromSelection = false
     private var providerUpdateTask: Task<Void, Never>?
-    private var selectedTextPromptOverride: PromptConfiguration?
-    private var selectedTextFallbackTaskID: UUID?
     private let beeperClient: BeeperAPIClient
     private var activeBeeperPromptID: UUID?
     private var beeperResponseMonitorTasks: [Task<Void, Never>] = []
@@ -599,7 +595,7 @@ final class DictationViewModel: ObservableObject {
         let legacyBasePrompt = AppConfig.defaults.string(forKey: "llm.userPrompt") ?? ""
 
         let keychain = KeychainService()
-        let http = GroqHTTPClient(apiKeyProvider: { keychain.getSecret(forKey: AppConfig.groqAPIKeyAlias) })
+        let http = MultipartHTTPClient(.groq, apiKeyProvider: { keychain.getSecret(forKey: AppConfig.groqAPIKeyAlias) })
 
         let activeTranscriptionModel = Self.voiceModel(
             for: simpleVoiceEngine,
@@ -671,7 +667,7 @@ final class DictationViewModel: ObservableObject {
             )
         } else if activeTranscriptionModel == AppConfig.defaultXAITranscriptionModel {
             transcriber = XAITranscriptionProvider(
-                client: XAIHTTPClient(apiKeyProvider: {
+                client: MultipartHTTPClient(.xai, apiKeyProvider: {
                     KeychainService().getSecret(forKey: AppConfig.xaiAPIKeyAlias)
                 })
             )
@@ -684,7 +680,7 @@ final class DictationViewModel: ObservableObject {
             )
         } else if CohereTranscriptionProvider.isCohereModel(activeTranscriptionModel) {
             transcriber = CohereTranscriptionProvider(
-                client: CohereHTTPClient(apiKeyProvider: {
+                client: MultipartHTTPClient(.cohere, apiKeyProvider: {
                     KeychainService().getSecret(forKey: AppConfig.cohereAPIKeyAlias)
                 })
             )
@@ -733,7 +729,7 @@ final class DictationViewModel: ObservableObject {
         // transcribe files) recovers from the always-on backup recording instead of
         // silently dropping the utterance. Degrades gracefully if no Groq key is set.
         let fileFallbackTranscriber = GroqTranscriptionProvider(
-            client: GroqHTTPClient(apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) })
+            client: MultipartHTTPClient(.groq, apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) })
         )
         controller = DictationController(
             recorder: recorder,
@@ -983,23 +979,10 @@ final class DictationViewModel: ObservableObject {
                 self.recordingStartInProgress = false
             }
 
-            // If we have a selected text prompt override, ensure providers are updated before LLM processing
-            if selectedTextPromptOverride != nil {
-                await MainActor.run {
-                    // Temporarily apply the selected text prompt to ensure providers use it
-                    if let override = self.selectedTextPromptOverride {
-                        self.applySelectedTextPromptOverride(override)
-                    }
-                }
-                await updateProvidersWithSelectedTextOverride()
-            }
 
             let prompt = await MainActor.run { self.userPrompt }
             let activePrompt = await MainActor.run { self.prompts.first(where: { $0.id == self.selectedPromptID }) }
             await controller.finish(userPrompt: prompt, activePrompt: activePrompt)
-
-            // Restore original prompt if we had a selected text override
-            await restoreOriginalPromptIfNeeded()
         }
     }
 
@@ -1025,9 +1008,6 @@ final class DictationViewModel: ObservableObject {
             if cancelNow, !wasStopping {
                 dictationSessions.finished(session: session)
             }
-
-            // Restore original prompt if we had a selected text override
-            await restoreOriginalPromptIfNeeded()
         }
     }
 
@@ -1071,10 +1051,6 @@ final class DictationViewModel: ObservableObject {
             configuration: configuration
         )
         let started = await controller.currentState() == .recording
-        if started {
-            // Fast AX-only selected-text check, while recording.
-            await checkAndStoreSelectedTextPromptFast()
-        }
         persistPromptLibrary()
         recordingStartInProgress = false
 
@@ -1119,11 +1095,6 @@ final class DictationViewModel: ObservableObject {
         recordingStartTimestamp = nil
         recordingStartInProgress = false
 
-        // A selected-text prompt override applies to this stop.
-        if let override = selectedTextPromptOverride {
-            applySelectedTextPromptOverride(override)
-            await updateProvidersWithSelectedTextOverride()
-        }
         let activePrompt = prompts.first { $0.id == promptID }
         await controller.finish(
             userPrompt: userPrompt,
@@ -1134,7 +1105,6 @@ final class DictationViewModel: ObservableObject {
             }
         )
         disarmEscapeAfterTail()
-        await restoreOriginalPromptIfNeeded()
         dictationSessions.finished(session: session)
     }
 
@@ -1624,100 +1594,6 @@ final class DictationViewModel: ObservableObject {
 
     // MARK: - Prompt management
 
-    func addPrompt() {
-        let baseName = "Prompt"
-        var counter = 1
-        var candidate = "\(baseName) \(counter)"
-        let existingNames = Set(prompts.map { $0.name.lowercased() })
-        while existingNames.contains(candidate.lowercased()) {
-            counter += 1
-            candidate = "\(baseName) \(counter)"
-        }
-        let newPrompt = PromptConfiguration(name: candidate, systemPrompt: AppConfig.defaultSystemPromptTemplate, userPrompt: "")
-        prompts.append(newPrompt)
-        selectedPromptID = newPrompt.id
-    }
-
-    func deletePrompt(id: UUID) {
-        guard prompts.count > 1 else { return }
-        if let idx = prompts.firstIndex(where: { $0.id == id }) {
-            prompts.remove(at: idx)
-            if selectedPromptID == id {
-                selectedPromptID = prompts.first?.id
-            }
-        }
-    }
-
-    func clearConversationHistory(for promptID: UUID) {
-        Task {
-            await controller.clearConversationHistory(for: promptID)
-        }
-    }
-
-    func updatePrompt(_ updated: PromptConfiguration) {
-        guard let idx = prompts.firstIndex(where: { $0.id == updated.id }) else { return }
-        prompts[idx] = updated
-        if updated.id == selectedPromptID {
-            systemPrompt = updated.systemPrompt
-            userPrompt = updated.userPrompt
-        }
-    }
-
-    func movePrompt(id: UUID, to destinationIndex: Int) {
-        guard let currentIndex = prompts.firstIndex(where: { $0.id == id }) else { return }
-        let prompt = prompts.remove(at: currentIndex)
-        let targetIndex = max(0, min(destinationIndex, prompts.count))
-        prompts.insert(prompt, at: targetIndex)
-    }
-
-    func renamePrompt(id: UUID, to newName: String) {
-        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return }
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if prompts[idx].name == trimmed { return }
-        var updated = prompts[idx]
-        updated.name = trimmed
-        prompts[idx] = updated
-    }
-
-    func updateShortcut(for id: UUID, to shortcut: HotkeyManager.Shortcut?) {
-        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return }
-        var updated = prompts[idx]
-        updated.shortcut = shortcut
-        if shortcut != nil { updated.selection = nil }
-        var newPrompts = prompts
-        newPrompts[idx] = updated
-
-        if let shortcut {
-            for i in newPrompts.indices where i != idx {
-                if newPrompts[i].shortcut == shortcut {
-                    newPrompts[i].shortcut = nil
-                }
-            }
-        }
-
-        prompts = newPrompts
-    }
-
-    func updateSelection(for id: UUID, to selection: HotkeyManager.Selection?) {
-        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return }
-        var updated = prompts[idx]
-        updated.selection = selection
-        if selection != nil { updated.shortcut = nil }
-        var newPrompts = prompts
-        newPrompts[idx] = updated
-
-        if let selection {
-            for i in newPrompts.indices where i != idx {
-                if newPrompts[i].selection == selection {
-                    newPrompts[i].selection = nil
-                }
-            }
-        }
-
-        prompts = newPrompts
-    }
-
     func resolvedOpenRouterRouting(for prompt: PromptConfiguration?) -> String {
         if let override = prompt?.openrouterRoutingOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty {
             return override
@@ -1725,207 +1601,8 @@ final class DictationViewModel: ObservableObject {
         return openrouterRouting
     }
 
-    func updateOpenRouterRoutingOverride(for id: UUID, to routing: String?) {
-        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return }
-        var updated = prompts[idx]
-        updated.openrouterRoutingOverride = routing
-        prompts[idx] = updated
-        if updated.id == selectedPromptID {
-            updateProviders()
-        }
-    }
-
     func resolvedOpenRouterReasoning(for prompt: PromptConfiguration?) -> OpenRouterReasoningMode {
         prompt?.openrouterReasoningOverride ?? openrouterReasoning
-    }
-
-    func updateOpenRouterReasoningOverride(for id: UUID, to reasoning: OpenRouterReasoningMode?) {
-        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return }
-        var updated = prompts[idx]
-        updated.openrouterReasoningOverride = reasoning
-        prompts[idx] = updated
-        if updated.id == selectedPromptID {
-            updateProviders()
-        }
-    }
-
-    func updateVoiceOverride(for id: UUID, model overrideModel: String?, language overrideLanguage: String?) {
-        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return }
-        let normalizedModel = overrideModel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedLanguage = overrideLanguage?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let modelValue = (normalizedModel?.isEmpty ?? true) ? nil : normalizedModel
-        let languageValue = (normalizedLanguage?.isEmpty ?? true) ? nil : normalizedLanguage
-        var updated = prompts[idx]
-        if updated.voiceModelOverride == modelValue && updated.voiceLanguageOverride == languageValue {
-            return
-        }
-        updated.voiceModelOverride = modelValue
-        updated.voiceLanguageOverride = languageValue
-        prompts[idx] = updated
-        if updated.id == selectedPromptID {
-            updateProviders()
-        }
-    }
-
-    func updateScreenContextOverride(for id: UUID, to override: Bool?) {
-        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return }
-        var updated = prompts[idx]
-        if updated.screenContextOverride == override {
-            return
-        }
-        updated.screenContextOverride = override
-        if override == false {
-            updated.screenContextCaptureOverride = nil
-        }
-        prompts[idx] = updated
-        if updated.id == selectedPromptID {
-            updateProviders()
-        }
-    }
-
-    func updateClipboardContextOverride(for id: UUID, to override: Bool?) {
-        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return }
-        var updated = prompts[idx]
-        if updated.clipboardContextOverride == override {
-            return
-        }
-        updated.clipboardContextOverride = override
-        prompts[idx] = updated
-        if updated.id == selectedPromptID {
-            updateProviders()
-        }
-    }
-
-    func updateScreenContextCaptureOverride(for id: UUID, to override: ScreenContextCaptureMode?) {
-        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return }
-        var updated = prompts[idx]
-        if updated.screenContextCaptureOverride == override {
-            return
-        }
-        updated.screenContextCaptureOverride = override
-        prompts[idx] = updated
-        if updated.id == selectedPromptID {
-            updateProviders()
-        }
-    }
-
-    func selectPrompt(id: UUID) {
-        guard prompts.contains(where: { $0.id == id }) else { return }
-        selectedPromptID = id
-    }
-
-    func getSelectedTextPrompt() -> PromptConfiguration? {
-        return prompts.first(where: { $0.triggerOnSelectedText })
-    }
-
-    func updateTriggerOnSelectedText(for id: UUID, to enabled: Bool) {
-        guard let idx = prompts.firstIndex(where: { $0.id == id }) else { return }
-
-        var newPrompts = prompts
-
-        if enabled {
-            // First, clear the flag from all other prompts to maintain exclusivity
-            for i in newPrompts.indices {
-                newPrompts[i].triggerOnSelectedText = false
-            }
-        }
-
-        // Set the flag for the target prompt
-        newPrompts[idx].triggerOnSelectedText = enabled
-
-        prompts = newPrompts
-    }
-
-    private func restoreOriginalPromptIfNeeded() async {
-        if selectedTextPromptOverride != nil {
-            selectedTextPromptOverride = nil
-
-            // Restore the originally selected prompt
-            await MainActor.run {
-                if let originalPrompt = self.prompts.prompt(withID: self.selectedPromptID) ?? self.prompts.first {
-                    self.isApplyingPromptFromSelection = true
-                    self.systemPrompt = originalPrompt.systemPrompt
-                    self.userPrompt = originalPrompt.userPrompt
-                    self.isApplyingPromptFromSelection = false
-                }
-            }
-            updateProviders()
-        }
-    }
-
-    private func applySelectedTextPromptOverride(_ prompt: PromptConfiguration) {
-        selectedTextPromptOverride = prompt
-        isApplyingPromptFromSelection = true
-        systemPrompt = prompt.systemPrompt
-        userPrompt = prompt.userPrompt
-        isApplyingPromptFromSelection = false
-    }
-
-    private func clearSelectedTextFallbackTask(id: UUID) {
-        if selectedTextFallbackTaskID == id {
-            selectedTextFallbackTaskID = nil
-        }
-    }
-
-    private func checkAndStoreSelectedTextPromptFast() async {
-        let screenContext = ScreenContextService()
-
-        // Fast AX-only check (no 600ms pasteboard fallback)
-        let selectedText = screenContext.selectedTextFast()
-        let hasSelectedText = !(selectedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-
-        if hasSelectedText, let selectedTextPrompt = getSelectedTextPrompt() {
-            // Store override WITHOUT calling updateProviders() to avoid restart
-            applySelectedTextPromptOverride(selectedTextPrompt)
-            selectedTextFallbackTaskID = nil
-        } else {
-            selectedTextPromptOverride = nil
-
-            // Kick off slower fallback without delaying recording start
-            let taskID = UUID()
-            selectedTextFallbackTaskID = taskID
-
-            Task.detached(priority: .utility) { [weak self] in
-                let screenContext = ScreenContextService()
-                let fallbackText = screenContext.selectedText()
-                let trimmed = fallbackText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-                guard !trimmed.isEmpty else {
-                    await MainActor.run { self?.clearSelectedTextFallbackTask(id: taskID) }
-                    return
-                }
-
-                guard let self else {
-                    await MainActor.run { self?.clearSelectedTextFallbackTask(id: taskID) }
-                    return
-                }
-
-                // Ensure this result is still relevant for the latest request
-                guard await self.selectedTextFallbackTaskID == taskID else {
-                    await MainActor.run { self.clearSelectedTextFallbackTask(id: taskID) }
-                    return
-                }
-
-                // Don't override if we already have a selected text prompt override from fast detection
-                guard await self.selectedTextPromptOverride == nil else {
-                    await MainActor.run { self.clearSelectedTextFallbackTask(id: taskID) }
-                    return
-                }
-
-                guard let selectedTextPrompt = await self.getSelectedTextPrompt() else {
-                    await MainActor.run { self.clearSelectedTextFallbackTask(id: taskID) }
-                    return
-                }
-
-                guard await self.isRecording else {
-                    await MainActor.run { self.clearSelectedTextFallbackTask(id: taskID) }
-                    return
-                }
-
-                await self.applySelectedTextPromptOverride(selectedTextPrompt)
-                await MainActor.run { self.clearSelectedTextFallbackTask(id: taskID) }
-            }
-        }
     }
 
     private func persistAndUpdate() {
@@ -1958,13 +1635,6 @@ final class DictationViewModel: ObservableObject {
         case .dictation: return simpleDictationSettings
         case .command: return simpleCommandSettings
         }
-    }
-
-    private func withSimpleSidebarSyncSuppressed(_ action: () -> Void) {
-        let previous = suppressSimpleSidebarSync
-        suppressSimpleSidebarSync = true
-        action()
-        suppressSimpleSidebarSync = previous
     }
 
     /// Editable form: an emptied Header, Rules or Footer stays empty (issue #42). Defaults are
@@ -2146,21 +1816,6 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    func addCustomSimpleModel(id: String) {
-        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if simpleCustomModels.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) { return }
-        simpleCustomModels.append(trimmed)
-        simpleSelectedModel = trimmed
-    }
-
-    func removeCustomSimpleModel(id: String) {
-        simpleCustomModels.removeAll { $0.caseInsensitiveCompare(id) == .orderedSame }
-        if simpleSelectedModel.caseInsensitiveCompare(id) == .orderedSame {
-            simpleSelectedModel = SimpleModeDefaults.defaultModelID
-        }
-    }
-    
     func addFavoriteOpenRouterModel(id: String, name: String) {
         guard !favoriteOpenRouterModels.contains(where: { $0.id.lowercased() == id.lowercased() }) else { return }
         let favorite = FavoriteOpenRouterModel(id: id, name: name)
@@ -2398,7 +2053,7 @@ final class DictationViewModel: ObservableObject {
         switch item {
         case .dictation: return .dictation
         case .command: return .command
-        case .vocabulary, .history, .comparison, .meetings:
+        case .vocabulary, .history, .dictations, .commands, .comparison, .meetings:
             return nil
         }
     }
@@ -2769,7 +2424,6 @@ final class DictationViewModel: ObservableObject {
                     sessionID: sessionID,
                     newerCount: accumulator.count
                 )
-                syncCurrentHermesResponseWindowState(sessionID: sessionID)
                 return
             }
 
@@ -2834,7 +2488,6 @@ final class DictationViewModel: ObservableObject {
             isHTML: false,
             newerCount: 0
         )
-        syncCurrentHermesResponseWindowState(sessionID: sessionID)
         beeperLastResponseText = latest.displayText
         beeperLastResponseSender = sender
         beeperIsAwaitingResponse = false
@@ -2844,11 +2497,6 @@ final class DictationViewModel: ObservableObject {
         AppLog.dictation.log(
             "Beeper response coalesced chat=\(latest.chatID, privacy: .public) id=\(latest.id, privacy: .public)"
         )
-    }
-
-    private func syncCurrentHermesResponseWindowState(sessionID: UUID) {
-        guard hermesResponseWindowState?.id == sessionID else { return }
-        hermesResponseWindowState = hermesResponseWindowStates.first { $0.id == sessionID }
     }
 
     /// `Open Beeper` on the status line. Plain app launch — a chat deep link is not worth
@@ -2946,7 +2594,6 @@ final class DictationViewModel: ObservableObject {
             hermesResponseWindowStates,
             sessionID: responseWindowID
         )
-        syncCurrentHermesResponseWindowState(sessionID: responseWindowID)
     }
 
     private func beginBeeperRecording(promptID: UUID, trigger: DictationTriggerTimes? = nil) async {
@@ -3028,7 +2675,6 @@ final class DictationViewModel: ObservableObject {
             await MainActor.run {
                 self.activeBeeperPromptID = nil
             }
-            await restoreOriginalPromptIfNeeded()
             await submitBeeperTurn(result)
         } catch {
             AppLog.dictation.error("Beeper finish failed: \(error.localizedDescription, privacy: .public)")
@@ -3038,7 +2684,6 @@ final class DictationViewModel: ObservableObject {
                 self.beeperConnectionSucceeded = false
                 self.settingsNotice = self.beeperConnectionStatus
             }
-            await restoreOriginalPromptIfNeeded()
         }
     }
 
@@ -3068,7 +2713,6 @@ final class DictationViewModel: ObservableObject {
                 hermesResponseWindowStates,
                 sessionID: responseWindowIDToDismiss
             )
-            syncCurrentHermesResponseWindowState(sessionID: responseWindowIDToDismiss)
         }
 
         beeperIsSending = true
@@ -3112,7 +2756,6 @@ final class DictationViewModel: ObservableObject {
             )
             beeperResponseWindowIDForActiveRecording = nil
             beeperLastSentText = outboundText
-            beeperLastPendingMessageID = response.pendingMessageID
             AppLog.dictation.log(
                 "Beeper send succeeded pending=\(response.pendingMessageID, privacy: .public)"
             )
@@ -3199,7 +2842,7 @@ final class DictationViewModel: ObservableObject {
                 ensureBeeperResponseMonitorRunning()
             }
 
-            let response = try await beeperClient.send(
+            _ = try await beeperClient.send(
                 text: trimmed,
                 replyToMessageID: target.messageID,
                 settings: settings
@@ -3210,7 +2853,6 @@ final class DictationViewModel: ObservableObject {
                 chatID: target.chatID
             )
             beeperLastSentText = trimmed
-            beeperLastPendingMessageID = response.pendingMessageID
             beeperConnectionStatus = beeperResponseMonitoringEnabled
                 ? "Sent to Beeper. Watching for response..."
                 : "Sent to Beeper."
@@ -3623,7 +3265,6 @@ final class DictationViewModel: ObservableObject {
         } else {
             hermesResponseWindowStates.append(state)
         }
-        hermesResponseWindowState = state
         focusedHermesResponseSessionID = sessionID
     }
 
@@ -3679,9 +3320,6 @@ final class DictationViewModel: ObservableObject {
         responseWindowDraftSessionIDs.remove(sessionID)
         if beeperResponseWindowIDForActiveRecording == sessionID {
             beeperResponseWindowIDForActiveRecording = nil
-        }
-        if hermesResponseWindowState?.id == sessionID {
-            hermesResponseWindowState = hermesResponseWindowStates.last
         }
         if focusedHermesResponseSessionID == sessionID {
             focusedHermesResponseSessionID = hermesResponseWindowStates.last?.id
@@ -3752,7 +3390,6 @@ final class DictationViewModel: ObservableObject {
                 hermesResponseWindowStates,
                 sessionID: responseWindowID
             )
-            syncCurrentHermesResponseWindowState(sessionID: responseWindowID)
         }
         if cancelContext {
             clearBeeperContextCapture(cancel: true)
@@ -3844,20 +3481,9 @@ final class DictationViewModel: ObservableObject {
                     self.recordingStartInProgress = false
                 }
 
-                // If we have a selected text prompt override, ensure providers are updated before LLM processing
-                if selectedTextPromptOverride != nil {
-                    await MainActor.run {
-                        // Temporarily apply the selected text prompt to ensure providers use it
-                        if let override = self.selectedTextPromptOverride {
-                            self.applySelectedTextPromptOverride(override)
-                        }
-                    }
-                    await updateProvidersWithSelectedTextOverride()
-                }
 
                 let promptText = await MainActor.run { self.userPrompt }
                 await controller.finish(userPrompt: promptText, trigger: trigger)
-                await restoreOriginalPromptIfNeeded()
 
             default:
                 break
@@ -3879,21 +3505,10 @@ final class DictationViewModel: ObservableObject {
                         self.recordingStartInProgress = false
                     }
 
-                    // If we have a selected text prompt override, ensure providers are updated before LLM processing
-                    if selectedTextPromptOverride != nil {
-                        await MainActor.run {
-                            // Temporarily apply the selected text prompt to ensure providers use it
-                            if let override = self.selectedTextPromptOverride {
-                                self.applySelectedTextPromptOverride(override)
-                            }
-                        }
-                        await updateProvidersWithSelectedTextOverride()
-                    }
 
                     let promptText = await MainActor.run { self.userPrompt }
                     let activePrompt = await MainActor.run { self.prompts.first(where: { $0.id == id }) }
                     await controller.finish(userPrompt: promptText, activePrompt: activePrompt, trigger: trigger)
-                    await restoreOriginalPromptIfNeeded()
                 }
             }
         }
@@ -4092,35 +3707,6 @@ final class DictationViewModel: ObservableObject {
         Task { await controller.insert(text) }
     }
 
-    private func updateProvidersWithSelectedTextOverride() async {
-        // Cancel any existing timer and task
-        providerUpdateTimer?.invalidate()
-        providerUpdateTimer = nil
-        providerUpdateTask?.cancel()
-
-        // Use the selected text prompt override for this session, and wait for it so the stop
-        // that follows processes with the override applied. It replaces the transcriber only
-        // when the prompt names its own voice model.
-        let prompt = selectedTextPromptOverride
-        let configuration = makeConfiguration(using: prompt)
-        let replacingTranscriber = prompt?.voiceModelOverride?
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        // A language the prompt sets itself still applies when the session keeps its model.
-        let hasLanguageOverride = prompt?.voiceLanguageOverride?
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        let languageOverride = hasLanguageOverride ? configuration.transcriberSettings.language : nil
-        let task = Task {
-            guard !Task.isCancelled else { return }
-            await controller.applySessionOverride(
-                configuration,
-                replacingTranscriber: replacingTranscriber,
-                languageOverride: languageOverride
-            )
-        }
-        providerUpdateTask = task
-        await task.value
-    }
-
     // MARK: - Provider Cache Management
 
     private func getCachedTranscriptionProvider(for model: String) -> TranscriptionProvider? {
@@ -4139,7 +3725,7 @@ final class DictationViewModel: ObservableObject {
         } else if model == "groq-streaming" {
             // Keep the existing engine identifier for settings compatibility, but use
             // Groq's stable file upload path. Soniox is the real-time streaming engine.
-            provider = GroqTranscriptionProvider(client: GroqHTTPClient(apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) }))
+            provider = GroqTranscriptionProvider(client: MultipartHTTPClient(.groq, apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) }))
         } else if model == "soniox-streaming" {
             let sonioxProvider = SonioxStreamingProvider(
                 apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.sonioxAPIKeyAlias) },
@@ -4176,18 +3762,18 @@ final class DictationViewModel: ObservableObject {
             provider = xaiStreamingProvider
         } else if model == AppConfig.defaultXAITranscriptionModel {
             provider = XAITranscriptionProvider(
-                client: XAIHTTPClient(apiKeyProvider: {
+                client: MultipartHTTPClient(.xai, apiKeyProvider: {
                     KeychainService().getSecret(forKey: AppConfig.xaiAPIKeyAlias)
                 })
             )
         } else if CohereTranscriptionProvider.isCohereModel(model) {
             provider = CohereTranscriptionProvider(
-                client: CohereHTTPClient(apiKeyProvider: {
+                client: MultipartHTTPClient(.cohere, apiKeyProvider: {
                     KeychainService().getSecret(forKey: AppConfig.cohereAPIKeyAlias)
                 })
             )
         } else {
-            provider = GroqTranscriptionProvider(client: GroqHTTPClient(apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) }))
+            provider = GroqTranscriptionProvider(client: MultipartHTTPClient(.groq, apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.groqAPIKeyAlias) }))
         }
 
         transcriptionProviderCache[model] = provider
@@ -4359,8 +3945,9 @@ private extension DictationViewModel {
     }
 
     static func loadSimpleSidebarSelection() -> SimpleSidebarItem {
-        let raw = AppConfig.defaults.string(forKey: SimpleDefaultsKey.sidebar) ?? SimpleSidebarItem.dictation.rawValue
-        return SimpleSidebarItem(rawValue: raw) ?? .dictation
+        // A new install opens on the Timeline; a saved page is kept.
+        let raw = AppConfig.defaults.string(forKey: SimpleDefaultsKey.sidebar) ?? SimpleSidebarItem.history.rawValue
+        return SimpleSidebarItem(rawValue: raw) ?? .history
     }
 
     static func loadBeeperSelection() -> HotkeyManager.Selection? {

@@ -133,7 +133,8 @@ struct CohereTranscriptionProviderTests {
   private static func provider(stub: CohereStub, key: String? = "co-test-key") -> CohereTranscriptionProvider {
     CohereStubProtocol.install(stub)
     return CohereTranscriptionProvider(
-      client: CohereHTTPClient(
+      client: MultipartHTTPClient(
+        .cohere,
         apiKeyProvider: { key },
         session: CohereStubProtocol.session(),
         retryBaseDelay: 0.001
