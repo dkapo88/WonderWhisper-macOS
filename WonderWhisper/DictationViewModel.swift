@@ -308,199 +308,8 @@ final class DictationViewModel: ObservableObject {
         didSet { persistFavoriteOpenRouterModels() }
     }
 
-    @Published var hermesAgentEnabled: Bool = AppConfig.defaults.object(forKey: "hermes.agent.enabled") as? Bool ?? false {
-        didSet {
-            AppConfig.defaults.set(hermesAgentEnabled, forKey: "hermes.agent.enabled")
-            refreshPromptHotkeys()
-            updateClipboardMonitorEnabled()
-        }
-    }
-    @Published var hermesBaseURLString: String = AppConfig.defaults.string(forKey: "hermes.api.baseURL") ?? AppConfig.defaultHermesBaseURLString {
-        didSet { AppConfig.defaults.set(hermesBaseURLString, forKey: "hermes.api.baseURL") }
-    }
-    @Published var hermesConversationName: String = AppConfig.defaults.string(forKey: "hermes.conversation.name") ?? AppConfig.defaultHermesConversationName {
-        didSet { AppConfig.defaults.set(hermesConversationName, forKey: "hermes.conversation.name") }
-    }
-    @Published var hermesModel: String = AppConfig.defaults.string(forKey: "hermes.model") ?? AppConfig.defaultHermesModel {
-        didSet { AppConfig.defaults.set(hermesModel, forKey: "hermes.model") }
-    }
-    @Published var hermesProfileName: String = AppConfig.defaults.string(forKey: "hermes.profile.name") ?? "" {
-        didSet { AppConfig.defaults.set(hermesProfileName, forKey: "hermes.profile.name") }
-    }
-    @Published var hermesTimeoutSeconds: Double = {
-        let value = AppConfig.defaults.object(forKey: "hermes.timeout") as? Double
-            ?? HermesAgentSettings.defaultTimeout
-        return HermesAgentSettings.clampedTimeout(value)
-    }() {
-        didSet {
-            AppConfig.defaults.set(
-                HermesAgentSettings.clampedTimeout(hermesTimeoutSeconds),
-                forKey: "hermes.timeout"
-            )
-        }
-    }
-    @Published var hermesSelection: HotkeyManager.Selection? = DictationViewModel.loadHermesSelection() {
-        didSet {
-            persistHermesSelection()
-            refreshPromptHotkeys()
-        }
-    }
-    @Published var hermesScreenContextEnabled: Bool = {
-        let key = SimpleDefaultsKey.hermesScreenContextEnabled
-        return AppConfig.defaults.object(forKey: key) as? Bool ?? true
-    }() {
-        didSet {
-            AppConfig.defaults.set(
-                hermesScreenContextEnabled,
-                forKey: SimpleDefaultsKey.hermesScreenContextEnabled
-            )
-        }
-    }
-    @Published var hermesScreenshotEnabled: Bool = {
-        let key = SimpleDefaultsKey.hermesScreenshotEnabled
-        return AppConfig.defaults.object(forKey: key) as? Bool ?? true
-    }() {
-        didSet {
-            AppConfig.defaults.set(
-                hermesScreenshotEnabled,
-                forKey: SimpleDefaultsKey.hermesScreenshotEnabled
-            )
-        }
-    }
-    @Published var hermesClipboardContextEnabled: Bool = {
-        let key = SimpleDefaultsKey.hermesClipboardContextEnabled
-        return AppConfig.defaults.object(forKey: key) as? Bool ?? true
-    }() {
-        didSet {
-            AppConfig.defaults.set(
-                hermesClipboardContextEnabled,
-                forKey: SimpleDefaultsKey.hermesClipboardContextEnabled
-            )
-            updateClipboardMonitorEnabled()
-        }
-    }
-    @Published var hermesClipboardTimeoutSeconds: Double = {
-        let key = SimpleDefaultsKey.hermesClipboardTimeoutSeconds
-        let value = AppConfig.defaults.object(forKey: key) as? Double
-            ?? HermesClipboardContextPolicy.defaultRetentionWindow
-        return HermesClipboardContextPolicy.clampedRetentionWindow(value)
-    }() {
-        didSet {
-            let clamped = HermesClipboardContextPolicy.clampedRetentionWindow(
-                hermesClipboardTimeoutSeconds
-            )
-            AppConfig.defaults.set(clamped, forKey: SimpleDefaultsKey.hermesClipboardTimeoutSeconds)
-            if clamped != hermesClipboardTimeoutSeconds {
-                hermesClipboardTimeoutSeconds = clamped
-            }
-        }
-    }
-    @Published var hermesPostProcessingEnabled: Bool = {
-        let key = SimpleDefaultsKey.hermesPostProcessingEnabled
-        return AppConfig.defaults.object(forKey: key) as? Bool ?? true
-    }() {
-        didSet {
-            AppConfig.defaults.set(
-                hermesPostProcessingEnabled,
-                forKey: SimpleDefaultsKey.hermesPostProcessingEnabled
-            )
-        }
-    }
-    @Published var hermesConnectionStatus: String?
-    @Published var hermesConnectionSucceeded: Bool?
     @Published var hermesResponseWindowState: HermesResponseWindowState?
     @Published var hermesResponseWindowStates: [HermesResponseWindowState] = []
-    @Published var hermesIsSending: Bool = false
-    @Published private(set) var hermesPendingResponseCount: Int = 0
-    @Published var hermesChatMessages: [HermesChatMessage] = []
-    @Published var hermesSessions: [HermesChatSession] = []
-    @Published var selectedHermesSessionID: UUID? {
-        didSet { updateHermesChatProjection() }
-    }
-    @Published var codexEnabled: Bool =
-        AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexEnabled) as? Bool ?? false {
-        didSet {
-            AppConfig.defaults.set(codexEnabled, forKey: SimpleDefaultsKey.codexEnabled)
-            refreshPromptHotkeys()
-            updateClipboardMonitorEnabled()
-            refreshCodexMonitor()
-        }
-    }
-    @Published var codexRootFolder: String =
-        AppConfig.defaults.string(forKey: SimpleDefaultsKey.codexRootFolder)
-        ?? CodexTaskDirectory.defaultRoot {
-        didSet {
-            AppConfig.defaults.set(codexRootFolder, forKey: SimpleDefaultsKey.codexRootFolder)
-        }
-    }
-    @Published var codexSelection: HotkeyManager.Selection? =
-        DictationViewModel.loadCodexSelection() {
-        didSet {
-            persistCodexSelection()
-            refreshPromptHotkeys()
-        }
-    }
-    @Published var codexPinNewTasks: Bool =
-        AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexPinNewTasks) as? Bool ?? true {
-        didSet {
-            AppConfig.defaults.set(codexPinNewTasks, forKey: SimpleDefaultsKey.codexPinNewTasks)
-        }
-    }
-    @Published var codexMonitorProjectlessTasks: Bool =
-        AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexMonitorProjectlessTasks)
-        as? Bool ?? true {
-        didSet {
-            AppConfig.defaults.set(
-                codexMonitorProjectlessTasks,
-                forKey: SimpleDefaultsKey.codexMonitorProjectlessTasks
-            )
-            refreshCodexMonitor()
-        }
-    }
-    @Published var codexPostProcessingEnabled: Bool =
-        AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexPostProcessingEnabled)
-        as? Bool ?? true {
-        didSet {
-            AppConfig.defaults.set(
-                codexPostProcessingEnabled,
-                forKey: SimpleDefaultsKey.codexPostProcessingEnabled
-            )
-        }
-    }
-    @Published var codexClipboardContextEnabled: Bool =
-        AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexClipboardContextEnabled)
-        as? Bool ?? true {
-        didSet {
-            AppConfig.defaults.set(
-                codexClipboardContextEnabled,
-                forKey: SimpleDefaultsKey.codexClipboardContextEnabled
-            )
-            updateClipboardMonitorEnabled()
-        }
-    }
-    @Published var codexClipboardTimeoutSeconds: Double = {
-        let value = AppConfig.defaults.object(
-            forKey: SimpleDefaultsKey.codexClipboardTimeoutSeconds
-        ) as? Double ?? HermesClipboardContextPolicy.defaultRetentionWindow
-        return HermesClipboardContextPolicy.clampedRetentionWindow(value)
-    }() {
-        didSet {
-            let clamped = HermesClipboardContextPolicy.clampedRetentionWindow(
-                codexClipboardTimeoutSeconds
-            )
-            if clamped != codexClipboardTimeoutSeconds {
-                codexClipboardTimeoutSeconds = clamped
-                return
-            }
-            AppConfig.defaults.set(
-                clamped,
-                forKey: SimpleDefaultsKey.codexClipboardTimeoutSeconds
-            )
-        }
-    }
-    @Published var codexConnectionStatus: String?
-    @Published var codexConnectionSucceeded: Bool?
-    @Published var codexIsSending: Bool = false
     @Published var beeperEnabled: Bool = AppConfig.defaults.object(forKey: "beeper.enabled") as? Bool ?? false {
         didSet {
             AppConfig.defaults.set(beeperEnabled, forKey: "beeper.enabled")
@@ -692,40 +501,17 @@ final class DictationViewModel: ObservableObject {
     let history = HistoryStore()
     /// iCloud sync of history and meetings (opt-in; inert unless turned on in Settings › General).
     lazy var recordSync = RecordSyncService(history: history, meetings: meetingCoordinator)
-    private let hermesSessionStore = HermesSessionStore()
     private let promptHotkeyManager = PromptHotkeyManager()
     private var controller: DictationController!
     private var isApplyingPromptFromSelection = false
     private var providerUpdateTask: Task<Void, Never>?
     private var selectedTextPromptOverride: PromptConfiguration?
     private var selectedTextFallbackTaskID: UUID?
-    private lazy var hermesClient = HermesAgentAPIClient(
-        apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.hermesAPIKeyAlias) }
-    )
     private let beeperClient: BeeperAPIClient
-    private let codexClient = CodexAppServerClient()
-    private let codexDesktopClient = CodexDesktopIPCClient()
-    private var activeHermesPromptID: UUID?
-    private var activeHermesRecordingSessionID: UUID?
     private var activeBeeperPromptID: UUID?
-    private var activeCodexPromptID: UUID?
-    private var activeCodexThreadID: String?
-    private var activeCodexResponseWindowID: UUID?
     private var beeperResponseMonitorTasks: [Task<Void, Never>] = []
-    private var codexMonitorTask: Task<Void, Never>?
     private var focusedHermesResponseSessionID: UUID?
-    private var hermesInFlightSessionIDs: Set<UUID> = []
-    private var hermesActiveRequestIDs: [UUID: UUID] = [:]
-    private var hermesTitleRequestIDs: [UUID: UUID] = [:]
-    private var hermesScreenshotTask: Task<ScreenCaptureSnapshot?, Never>?
-    private var hermesClipboardTask: Task<String?, Never>?
     private var beeperClipboardTask: Task<String?, Never>?
-    private var codexClipboardTask: Task<String?, Never>?
-    private var codexResponseWindowTargets: [UUID: String] = [:]
-    private var codexSeenAgentMessageIDs: Set<String> = []
-    private var codexKnownThreadUpdates: [String: Date] = [:]
-    private var codexInFlightThreadIDs: Set<String> = []
-    private var codexOwnedThreadIDs: Set<String> = DictationViewModel.loadCodexOwnedThreadIDs()
     private struct BeeperReplyTarget {
         let chatID: String
         let messageID: String
@@ -1013,16 +799,8 @@ final class DictationViewModel: ObservableObject {
         }
         refreshPromptHotkeys()
         refreshBeeperResponseMonitor()
-        refreshCodexMonitor()
 
         configureSimpleModeState()
-        let loadedHermesSessions = hermesSessionStore.loadSessions()
-        hermesSessions = HermesSessionRecovery.recoverAfterAppLaunch(loadedHermesSessions)
-        if hermesSessions != loadedHermesSessions {
-            hermesSessions = hermesSessionStore.save(hermesSessions)
-        }
-        selectedHermesSessionID = hermesSessions.first?.id
-        updateHermesChatProjection()
 
         // Hotkey callbacks
         hotkeys.onPaste = { [weak self] in self?.pasteLastTranscription() }
@@ -1037,10 +815,8 @@ final class DictationViewModel: ObservableObject {
                 guard let self else { return }
                 // Throttle controller polling when idle to reduce wakeups.
                 let isActive = self.isDictationBusy
-                    || self.hermesIsSending
                     || self.beeperIsSending
                     || self.beeperIsAwaitingResponse
-                    || self.codexIsSending
                 if !isActive {
                     self.idleSkipCounter = (self.idleSkipCounter + 1) % 5 // ~1 Hz when idle
                     if self.idleSkipCounter != 0 { return }
@@ -1048,10 +824,6 @@ final class DictationViewModel: ObservableObject {
                     self.idleSkipCounter = 0
                 }
                 let s = await self.controllerState()
-                if self.hermesIsSending, s != "Recording", s != "Transcribing" {
-                    if self.status != "Waiting for Hermes" { self.status = "Waiting for Hermes" }
-                    return
-                }
                 if self.beeperIsSending, s != "Recording", s != "Transcribing" {
                     if self.status != "Sending to Beeper" { self.status = "Sending to Beeper" }
                     return
@@ -1060,10 +832,6 @@ final class DictationViewModel: ObservableObject {
                     if self.status != "Waiting for Beeper response" {
                         self.status = "Waiting for Beeper response"
                     }
-                    return
-                }
-                if self.codexIsSending, s != "Recording", s != "Transcribing" {
-                    if self.status != "Waiting for Codex" { self.status = "Waiting for Codex" }
                     return
                 }
                 if self.status != s { self.status = s }
@@ -1118,12 +886,6 @@ final class DictationViewModel: ObservableObject {
         beeperResponseMonitorTasks = []
         beeperClipboardTask?.cancel()
         beeperClipboardTask = nil
-        codexClipboardTask?.cancel()
-        codexClipboardTask = nil
-        codexMonitorTask?.cancel()
-        codexMonitorTask = nil
-        let client = codexClient
-        Task { await client.stop() }
         // Provider cache will be cleaned up automatically when object is deallocated
     }
 
@@ -1168,19 +930,8 @@ final class DictationViewModel: ObservableObject {
 
             let currentState = await controller.currentState()
             if case .recording = currentState,
-               let hermesPromptID = activeHermesPromptID,
-               let sessionID = activeHermesRecordingSessionID {
-                await finishHermesRecording(promptID: hermesPromptID, sessionID: sessionID, trigger: trigger)
-                return
-            }
-            if case .recording = currentState,
                let beeperPromptID = activeBeeperPromptID {
                 await finishBeeperRecording(promptID: beeperPromptID, trigger: trigger)
-                return
-            }
-            if case .recording = currentState,
-               let codexPromptID = activeCodexPromptID {
-                await finishCodexRecording(promptID: codexPromptID, trigger: trigger)
                 return
             }
 
@@ -1215,22 +966,12 @@ final class DictationViewModel: ObservableObject {
         persistPromptLibrary()
         let trigger = DictationTriggerTimes()
         Task {
-            if dictationSessions.isActive, activeHermesPromptID == nil,
-               activeBeeperPromptID == nil, activeCodexPromptID == nil {
+            if dictationSessions.isActive, activeBeeperPromptID == nil {
                 await stopDictationSession(trigger: trigger)
-                return
-            }
-            if let hermesPromptID = activeHermesPromptID,
-               let sessionID = activeHermesRecordingSessionID {
-                await finishHermesRecording(promptID: hermesPromptID, sessionID: sessionID)
                 return
             }
             if let beeperPromptID = activeBeeperPromptID {
                 await finishBeeperRecording(promptID: beeperPromptID)
-                return
-            }
-            if let codexPromptID = activeCodexPromptID {
-                await finishCodexRecording(promptID: codexPromptID)
                 return
             }
 
@@ -1275,9 +1016,7 @@ final class DictationViewModel: ObservableObject {
                 self.isRecording = false
                 self.recordingStartTimestamp = nil
                 self.recordingStartInProgress = false
-                self.clearActiveHermesRecording(cancelContext: true)
                 self.clearActiveBeeperRecording(cancelContext: true)
-                self.clearActiveCodexRecording(cancelContext: true)
             }
             await controller.cancel()
             disarmEscapeAfterTail()
@@ -1399,7 +1138,7 @@ final class DictationViewModel: ObservableObject {
         dictationSessions.finished(session: session)
     }
 
-    /// Hermes, Beeper and Codex stops: a repeated stop while one is finishing is dropped before
+    /// Beeper stops: a repeated stop while one is finishing is dropped before
     /// it touches the UI or the Escape monitor, so it cannot disarm Escape during the first
     /// stop's release tail.
     private func beginIntegrationStop() -> Bool {
@@ -2277,10 +2016,6 @@ final class DictationViewModel: ObservableObject {
     }
 
     func setSimpleSelection(_ selection: HotkeyManager.Selection?, for kind: SimplePromptKind) {
-        if let selection, selection == hermesSelection {
-            settingsNotice = "That shortcut is already assigned to Hermes."
-            return
-        }
         var settings = simpleSettings(for: kind)
         guard settings.selection != selection else { return }
         settings.selection = selection
@@ -2340,17 +2075,9 @@ final class DictationViewModel: ObservableObject {
             let reasoning = Self.loadOpenRouterReasoning()
             if openrouterReasoning != reasoning { openrouterReasoning = reasoning }
         }
-        if keys.contains(SimpleDefaultsKey.hermesSelection) {
-            let selection = Self.loadHermesSelection()
-            if hermesSelection != selection { hermesSelection = selection }
-        }
         if keys.contains(SimpleDefaultsKey.beeperSelection) {
             let selection = Self.loadBeeperSelection()
             if beeperSelection != selection { beeperSelection = selection }
-        }
-        if keys.contains(SimpleDefaultsKey.codexSelection) {
-            let selection = Self.loadCodexSelection()
-            if codexSelection != selection { codexSelection = selection }
         }
     }
 
@@ -2673,7 +2400,7 @@ final class DictationViewModel: ObservableObject {
         switch item {
         case .dictation: return .dictation
         case .command: return .command
-        case .vocabulary, .history, .comparison, .hermes, .meetings:
+        case .vocabulary, .history, .comparison, .meetings:
             return nil
         }
     }
@@ -2785,185 +2512,46 @@ final class DictationViewModel: ObservableObject {
         promptHotkeyManager.unregisterAll()
         for prompt in prompts {
             if let selection = prompt.selection {
-                guard !(beeperEnabled && beeperSelection == selection),
-                      !(hermesAgentEnabled && hermesSelection == selection),
-                      !(codexEnabled && codexSelection == selection) else { continue }
+                guard !(beeperEnabled && beeperSelection == selection) else { continue }
                 promptHotkeyManager.register(selection: selection, for: prompt.id)
             } else if let shortcut = prompt.shortcut {
                 promptHotkeyManager.register(shortcut: shortcut, for: prompt.id)
             }
         }
-        if hermesAgentEnabled,
-           let hermesSelection,
-           !(beeperEnabled && beeperSelection == hermesSelection),
-           !(codexEnabled && codexSelection == hermesSelection) {
-            promptHotkeyManager.register(selection: hermesSelection, for: HermesAgentHotkey.promptID)
-        }
-        if beeperEnabled,
-           let beeperSelection,
-           !(codexEnabled && codexSelection == beeperSelection) {
+        if beeperEnabled, let beeperSelection {
             promptHotkeyManager.register(selection: beeperSelection, for: BeeperHotkey.promptID)
-        }
-        if codexEnabled, let codexSelection {
-            promptHotkeyManager.register(selection: codexSelection, for: CodexHotkey.promptID)
         }
     }
 
     private var promptPressTimes: [UUID: Date] = [:]
     private let promptPressThreshold: TimeInterval = 0.8
 
-    func startHermesReply() {
-        startHermesReply(to: focusedHermesResponseSessionID ?? selectedHermesSessionID)
-    }
-
-    func startHermesReply(to sessionID: UUID?) {
-        Task {
-            let state = await controller.currentState()
-            if case .recording = state {
-                guard let recordingSessionID = activeHermesRecordingSessionID else { return }
-                if sessionID == nil || sessionID == recordingSessionID {
-                    await finishHermesRecording(
-                        promptID: activeHermesPromptID ?? SimplePromptKind.command.promptID,
-                        sessionID: recordingSessionID
-                    )
-                }
-                return
-            }
-
-            guard isIdleOrError(state) else { return }
-            let targetSessionID = ensureHermesSessionID(sessionID)
-            await beginHermesRecording(
-                promptID: SimplePromptKind.command.promptID,
-                sessionID: targetSessionID
-            )
-        }
-    }
-
-    func startResponseWindowVoiceReply(to sessionID: UUID) {
-        if codexResponseWindowTargets[sessionID] != nil {
-            startCodexReply(to: sessionID)
-            return
-        }
-        startHermesReply(to: sessionID)
-    }
-
-    func startNewHermesSessionRecording() {
-        Task {
-            let state = await controller.currentState()
-            guard isIdleOrError(state) else { return }
-            let sessionID = createHermesSession().id
-            await beginHermesRecording(
-                promptID: SimplePromptKind.command.promptID,
-                sessionID: sessionID
-            )
-        }
-    }
-
-    /// Returns whether the reply was accepted for sending. It reports the three *synchronous*
-    /// rejections below and nothing more — the Task's own failures happen after this returns, so a
-    /// caller must not read `true` as "delivered". Additive: the `settingsNotice` strings stay
-    /// exactly where they are and remain the user-facing signal. This exists so a caller that
-    /// clears its composer on send can stop destroying text against a rejection the app already
-    /// knew about before any network call.
-    ///
-    /// Deliberately not `@discardableResult`: ignoring it is exactly how the bug it fixes happened,
-    /// so a caller that wants to ignore it says so.
-    func sendHermesTextReply(_ text: String,
-                             to sessionID: UUID?,
-                             dismissResponseWindow: Bool = false) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        // Both guards report against the *response-window* id, which is `sessionID` before
-        // `ensureHermesSessionID` remaps it. Neither has reached the teardown below, so the panel
-        // is still on screen and the failure lands in the slot Dane is already looking at.
-        guard hermesAgentEnabled else {
-            settingsNotice = "Enable Hermes agent before sending a text reply."
-            reportHermesReplyFailure(HermesReplyFailureCopy.hermesDisabled, sessionID: sessionID)
-            return false
-        }
-        let targetSessionID = ensureHermesSessionID(sessionID)
-        guard let targetSession = hermesSessions.first(where: { $0.id == targetSessionID }),
-              canUseHermesTextReply(for: targetSession) else {
-            settingsNotice = "Hermes session is not ready for a text reply."
-            reportHermesReplyFailure(
-                HermesReplyFailureCopy.hermesSessionNotReady,
-                sessionID: sessionID
-            )
-            return false
-        }
-        if dismissResponseWindow {
-            removeHermesResponseWindow(for: targetSessionID)
-        }
-        Task {
-            await submitHermesTextTurn(trimmed, sessionID: targetSessionID)
-        }
-        return true
-    }
-
     func sendResponseWindowTextReply(_ text: String, sessionID: UUID) {
         // ponytail: a response-window state and its Beeper reply target are created and destroyed
         // together, and that pairing is the only reason branching on the target alone is safe.
         // Branch on the target and guard the snapshot *inside* — never fold both into one
-        // condition. A missing snapshot would make the condition false, fall through to the Hermes
-        // branch, and send Dane's private reply to Sam into an LLM as a prompt. The snapshot is
-        // display context; the target is the address. Losing the former is not a reason to change
-        // transport.
-        if let target = beeperResponseWindowTargets[sessionID] {
-            guard let snapshot = hermesResponseWindowStates.first(where: { $0.id == sessionID })
-            else {
-                // Log first: the assertion traps the process in debug, so a line after it never
-                // runs there, and it is compiled out of release — leaving the drop untraceable.
-                AppLog.dictation.error("Beeper target with no response-window state — reply dropped")
-                assertionFailure("Beeper target with no response-window state — pairing invariant broken")
-                return
-            }
-            Task {
-                await submitBeeperTextReply(
-                    text,
-                    responseWindowID: sessionID,
-                    target: target,
-                    snapshot: snapshot
-                )
-            }
+        // condition. The snapshot is display context; the target is the address. Losing the
+        // former is not a reason to drop the reply silently.
+        guard let target = beeperResponseWindowTargets[sessionID] else { return }
+        guard let snapshot = hermesResponseWindowStates.first(where: { $0.id == sessionID }) else {
+            // Log first: the assertion traps the process in debug, so a line after it never
+            // runs there, and it is compiled out of release — leaving the drop untraceable.
+            AppLog.dictation.error("Beeper target with no response-window state — reply dropped")
+            assertionFailure("Beeper target with no response-window state — pairing invariant broken")
             return
         }
-        if let threadID = codexResponseWindowTargets[sessionID] {
-            removeHermesResponseWindow(for: sessionID)
-            Task {
-                await submitCodexTextTurn(text, threadID: threadID)
-            }
-            return
+        Task {
+            await submitBeeperTextReply(
+                text,
+                responseWindowID: sessionID,
+                target: target,
+                snapshot: snapshot
+            )
         }
-        // Discarded deliberately, and this is the only site that discards it. Propagating it would
-        // produce a Bool that is truthful on this branch and hardcoded-success on the Beeper and
-        // Codex branches above, which fire their Tasks unconditionally — a worse defect than the
-        // one it would report, and one no test would catch. The panel does not need it either: its
-        // composer stays open regardless of outcome and the failure arrives via `replyFailure`.
-        _ = sendHermesTextReply(text, to: sessionID, dismissResponseWindow: true)
-    }
-
-    var selectedHermesSession: HermesChatSession? {
-        guard let selectedHermesSessionID else { return nil }
-        return hermesSessions.first(where: { $0.id == selectedHermesSessionID })
-    }
-
-    var activeHermesSessions: [HermesChatSession] {
-        HermesSessionLifecycle.activeSessions(hermesSessions)
-    }
-
-    var archivedHermesSessions: [HermesChatSession] {
-        HermesSessionLifecycle.archivedSessions(hermesSessions)
-    }
-
-    func selectHermesSession(_ sessionID: UUID?) {
-        selectedHermesSessionID = sessionID
     }
 
     func activateHermesSession(_ sessionID: UUID) {
         focusedHermesResponseSessionID = sessionID
-        if hermesSessions.contains(where: { $0.id == sessionID }) {
-            selectedHermesSessionID = sessionID
-        }
     }
 
     func dismissHermesResponse(sessionID: UUID) {
@@ -2979,221 +2567,6 @@ final class DictationViewModel: ObservableObject {
             _ = takeBeeperResponses(chatID: target.chatID)
         }
         removeHermesResponseWindow(for: sessionID)
-    }
-
-    func archiveHermesSession(_ sessionID: UUID) {
-        releaseHermesRequest(for: sessionID)
-        updateHermesSession(sessionID) { session in
-            session = HermesSessionLifecycle.archive(session)
-        }
-        removeHermesResponseWindow(for: sessionID)
-        if selectedHermesSessionID == sessionID {
-            selectedHermesSessionID = activeHermesSessions.first?.id
-        }
-        settingsNotice = "Hermes session archived."
-    }
-
-    func restoreHermesSession(_ sessionID: UUID) {
-        updateHermesSession(sessionID) { session in
-            session = HermesSessionLifecycle.restore(session)
-        }
-        selectedHermesSessionID = sessionID
-        settingsNotice = "Hermes session restored."
-    }
-
-    func deleteHermesSession(_ sessionID: UUID) {
-        releaseHermesRequest(for: sessionID)
-        removeHermesResponseWindow(for: sessionID)
-        hermesSessions.removeAll { $0.id == sessionID }
-        hermesSessions = hermesSessionStore.save(hermesSessions)
-        if selectedHermesSessionID == sessionID {
-            selectedHermesSessionID = activeHermesSessions.first?.id ?? archivedHermesSessions.first?.id
-        } else {
-            updateHermesChatProjection()
-        }
-        settingsNotice = "Hermes session deleted locally."
-    }
-
-    func showHermesResponseWindow(for sessionID: UUID) {
-        guard let session = hermesSessions.first(where: { $0.id == sessionID }),
-              let message = session.latestAssistantMessage else {
-            return
-        }
-        upsertHermesResponseWindow(
-            sessionID: sessionID,
-            source: .hermes,
-            title: session.title,
-            text: message.text,
-            isError: message.role == .error
-        )
-    }
-
-    func clearHermesChat() {
-        archiveActiveHermesSessions()
-    }
-
-    func archiveActiveHermesSessions() {
-        let activeIDs = Set(activeHermesSessions.map(\.id))
-        guard !activeIDs.isEmpty else { return }
-        for sessionID in activeIDs {
-            releaseHermesRequest(for: sessionID)
-            removeHermesResponseWindow(for: sessionID)
-        }
-        hermesSessions = hermesSessions.map { session in
-            activeIDs.contains(session.id) ? HermesSessionLifecycle.archive(session) : session
-        }
-        hermesSessions = hermesSessionStore.save(hermesSessions)
-        if let selectedHermesSessionID, activeIDs.contains(selectedHermesSessionID) {
-            self.selectedHermesSessionID = activeHermesSessions.first?.id
-        } else {
-            updateHermesChatProjection()
-        }
-        settingsNotice = "Active Hermes sessions archived."
-    }
-
-    func canReplyToHermesSession(_ session: HermesChatSession) -> Bool {
-        !session.isArchived && !hermesInFlightSessionIDs.contains(session.id)
-    }
-
-    func isHermesRecordingReply(to sessionID: UUID) -> Bool {
-        activeHermesRecordingSessionID == sessionID
-    }
-
-    func canUseHermesReplyButton(for session: HermesChatSession) -> Bool {
-        guard !session.isArchived, !hermesInFlightSessionIDs.contains(session.id) else {
-            return false
-        }
-        if let activeHermesRecordingSessionID {
-            return activeHermesRecordingSessionID == session.id
-        }
-        return true
-    }
-
-    func canUseHermesTextReply(for session: HermesChatSession) -> Bool {
-        hermesAgentEnabled
-            && !session.isArchived
-            && !hermesInFlightSessionIDs.contains(session.id)
-            && activeHermesRecordingSessionID == nil
-    }
-
-    func canInterruptHermesSession(_ session: HermesChatSession) -> Bool {
-        !session.isArchived && (session.status == .waiting || hermesInFlightSessionIDs.contains(session.id))
-    }
-
-    func isHermesSessionActivelyWaiting(_ session: HermesChatSession) -> Bool {
-        !session.isArchived && session.status == .waiting && hermesInFlightSessionIDs.contains(session.id)
-    }
-
-    func interruptHermesSession(_ sessionID: UUID) {
-        releaseHermesRequest(for: sessionID)
-        updateHermesSession(sessionID) { session in
-            session = HermesSessionRecovery.interrupt(session)
-        }
-        settingsNotice = "Hermes session interrupted. You can reply to continue it."
-    }
-
-    func saveHermesApiKey(_ value: String) {
-        let kc = KeychainService()
-        do {
-            try kc.setSecret(value, forKey: AppConfig.hermesAPIKeyAlias)
-            hermesConnectionStatus = "Hermes API key saved."
-            hermesConnectionSucceeded = nil
-            settingsNotice = "Hermes API key saved."
-        } catch {
-            let message = "Could not save Hermes API key: \(error.localizedDescription)"
-            hermesConnectionStatus = message
-            hermesConnectionSucceeded = false
-            settingsNotice = message
-        }
-    }
-
-    func testHermesConnection() async {
-        hermesConnectionStatus = "Testing Hermes connection..."
-        hermesConnectionSucceeded = nil
-        do {
-            try await hermesClient.checkHealth(settings: currentHermesSettings())
-            hermesConnectionStatus = "Hermes API server reachable and bearer key accepted."
-            hermesConnectionSucceeded = true
-            settingsNotice = hermesConnectionStatus
-        } catch {
-            hermesConnectionStatus = "Hermes connection failed: \(error.localizedDescription)"
-            hermesConnectionSucceeded = false
-            settingsNotice = hermesConnectionStatus
-        }
-    }
-
-    func setHermesSelection(_ selection: HotkeyManager.Selection?) {
-        if let selection,
-           selection == simpleDictationSettings.selection
-            || selection == simpleCommandSettings.selection
-            || selection == beeperSelection
-            || selection == codexSelection {
-            hermesConnectionStatus = "That shortcut is already assigned to another voice flow."
-            hermesConnectionSucceeded = false
-            return
-        }
-        guard hermesSelection != selection else { return }
-        hermesSelection = selection
-    }
-
-    var isCodexRecording: Bool {
-        activeCodexPromptID != nil
-    }
-
-    func startCodexRecording() {
-        Task {
-            let state = await controller.currentState()
-            if case .recording = state, let promptID = activeCodexPromptID {
-                await finishCodexRecording(promptID: promptID)
-                return
-            }
-            guard isIdleOrError(state) else { return }
-            await beginCodexRecording(promptID: SimplePromptKind.command.promptID)
-        }
-    }
-
-    private func startCodexReply(to responseWindowID: UUID) {
-        Task {
-            let state = await controller.currentState()
-            if case .recording = state, let promptID = activeCodexPromptID {
-                await finishCodexRecording(promptID: promptID)
-                return
-            }
-            guard isIdleOrError(state),
-                  codexResponseWindowTargets[responseWindowID] != nil else { return }
-            await beginCodexRecording(
-                promptID: SimplePromptKind.command.promptID,
-                responseWindowID: responseWindowID
-            )
-        }
-    }
-
-    func setCodexSelection(_ selection: HotkeyManager.Selection?) {
-        if let selection,
-           selection == simpleDictationSettings.selection
-            || selection == simpleCommandSettings.selection
-            || selection == hermesSelection
-            || selection == beeperSelection {
-            codexConnectionStatus = "That shortcut is already assigned to another voice flow."
-            codexConnectionSucceeded = false
-            return
-        }
-        guard codexSelection != selection else { return }
-        codexSelection = selection
-    }
-
-    func testCodexConnection() async {
-        codexConnectionStatus = "Testing Codex App Server..."
-        codexConnectionSucceeded = nil
-        do {
-            try await codexClient.checkConnection()
-            codexConnectionStatus = "Codex App Server is ready."
-            codexConnectionSucceeded = true
-        } catch {
-            codexConnectionStatus = "Codex connection failed: \(error.localizedDescription)"
-            codexConnectionSucceeded = false
-        }
-        settingsNotice = codexConnectionStatus
     }
 
     var isBeeperRecording: Bool {
@@ -3245,9 +2618,7 @@ final class DictationViewModel: ObservableObject {
     func setBeeperSelection(_ selection: HotkeyManager.Selection?) {
         if let selection,
            selection == simpleDictationSettings.selection
-            || selection == simpleCommandSettings.selection
-            || selection == hermesSelection
-            || selection == codexSelection {
+            || selection == simpleCommandSettings.selection {
             beeperConnectionStatus = "That shortcut is already assigned to another voice flow."
             beeperConnectionSucceeded = false
             return
@@ -3260,16 +2631,6 @@ final class DictationViewModel: ObservableObject {
         if state == .idle { return true }
         if case .error = state { return true }
         return false
-    }
-
-    private func currentHermesSettings(conversationName: String? = nil) -> HermesAgentSettings {
-        HermesAgentSettings(
-            baseURLString: hermesBaseURLString,
-            model: hermesModel,
-            profileName: hermesProfileName,
-            conversationName: conversationName ?? hermesConversationName,
-            timeout: HermesAgentSettings.clampedTimeout(hermesTimeoutSeconds)
-        )
     }
 
     private func currentBeeperSettings(chatID: String? = nil) -> BeeperSettings {
@@ -3541,49 +2902,6 @@ final class DictationViewModel: ObservableObject {
         return id
     }
 
-    private func focusedCodexResponseWindowID() -> UUID? {
-        guard let id = focusedHermesResponseSessionID,
-              codexResponseWindowTargets[id] != nil else { return nil }
-        return id
-    }
-
-    private func handleHermesPromptHotkey(id: UUID,
-                                          phase: PromptHotkeyManager.TriggerPhase,
-                                          currentState: DictationController.State,
-                                          trigger: DictationTriggerTimes? = nil) async {
-        switch phase {
-        case .down:
-            promptPressTimes[id] = Date()
-            switch currentState {
-            case .idle, .error:
-                let sessionID = hermesSessionIDForHotkey()
-                await beginHermesRecording(promptID: id, sessionID: sessionID, trigger: trigger)
-            case .recording:
-                if let sessionID = activeHermesRecordingSessionID {
-                    await finishHermesRecording(
-                        promptID: activeHermesPromptID ?? id,
-                        sessionID: sessionID,
-                        trigger: trigger
-                    )
-                }
-            default:
-                break
-            }
-        case .up:
-            guard let start = promptPressTimes.removeValue(forKey: id) else { return }
-            let duration = Date().timeIntervalSince(start)
-            guard duration >= promptPressThreshold else { return }
-            let state = await controller.currentState()
-            if case .recording = state, let sessionID = activeHermesRecordingSessionID {
-                await finishHermesRecording(
-                    promptID: activeHermesPromptID ?? id,
-                    sessionID: sessionID,
-                    trigger: trigger
-                )
-            }
-        }
-    }
-
     private func handleBeeperPromptHotkey(id: UUID,
                                           phase: PromptHotkeyManager.TriggerPhase,
                                           currentState: DictationController.State,
@@ -3614,412 +2932,6 @@ final class DictationViewModel: ObservableObject {
                 await finishBeeperRecording(promptID: activeBeeperPromptID ?? id, trigger: trigger)
             }
         }
-    }
-
-    private func handleCodexPromptHotkey(id: UUID,
-                                         phase: PromptHotkeyManager.TriggerPhase,
-                                         currentState: DictationController.State,
-                                         trigger: DictationTriggerTimes? = nil) async {
-        switch phase {
-        case .down:
-            promptPressTimes[id] = Date()
-            if let codexPromptID = activeCodexPromptID {
-                await finishCodexRecording(promptID: codexPromptID, trigger: trigger)
-                return
-            }
-            switch currentState {
-            case .idle, .error:
-                await beginCodexRecording(promptID: id, trigger: trigger)
-            default:
-                break
-            }
-        case .up:
-            guard let start = promptPressTimes.removeValue(forKey: id) else { return }
-            guard Date().timeIntervalSince(start) >= promptPressThreshold else { return }
-            let state = await controller.currentState()
-            if case .recording = state, activeCodexPromptID != nil {
-                await finishCodexRecording(promptID: activeCodexPromptID ?? id, trigger: trigger)
-            }
-        }
-    }
-
-    private func beginHermesRecording(
-        promptID: UUID,
-        sessionID: UUID,
-        trigger: DictationTriggerTimes? = nil
-    ) async {
-        guard let session = hermesSessions.first(where: { $0.id == sessionID }) else { return }
-        guard canReplyToHermesSession(session) else {
-            settingsNotice = "Hermes session is \(session.status.rawValue)."
-            return
-        }
-        prepareHermesContextCapture()
-
-        await MainActor.run {
-            self.hermesResponseWindowStates = HermesResponseWindowLifecycle.replyRecordingStarted(
-                self.hermesResponseWindowStates,
-                sessionID: sessionID
-            )
-            self.hermesResponseWindowState = self.hermesResponseWindowStates.first {
-                $0.id == sessionID
-            } ?? self.hermesResponseWindowState
-            self.isRecording = true
-            self.recordingStartTimestamp = Date()
-            self.recordingStartInProgress = true
-            self.recordingStopInProgress = false
-            self.activeHermesPromptID = promptID
-            self.activeHermesRecordingSessionID = sessionID
-            self.focusedHermesResponseSessionID = sessionID
-            self.selectedHermesSessionID = sessionID
-        }
-
-        await MainActor.run {
-            if self.selectedPromptID != promptID {
-                self.suppressSimpleSidebarSync = true
-                self.selectedPromptID = promptID
-            }
-        }
-
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        await MainActor.run {
-            self.suppressSimpleSidebarSync = false
-            self.updateProvidersImmediately()
-        }
-        await waitForLatestProviderUpdate()
-        await controller.updateLLMEnabled(true)
-        await controller.updateScreenContextEnabled(hermesScreenContextEnabled)
-        await controller.updateClipboardContextEnabled(false)
-        await checkAndStoreSelectedTextPromptFast()
-
-        let activePrompt = await MainActor.run { self.prompts.first(where: { $0.id == promptID }) }
-        await controller.toggle(userPrompt: "", activePrompt: activePrompt, trigger: trigger)
-        let state = await controller.currentState()
-        await MainActor.run {
-            self.recordingStartInProgress = false
-            if case .error = state {
-                self.clearActiveHermesRecording(cancelContext: true)
-                self.isRecording = false
-            }
-        }
-    }
-
-    private func finishHermesRecording(
-        promptID: UUID,
-        sessionID: UUID,
-        trigger: DictationTriggerTimes? = nil
-    ) async {
-        guard beginIntegrationStop() else { return }
-        await MainActor.run {
-            self.hermesResponseWindowStates = HermesResponseWindowLifecycle.replyRecordingFinished(
-                self.hermesResponseWindowStates,
-                sessionID: sessionID
-            )
-            self.hermesResponseWindowState = self.hermesResponseWindowStates.first
-            self.recordingStopInProgress = true
-            // Escape keeps cancelling through the release tail.
-            self.escapeArmedForStop = true
-            self.isRecording = false
-            self.recordingStartTimestamp = nil
-            self.recordingStartInProgress = false
-        }
-
-        let activePrompt = await MainActor.run { self.prompts.first(where: { $0.id == promptID }) }
-        do {
-            guard let result = try await finishIntegrationTranscription(
-                activePrompt: activePrompt,
-                trigger: trigger
-            ) else {
-                await MainActor.run {
-                    self.activeHermesPromptID = nil
-                    self.activeHermesRecordingSessionID = nil
-                    self.clearHermesContextCapture(cancel: true)
-                }
-                return
-            }
-            await MainActor.run {
-                self.activeHermesPromptID = nil
-                self.activeHermesRecordingSessionID = nil
-            }
-            await restoreOriginalPromptIfNeeded()
-            await submitHermesTurn(result, sessionID: sessionID)
-        } catch {
-            await MainActor.run {
-                self.activeHermesPromptID = nil
-                self.activeHermesRecordingSessionID = nil
-                self.clearHermesContextCapture(cancel: true)
-                self.appendHermesChatMessage(
-                    sessionID: sessionID,
-                    role: .error,
-                    text: error.localizedDescription,
-                    status: .error
-                )
-                self.upsertHermesResponseWindow(
-                    sessionID: sessionID,
-                    source: .hermes,
-                    title: "Hermes Error",
-                    text: error.localizedDescription,
-                    isError: true
-                )
-            }
-            await restoreOriginalPromptIfNeeded()
-        }
-    }
-
-    private func beginCodexRecording(promptID: UUID,
-                                     responseWindowID explicitResponseWindowID: UUID? = nil,
-                                     trigger: DictationTriggerTimes? = nil) async {
-        guard codexEnabled else { return }
-        let responseWindowID = explicitResponseWindowID ?? focusedCodexResponseWindowID()
-        let threadID = responseWindowID.flatMap { codexResponseWindowTargets[$0] }
-        prepareCodexContextCapture()
-
-        await MainActor.run {
-            if let responseWindowID {
-                self.hermesResponseWindowStates = HermesResponseWindowLifecycle
-                    .replyRecordingStarted(
-                        self.hermesResponseWindowStates,
-                        sessionID: responseWindowID
-                    )
-            }
-            self.isRecording = true
-            self.recordingStartTimestamp = Date()
-            self.recordingStartInProgress = true
-            self.recordingStopInProgress = false
-            self.activeCodexPromptID = promptID
-            self.activeCodexThreadID = threadID
-            self.activeCodexResponseWindowID = responseWindowID
-        }
-
-        await MainActor.run {
-            if self.selectedPromptID != promptID {
-                self.suppressSimpleSidebarSync = true
-                self.selectedPromptID = promptID
-            }
-        }
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        await MainActor.run {
-            self.suppressSimpleSidebarSync = false
-            self.updateProvidersImmediately()
-        }
-        await waitForLatestProviderUpdate()
-        await controller.updateLLMEnabled(false)
-        await controller.updateScreenContextEnabled(false)
-        await controller.updateClipboardContextEnabled(false)
-
-        let activePrompt = await MainActor.run {
-            self.prompts.first(where: { $0.id == promptID })
-        }
-        await controller.toggle(userPrompt: "", activePrompt: activePrompt, trigger: trigger)
-        let state = await controller.currentState()
-        await MainActor.run {
-            self.recordingStartInProgress = false
-            if case .error = state {
-                self.clearActiveCodexRecording(cancelContext: true)
-                self.isRecording = false
-            }
-        }
-    }
-
-    private func finishCodexRecording(promptID: UUID, trigger: DictationTriggerTimes? = nil) async {
-        guard beginIntegrationStop() else { return }
-        let threadID = activeCodexThreadID
-        let responseWindowID = activeCodexResponseWindowID
-        await MainActor.run {
-            if let responseWindowID {
-                self.hermesResponseWindowStates = HermesResponseWindowLifecycle
-                    .replyRecordingFinished(
-                        self.hermesResponseWindowStates,
-                        sessionID: responseWindowID
-                    )
-            }
-            self.recordingStopInProgress = true
-            // Escape keeps cancelling through the release tail.
-            self.escapeArmedForStop = true
-            self.isRecording = false
-            self.recordingStartTimestamp = nil
-            self.recordingStartInProgress = false
-        }
-
-        let activePrompt = await MainActor.run {
-            self.prompts.first(where: { $0.id == promptID })
-        }
-        do {
-            guard let result = try await finishIntegrationTranscription(
-                activePrompt: activePrompt,
-                trigger: trigger
-            ) else {
-                await MainActor.run {
-                    self.clearActiveCodexRecording(cancelContext: true)
-                }
-                return
-            }
-            await MainActor.run {
-                self.activeCodexPromptID = nil
-                self.activeCodexThreadID = nil
-                self.activeCodexResponseWindowID = nil
-            }
-            await restoreOriginalPromptIfNeeded()
-            await submitCodexTurn(
-                result,
-                threadID: threadID,
-                responseWindowID: responseWindowID
-            )
-        } catch {
-            await MainActor.run {
-                self.clearActiveCodexRecording(cancelContext: true)
-                self.codexConnectionStatus = "Codex transcription failed: \(error.localizedDescription)"
-                self.codexConnectionSucceeded = false
-                self.settingsNotice = self.codexConnectionStatus
-            }
-            await restoreOriginalPromptIfNeeded()
-        }
-    }
-
-    private func submitCodexTurn(_ turn: DictationController.TranscriptionOnlyResult,
-                                 threadID: String?,
-                                 responseWindowID: UUID?) async {
-        let rawTranscript = turn.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawTranscript.isEmpty else {
-            clearCodexContextCapture(cancel: true)
-            codexConnectionStatus = "No speech was detected for Codex."
-            codexConnectionSucceeded = false
-            return
-        }
-
-        codexIsSending = true
-        codexConnectionStatus = "Sending to Codex..."
-        codexConnectionSucceeded = nil
-        defer { codexIsSending = false }
-
-        do {
-            let clipboardText = await consumeCodexClipboardContext()
-            let transcript = await postProcessCodexTranscriptIfNeeded(rawTranscript, turn: turn)
-            let outboundText = HermesAgentAPIClient.enrichedInputText(
-                input: transcript,
-                imageAttachment: nil,
-                clipboardText: clipboardText
-            )
-
-            let target: CodexThreadSummary
-            var shouldPin = false
-            if let threadID {
-                target = try await codexClient.readThread(threadID).thread
-            } else {
-                let directory = try CodexTaskDirectory.create(
-                    root: codexRootFolder,
-                    prompt: transcript
-                )
-                target = try await codexClient.startThread(
-                    cwd: directory,
-                    title: HermesSessionNaming.title(for: transcript)
-                )
-                codexOwnedThreadIDs.insert(target.id)
-                Self.saveCodexOwnedThreadIDs(codexOwnedThreadIDs)
-                shouldPin = codexPinNewTasks
-            }
-
-            codexInFlightThreadIDs.insert(target.id)
-            defer { codexInFlightThreadIDs.remove(target.id) }
-            if threadID != nil, let responseWindowID {
-                removeHermesResponseWindow(for: responseWindowID)
-            }
-
-            let start = Date()
-            let result: CodexTurnResult
-            if threadID == nil {
-                result = try await codexClient.send(text: outboundText, to: target.id)
-            } else {
-                result = try await codexDesktopClient.send(text: outboundText, to: target.id)
-            }
-            let codexSeconds = Date().timeIntervalSince(start)
-            if shouldPin {
-                let pinned = await CodexTaskPinner.pin(threadID: target.id)
-                if !pinned {
-                    codexConnectionStatus =
-                        "Codex replied, but automatic pinning needs Accessibility permission."
-                }
-            }
-            codexSeenAgentMessageIDs.insert(result.message.id)
-            if threadID == nil, let responseWindowID {
-                removeHermesResponseWindow(for: responseWindowID)
-            }
-            showCodexResponse(
-                threadID: target.id,
-                title: target.displayTitle,
-                text: result.message.text
-            )
-            codexConnectionStatus = "Codex response received."
-            codexConnectionSucceeded = true
-            settingsNotice = codexConnectionStatus
-
-            await history.append(
-                fileURL: turn.fileURL,
-                appName: turn.appName,
-                bundleID: turn.bundleID,
-                transcript: transcript,
-                output: "",
-                screenContext: nil,
-                screenContextMethod: nil,
-                screenImage: nil,
-                selectedText: turn.selectedText,
-                activeTextField: turn.activeTextField,
-                llmSystemMessage: nil,
-                llmUserMessage: outboundText,
-                transcriptionModel: turn.transcriptionModel,
-                llmModel: "Codex App Server",
-                transcriptionSeconds: turn.transcriptionSeconds,
-                llmSeconds: codexSeconds,
-                totalSeconds: turn.totalSeconds + codexSeconds
-            )
-        } catch {
-            codexConnectionStatus = "Codex task failed: \(error.localizedDescription)"
-            codexConnectionSucceeded = false
-            settingsNotice = codexConnectionStatus
-            let errorID = responseWindowID ?? UUID()
-            upsertHermesResponseWindow(
-                sessionID: errorID,
-                source: .codex,
-                title: "Codex Error",
-                text: error.localizedDescription,
-                isError: true,
-                supportsReply: threadID != nil
-            )
-            if let threadID {
-                codexResponseWindowTargets[errorID] = threadID
-            }
-        }
-    }
-
-    private func submitCodexTextTurn(_ text: String, threadID: String) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        codexIsSending = true
-        defer { codexIsSending = false }
-
-        do {
-            let snapshot = try await codexClient.readThread(threadID)
-            codexInFlightThreadIDs.insert(threadID)
-            defer { codexInFlightThreadIDs.remove(threadID) }
-            let result = try await codexDesktopClient.send(text: trimmed, to: threadID)
-            codexSeenAgentMessageIDs.insert(result.message.id)
-            showCodexResponse(
-                threadID: threadID,
-                title: snapshot.thread.displayTitle,
-                text: result.message.text
-            )
-            codexConnectionStatus = "Codex response received."
-            codexConnectionSucceeded = true
-        } catch {
-            codexConnectionStatus = "Codex reply failed: \(error.localizedDescription)"
-            codexConnectionSucceeded = false
-            showCodexResponse(
-                threadID: threadID,
-                title: "Codex Error",
-                text: error.localizedDescription,
-                isError: true
-            )
-        }
-        settingsNotice = codexConnectionStatus
     }
 
     /// Claims the focused Beeper panel as the reply target for the recording that is starting, and
@@ -4177,9 +3089,8 @@ final class DictationViewModel: ObservableObject {
         do {
             let clipboardText = await consumeBeeperClipboardContext()
             let transcript = await postProcessBeeperTranscriptIfNeeded(rawTranscript, turn: turn)
-            let outboundText = HermesAgentAPIClient.enrichedInputText(
+            let outboundText = HermesClipboardContextPolicy.enrichedInputText(
                 input: transcript,
-                imageAttachment: nil,
                 clipboardText: clipboardText
             )
             let settings = currentBeeperSettings(chatID: replyTarget?.chatID)
@@ -4345,10 +3256,8 @@ final class DictationViewModel: ObservableObject {
     /// place. If Dane dismissed it mid-flight the state is gone, and the snapshot is the only thing
     /// that can rebuild it — `BeeperReplyTarget` is two IDs, with no title, body or `isHTML`.
     ///
-    /// Restoring the target is not bookkeeping. Without it, Retry finds no Beeper target, no Codex
-    /// target, and falls through to `sendHermesTextReply`, which creates a fresh Hermes session and
-    /// sends Dane's private reply to Sam into it as a prompt — no visible trace, triggered by the
-    /// recovery gesture. Same operation as the append, always.
+    /// Restoring the target is not bookkeeping. Without it, Retry finds no Beeper target and the
+    /// reply is dropped, triggered by the recovery gesture. Same operation as the append, always.
     ///
     /// `isSendingReply` goes false explicitly on both paths: a snapshot taken after the flag was
     /// set would re-present a panel with its editor, Send and Cancel disabled forever.
@@ -4372,20 +3281,6 @@ final class DictationViewModel: ObservableObject {
                 failure: copy,
                 preservedText: preservedText
             )
-        )
-    }
-
-    /// The two synchronous Hermes guards return *before* the teardown, so their panel is alive and
-    /// this mutate-in-place is the whole fix. It is deliberately not paired with an `isSendingReply`
-    /// write at the call site: nothing is ever in flight on that branch.
-    ///
-    /// A no-op when the id has no panel — `sendHermesTextReply` also serves the in-app agent view.
-    private func reportHermesReplyFailure(_ copy: String, sessionID: UUID?) {
-        guard let sessionID else { return }
-        hermesResponseWindowStates = HermesResponseWindowLifecycle.replySendFailed(
-            hermesResponseWindowStates,
-            sessionID: sessionID,
-            failure: copy
         )
     }
 
@@ -4624,349 +3519,6 @@ final class DictationViewModel: ObservableObject {
         )
     }
 
-    private func refreshCodexMonitor() {
-        codexMonitorTask?.cancel()
-        codexMonitorTask = nil
-        codexSeenAgentMessageIDs.removeAll()
-        codexKnownThreadUpdates.removeAll()
-        guard codexEnabled, codexMonitorProjectlessTasks else { return }
-        // Long-lived: started without iCloud-sync remote-apply provenance.
-        codexMonitorTask = SettingsSyncProvenance.withoutRemoteApply {
-            Task { [weak self] in
-                await self?.monitorCodexProjectlessTasks()
-            }
-        }
-    }
-
-    private func monitorCodexProjectlessTasks() async {
-        var isBaseline = true
-        var cycle = 0
-        while !Task.isCancelled {
-            do {
-                let monitoredIDs = CodexDesktopState.projectlessThreadIDs()
-                    .union(codexOwnedThreadIDs)
-                let threads = try await codexClient.listThreads()
-                    .filter { monitoredIDs.contains($0.id) }
-                if codexConnectionSucceeded != true {
-                    AppLog.dictation.log(
-                        "Codex monitor connected projectlessThreads=\(threads.count, privacy: .public)"
-                    )
-                    codexConnectionStatus = "Codex monitoring is active."
-                    codexConnectionSucceeded = true
-                }
-                let fullSweep = cycle % 10 == 0
-
-                for thread in threads {
-                    let lastUpdate = codexKnownThreadUpdates[thread.id]
-                    guard isBaseline || fullSweep || lastUpdate != thread.updatedAt else {
-                        continue
-                    }
-                    let snapshot = try await codexClient.readThread(thread.id)
-                    let messages = snapshot.agentMessages
-                    if isBaseline {
-                        codexSeenAgentMessageIDs.formUnion(messages.map(\.id))
-                    } else {
-                        let newMessages = messages.filter {
-                            !codexSeenAgentMessageIDs.contains($0.id)
-                        }
-                        codexSeenAgentMessageIDs.formUnion(messages.map(\.id))
-                        if !codexInFlightThreadIDs.contains(thread.id),
-                           let message = newMessages.last(where: {
-                            $0.phase == nil || $0.phase == "final_answer"
-                           }) {
-                            showCodexResponse(
-                                threadID: thread.id,
-                                title: snapshot.thread.displayTitle,
-                                text: message.text
-                            )
-                        }
-                    }
-                    codexKnownThreadUpdates[thread.id] = thread.updatedAt
-                }
-                isBaseline = false
-                cycle += 1
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-            } catch {
-                AppLog.dictation.error(
-                    "Codex monitoring failed: \(error.localizedDescription, privacy: .public)"
-                )
-                codexConnectionStatus = "Codex monitoring paused: \(error.localizedDescription)"
-                codexConnectionSucceeded = false
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-            }
-        }
-    }
-
-    private func showCodexResponse(threadID: String,
-                                   title: String,
-                                   text: String,
-                                   isError: Bool = false) {
-        let windowID = codexResponseWindowTargets.first {
-            $0.value == threadID
-        }?.key ?? UUID(uuidString: threadID) ?? UUID()
-        codexResponseWindowTargets[windowID] = threadID
-        upsertHermesResponseWindow(
-            sessionID: windowID,
-            source: .codex,
-            title: title,
-            text: text,
-            isError: isError
-        )
-    }
-
-    private func submitHermesTurn(_ turn: DictationController.TranscriptionOnlyResult,
-                                  sessionID: UUID) async {
-        let rawTranscript = turn.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawTranscript.isEmpty else {
-            appendHermesChatMessage(
-                sessionID: sessionID,
-                role: .error,
-                text: HermesAgentClientError.emptyInput.localizedDescription,
-                status: .error
-            )
-            upsertHermesResponseWindow(
-                sessionID: sessionID,
-                source: .hermes,
-                title: "Hermes",
-                text: HermesAgentClientError.emptyInput.localizedDescription,
-                isError: true
-            )
-            clearHermesContextCapture(cancel: true)
-            return
-        }
-
-        guard let session = hermesSessions.first(where: { $0.id == sessionID }) else {
-            clearHermesContextCapture(cancel: true)
-            return
-        }
-
-        let settings = currentHermesSettings(conversationName: session.conversationName)
-        let requestID = UUID()
-        hermesActiveRequestIDs[sessionID] = requestID
-        markHermesRequestStarted(for: sessionID)
-        defer {
-            if hermesActiveRequestIDs[sessionID] == requestID {
-                releaseHermesRequest(for: sessionID)
-            }
-        }
-
-        do {
-            let screenshot = await consumeHermesScreenshot()
-            let clipboardText = await consumeHermesClipboardContext()
-            let normalizedClipboardText = HermesAgentAPIClient.normalizedClipboardText(clipboardText)
-            let imageAttachment = screenshot.map(HermesAgentImageAttachment.init(snapshot:))
-            let screenContext = hermesScreenContextEnabled ? turn.screenContext : nil
-            let screenContextMethod = hermesScreenContextEnabled ? turn.screenContextMethod : nil
-            let transcript = await postProcessHermesTranscriptIfNeeded(
-                rawTranscript,
-                turn: turn,
-                screenContext: screenContext,
-                clipboardText: clipboardText
-            )
-            appendHermesChatMessage(
-                sessionID: sessionID,
-                role: .user,
-                text: transcript,
-                contextLabels: hermesContextLabels(
-                    screenContext: screenContext,
-                    screenshot: screenshot,
-                    clipboardText: clipboardText
-                ),
-                clipboardText: normalizedClipboardText,
-                status: .waiting
-            )
-            let userMessageForHistory = HermesAgentAPIClient.enrichedInputText(
-                input: transcript,
-                imageAttachment: imageAttachment,
-                clipboardText: clipboardText
-            )
-            let start = Date()
-            let response = try await hermesClient.send(
-                input: transcript,
-                settings: settings,
-                imageAttachment: imageAttachment,
-                clipboardText: clipboardText
-            )
-            guard hermesActiveRequestIDs[sessionID] == requestID else { return }
-            let hermesSeconds = Date().timeIntervalSince(start)
-
-            await history.append(
-                fileURL: turn.fileURL,
-                appName: turn.appName,
-                bundleID: turn.bundleID,
-                transcript: transcript,
-                output: "",
-                screenContext: screenContext,
-                screenContextMethod: screenContextMethod,
-                screenImage: screenshot,
-                selectedText: turn.selectedText,
-                activeTextField: turn.activeTextField,
-                llmSystemMessage: nil,
-                llmUserMessage: userMessageForHistory,
-                transcriptionModel: turn.transcriptionModel,
-                llmModel: "Hermes \(response.model)",
-                transcriptionSeconds: turn.transcriptionSeconds,
-                llmSeconds: hermesSeconds,
-                totalSeconds: turn.totalSeconds + hermesSeconds
-            )
-
-            updateHermesSession(sessionID) { session in
-                session.serverSessionID = response.sessionID ?? session.serverSessionID
-                session.status = .responded
-                session.updatedAt = Date()
-            }
-            upsertHermesResponseWindow(
-                sessionID: sessionID,
-                source: .hermes,
-                title: HermesSessionNaming.displayTitle(
-                    for: hermesSessions,
-                    sessionID: sessionID
-                ),
-                text: response.text,
-                isError: false
-            )
-            appendHermesChatMessage(
-                sessionID: sessionID,
-                role: .assistant,
-                text: response.text,
-                status: .responded
-            )
-        } catch {
-            guard hermesActiveRequestIDs[sessionID] == requestID else { return }
-            appendHermesChatMessage(
-                sessionID: sessionID,
-                role: .error,
-                text: error.localizedDescription,
-                status: .error
-            )
-            upsertHermesResponseWindow(
-                sessionID: sessionID,
-                source: .hermes,
-                title: "Hermes Error",
-                text: error.localizedDescription,
-                isError: true
-            )
-            clearHermesContextCapture(cancel: true)
-        }
-    }
-
-    private func submitHermesTextTurn(_ text: String, sessionID: UUID) async {
-        let rawText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawText.isEmpty else { return }
-
-        guard let session = hermesSessions.first(where: { $0.id == sessionID }) else {
-            return
-        }
-        guard canReplyToHermesSession(session) else {
-            settingsNotice = "Hermes session is \(session.status.rawValue)."
-            return
-        }
-
-        let settings = currentHermesSettings(conversationName: session.conversationName)
-        let requestID = UUID()
-        hermesActiveRequestIDs[sessionID] = requestID
-        markHermesRequestStarted(for: sessionID)
-        appendHermesChatMessage(
-            sessionID: sessionID,
-            role: .user,
-            text: rawText,
-            contextLabels: [],
-            status: .waiting
-        )
-        defer {
-            if hermesActiveRequestIDs[sessionID] == requestID {
-                releaseHermesRequest(for: sessionID)
-            }
-        }
-
-        do {
-            let start = Date()
-            let response = try await hermesClient.send(
-                input: rawText,
-                settings: settings,
-                imageAttachment: nil,
-                clipboardText: nil
-            )
-            guard hermesActiveRequestIDs[sessionID] == requestID else { return }
-            let hermesSeconds = Date().timeIntervalSince(start)
-
-            await history.append(
-                fileURL: nil,
-                appName: "WonderWhisper",
-                bundleID: Bundle.main.bundleIdentifier,
-                transcript: rawText,
-                output: "",
-                screenContext: nil,
-                screenContextMethod: nil,
-                screenImage: nil,
-                selectedText: nil,
-                activeTextField: nil,
-                llmSystemMessage: nil,
-                llmUserMessage: rawText,
-                transcriptionModel: "Typed",
-                llmModel: "Hermes \(response.model)",
-                transcriptionSeconds: nil,
-                llmSeconds: hermesSeconds,
-                totalSeconds: hermesSeconds
-            )
-
-            updateHermesSession(sessionID) { session in
-                session.serverSessionID = response.sessionID ?? session.serverSessionID
-                session.status = .responded
-                session.updatedAt = Date()
-            }
-            upsertHermesResponseWindow(
-                sessionID: sessionID,
-                source: .hermes,
-                title: HermesSessionNaming.displayTitle(
-                    for: hermesSessions,
-                    sessionID: sessionID
-                ),
-                text: response.text,
-                isError: false
-            )
-            appendHermesChatMessage(
-                sessionID: sessionID,
-                role: .assistant,
-                text: response.text,
-                status: .responded
-            )
-        } catch {
-            guard hermesActiveRequestIDs[sessionID] == requestID else { return }
-            appendHermesChatMessage(
-                sessionID: sessionID,
-                role: .error,
-                text: error.localizedDescription,
-                status: .error
-            )
-            upsertHermesResponseWindow(
-                sessionID: sessionID,
-                source: .hermes,
-                title: "Hermes Error",
-                text: error.localizedDescription,
-                isError: true
-            )
-        }
-    }
-
-    private func postProcessHermesTranscriptIfNeeded(
-        _ rawTranscript: String,
-        turn: DictationController.TranscriptionOnlyResult,
-        screenContext: String?,
-        clipboardText: String?
-    ) async -> String {
-        await postProcessTranscriptIfNeeded(
-            rawTranscript,
-            enabled: hermesPostProcessingEnabled,
-            appName: turn.appName,
-            selectedText: turn.selectedText,
-            activeTextField: turn.activeTextField,
-            screenContextTerms: screenContext,
-            clipboardText: clipboardText,
-            label: "Hermes"
-        )
-    }
-
     private func postProcessBeeperTranscriptIfNeeded(
         _ rawTranscript: String,
         turn: DictationController.TranscriptionOnlyResult
@@ -4980,22 +3532,6 @@ final class DictationViewModel: ObservableObject {
             screenContextTerms: nil,
             clipboardText: nil,
             label: "Beeper"
-        )
-    }
-
-    private func postProcessCodexTranscriptIfNeeded(
-        _ rawTranscript: String,
-        turn: DictationController.TranscriptionOnlyResult
-    ) async -> String {
-        await postProcessTranscriptIfNeeded(
-            rawTranscript,
-            enabled: codexPostProcessingEnabled,
-            appName: "Codex",
-            selectedText: turn.selectedText,
-            activeTextField: turn.activeTextField,
-            screenContextTerms: nil,
-            clipboardText: nil,
-            label: "Codex"
         )
     }
 
@@ -5064,167 +3600,6 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    private func generateHermesTitle(for sessionID: UUID, sourceText: String) {
-        guard simpleLLMEnabled else { return }
-
-        let requestID = UUID()
-        hermesTitleRequestIDs[sessionID] = requestID
-        Task { [weak self] in
-            guard let self else { return }
-            let title = await self.generateHermesTitleText(from: sourceText)
-            await MainActor.run {
-                guard self.hermesTitleRequestIDs[sessionID] == requestID else { return }
-                self.hermesTitleRequestIDs[sessionID] = nil
-                guard let title else { return }
-                self.updateHermesSession(sessionID) { session in
-                    guard session.title == HermesSessionNaming.defaultTitle else { return }
-                    session.title = title
-                }
-            }
-        }
-    }
-
-    private func generateHermesTitleText(from sourceText: String) async -> String? {
-        do {
-            let titleModel = simpleSelectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            let provider = OpenRouterLLMProvider(
-                client: OpenRouterHTTPClient(apiKeyProvider: {
-                    KeychainService().getSecret(forKey: AppConfig.llmRoute(for: titleModel).keyAlias)
-                })
-            )
-            let settings = LLMSettings(
-                endpoint: AppConfig.openrouterChatCompletions,
-                model: titleModel,
-                systemPrompt: "You create concise titles for task conversations.",
-                timeout: 30,
-                temperature: 0.1,
-                openRouterReasoning: openrouterReasoning
-            )
-            let output = try await provider.process(
-                text: HermesSessionNaming.promptForGeneratedTitle(sessionText: sourceText),
-                userPrompt: "",
-                settings: settings
-            )
-            return HermesSessionNaming.normalizedGeneratedTitle(output)
-        } catch {
-            AppLog.dictation.error("Hermes title generation failed: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    private func releaseHermesRequest(for sessionID: UUID) {
-        hermesActiveRequestIDs[sessionID] = nil
-        hermesInFlightSessionIDs.remove(sessionID)
-        syncHermesRequestStatus()
-    }
-
-    private func markHermesRequestStarted(for sessionID: UUID) {
-        hermesInFlightSessionIDs.insert(sessionID)
-        syncHermesRequestStatus()
-    }
-
-    private func syncHermesRequestStatus() {
-        hermesIsSending = !hermesInFlightSessionIDs.isEmpty
-        hermesPendingResponseCount = hermesInFlightSessionIDs.count
-    }
-
-    private func appendHermesChatMessage(sessionID: UUID,
-                                         role: HermesChatMessage.Role,
-                                         text: String,
-                                         contextLabels: [String] = [],
-                                         clipboardText: String? = nil,
-                                         status: HermesChatSession.Status? = nil) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let message = HermesChatMessage(
-            role: role,
-            text: trimmed,
-            contextLabels: contextLabels,
-            clipboardText: clipboardText
-        )
-        var shouldGenerateTitle = false
-        updateHermesSession(sessionID) { session in
-            if session.messages.isEmpty,
-               role == .user,
-               session.title == HermesSessionNaming.defaultTitle {
-                shouldGenerateTitle = true
-            }
-            session.messages.append(message)
-            session.status = status ?? session.status
-            session.updatedAt = message.createdAt
-        }
-        if shouldGenerateTitle {
-            generateHermesTitle(for: sessionID, sourceText: trimmed)
-        }
-    }
-
-    private func hermesSessionIDForHotkey() -> UUID {
-        let target = HermesSessionRouting.hotkeyTarget(
-            focusedSessionID: focusedHermesResponseSessionID,
-            visibleResponseSessionIDs: hermesResponseWindowStates.map(\.id)
-        )
-
-        switch target {
-        case .newSession:
-            return createHermesSession().id
-        case .reply(let sessionID):
-            return ensureHermesSessionID(sessionID)
-        }
-    }
-
-    @discardableResult
-    private func ensureHermesSessionID(_ sessionID: UUID?) -> UUID {
-        if let sessionID, hermesSessions.contains(where: { $0.id == sessionID }) {
-            selectedHermesSessionID = sessionID
-            return sessionID
-        }
-        return createHermesSession().id
-    }
-
-    @discardableResult
-    private func createHermesSession() -> HermesChatSession {
-        let id = UUID()
-        let settings = currentHermesSettings()
-        let session = HermesChatSession(
-            id: id,
-            title: HermesSessionNaming.defaultTitle,
-            conversationName: HermesSessionNaming.conversationName(
-                base: settings.normalizedConversationName,
-                id: id
-            )
-        )
-        hermesSessions.insert(session, at: 0)
-        saveHermesSessions()
-        selectedHermesSessionID = id
-        return session
-    }
-
-    private func updateHermesSession(_ sessionID: UUID,
-                                     mutate: (inout HermesChatSession) -> Void) {
-        guard let index = hermesSessions.firstIndex(where: { $0.id == sessionID }) else {
-            return
-        }
-        mutate(&hermesSessions[index])
-        saveHermesSessions()
-        syncHermesResponseWindowTitle(for: sessionID)
-    }
-
-    private func saveHermesSessions() {
-        hermesSessions = hermesSessionStore.save(hermesSessions)
-        if let selectedHermesSessionID,
-           !hermesSessions.contains(where: { $0.id == selectedHermesSessionID }) {
-            self.selectedHermesSessionID = hermesSessions.first?.id
-        } else if selectedHermesSessionID == nil {
-            selectedHermesSessionID = hermesSessions.first?.id
-        } else {
-            updateHermesChatProjection()
-        }
-    }
-
-    private func updateHermesChatProjection() {
-        hermesChatMessages = selectedHermesSession?.messages ?? []
-    }
-
     private func upsertHermesResponseWindow(sessionID: UUID,
                                             source: HermesResponseSource,
                                             title: String,
@@ -5232,7 +3607,6 @@ final class DictationViewModel: ObservableObject {
                                             isHTML: Bool = false,
                                             isError: Bool,
                                             supportsReply: Bool = true,
-                                            supportsVoiceReply: Bool? = nil,
                                             supportsTextReply: Bool? = nil,
                                             beeperChatID: String? = nil) {
         let state = HermesResponseWindowState(
@@ -5243,7 +3617,6 @@ final class DictationViewModel: ObservableObject {
             isHTML: isHTML,
             isError: isError,
             supportsReply: supportsReply,
-            supportsVoiceReply: supportsVoiceReply,
             supportsTextReply: supportsTextReply,
             beeperChatID: beeperChatID
         )
@@ -5254,10 +3627,6 @@ final class DictationViewModel: ObservableObject {
         }
         hermesResponseWindowState = state
         focusedHermesResponseSessionID = sessionID
-        if supportsVoiceReply ?? supportsReply,
-           hermesSessions.contains(where: { $0.id == sessionID }) {
-            selectedHermesSessionID = sessionID
-        }
     }
 
     /// True when `sessionID` still has a panel on screen, so a burst can be folded into it
@@ -5306,23 +3675,10 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    private func syncHermesResponseWindowTitle(for sessionID: UUID) {
-        guard let session = hermesSessions.first(where: { $0.id == sessionID }),
-              let index = hermesResponseWindowStates.firstIndex(where: { $0.id == sessionID }),
-              hermesResponseWindowStates[index].title != session.title else {
-            return
-        }
-        hermesResponseWindowStates[index].title = session.title
-        if hermesResponseWindowState?.id == sessionID {
-            hermesResponseWindowState = hermesResponseWindowStates[index]
-        }
-    }
-
     private func removeHermesResponseWindow(for sessionID: UUID) {
         hermesResponseWindowStates.removeAll { $0.id == sessionID }
         beeperResponseWindowTargets[sessionID] = nil
         responseWindowDraftSessionIDs.remove(sessionID)
-        codexResponseWindowTargets[sessionID] = nil
         if beeperResponseWindowIDForActiveRecording == sessionID {
             beeperResponseWindowIDForActiveRecording = nil
         }
@@ -5345,66 +3701,15 @@ final class DictationViewModel: ObservableObject {
         removeHermesResponseWindow(for: windowID)
     }
 
-    private func hermesContextLabels(screenContext: String?,
-                                     screenshot: ScreenCaptureSnapshot?,
-                                     clipboardText: String?) -> [String] {
-        var labels: [String] = []
-        if let screenContext,
-           !screenContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            labels.append("Screen text")
-        }
-        if screenshot != nil {
-            labels.append("Screenshot")
-        }
-        if HermesAgentAPIClient.normalizedClipboardText(clipboardText) != nil {
-            labels.append("Clipboard")
-        }
-        return labels
-    }
-
-    /// An enabled integration (Hermes, Beeper, Codex) takes clipboard context, so the pasteboard
-    /// is watched; otherwise nothing polls it.
+    /// Beeper takes clipboard context when enabled, so the pasteboard is watched; otherwise
+    /// nothing polls it.
     private var integrationClipboardContextNeeded: Bool {
-        (hermesAgentEnabled && hermesClipboardContextEnabled)
-            || (beeperEnabled && beeperClipboardContextEnabled)
-            || (codexEnabled && codexClipboardContextEnabled)
+        beeperEnabled && beeperClipboardContextEnabled
     }
 
     private func updateClipboardMonitorEnabled() {
         let enabled = integrationClipboardContextNeeded
         Task { await hermesClipboardMonitor.setMonitoringEnabled(enabled) }
-    }
-
-    private func prepareCodexContextCapture() {
-        clearCodexContextCapture(cancel: true)
-        guard codexClipboardContextEnabled else { return }
-        let recordingStartedAt = Date()
-        let clipboardMonitor = hermesClipboardMonitor
-        let pasteboardChangeCount = Self.currentPasteboardChangeCount()
-        let retentionWindow = HermesClipboardContextPolicy.clampedRetentionWindow(
-            codexClipboardTimeoutSeconds
-        )
-        codexClipboardTask = Task.detached(priority: .userInitiated) {
-            await DictationViewModel.captureHermesClipboardContext(
-                recordingStartedAt: recordingStartedAt,
-                pasteboardChangeCount: pasteboardChangeCount,
-                retentionWindow: retentionWindow,
-                clipboardMonitor: clipboardMonitor
-            )
-        }
-    }
-
-    private func consumeCodexClipboardContext() async -> String? {
-        let task = codexClipboardTask
-        codexClipboardTask = nil
-        return await task?.value
-    }
-
-    private func clearCodexContextCapture(cancel: Bool) {
-        if cancel {
-            codexClipboardTask?.cancel()
-        }
-        codexClipboardTask = nil
     }
 
     private func prepareBeeperContextCapture() {
@@ -5439,72 +3744,6 @@ final class DictationViewModel: ObservableObject {
         beeperClipboardTask = nil
     }
 
-    private func prepareHermesContextCapture() {
-        clearHermesContextCapture(cancel: true)
-        let recordingStartedAt = Date()
-        if hermesScreenshotEnabled {
-            hermesScreenshotTask = Task.detached(priority: .userInitiated) {
-                await DictationViewModel.captureHermesContextScreenshot()
-            }
-        }
-        if hermesClipboardContextEnabled {
-            let clipboardMonitor = hermesClipboardMonitor
-            let pasteboardChangeCount = Self.currentPasteboardChangeCount()
-            let retentionWindow = HermesClipboardContextPolicy.clampedRetentionWindow(
-                hermesClipboardTimeoutSeconds
-            )
-            hermesClipboardTask = Task.detached(priority: .userInitiated) {
-                await DictationViewModel.captureHermesClipboardContext(
-                    recordingStartedAt: recordingStartedAt,
-                    pasteboardChangeCount: pasteboardChangeCount,
-                    retentionWindow: retentionWindow,
-                    clipboardMonitor: clipboardMonitor
-                )
-            }
-        }
-    }
-
-    private func consumeHermesScreenshot() async -> ScreenCaptureSnapshot? {
-        let task = hermesScreenshotTask
-        hermesScreenshotTask = nil
-        return await task?.value
-    }
-
-    private func consumeHermesClipboardContext() async -> String? {
-        let task = hermesClipboardTask
-        hermesClipboardTask = nil
-        return await task?.value
-    }
-
-    private func clearHermesContextCapture(cancel: Bool) {
-        clearHermesScreenshotCapture(cancel: cancel)
-        clearHermesClipboardCapture(cancel: cancel)
-    }
-
-    private func clearActiveHermesRecording(cancelContext: Bool) {
-        activeHermesPromptID = nil
-        guard let sessionID = activeHermesRecordingSessionID else {
-            if cancelContext {
-                clearHermesContextCapture(cancel: true)
-            }
-            return
-        }
-
-        activeHermesRecordingSessionID = nil
-        hermesResponseWindowStates = HermesResponseWindowLifecycle.replyRecordingCancelled(
-            hermesResponseWindowStates,
-            sessionID: sessionID
-        )
-        if hermesResponseWindowState?.id == sessionID {
-            hermesResponseWindowState = HermesResponseWindowLifecycle.replyRecordingCancelled(
-                hermesResponseWindowState
-            )
-        }
-        if cancelContext {
-            clearHermesContextCapture(cancel: true)
-        }
-    }
-
     private func clearActiveBeeperRecording(cancelContext: Bool = false) {
         activeBeeperPromptID = nil
         let responseWindowID = beeperResponseWindowIDForActiveRecording
@@ -5524,49 +3763,6 @@ final class DictationViewModel: ObservableObject {
            beeperMutedUntil(chatID: chatID).map({ $0 > Date() }) != true {
             flushBeeperResponses(chatID: chatID)
         }
-    }
-
-    private func clearActiveCodexRecording(cancelContext: Bool = false) {
-        activeCodexPromptID = nil
-        activeCodexThreadID = nil
-        if let responseWindowID = activeCodexResponseWindowID {
-            hermesResponseWindowStates = HermesResponseWindowLifecycle
-                .replyRecordingCancelled(
-                    hermesResponseWindowStates,
-                    sessionID: responseWindowID
-                )
-        }
-        activeCodexResponseWindowID = nil
-        if cancelContext {
-            clearCodexContextCapture(cancel: true)
-        }
-    }
-
-    private func clearHermesScreenshotCapture(cancel: Bool) {
-        if cancel {
-            hermesScreenshotTask?.cancel()
-        }
-        hermesScreenshotTask = nil
-    }
-
-    private func clearHermesClipboardCapture(cancel: Bool) {
-        if cancel {
-            hermesClipboardTask?.cancel()
-        }
-        hermesClipboardTask = nil
-    }
-
-    private nonisolated static func captureHermesContextScreenshot() async -> ScreenCaptureSnapshot? {
-        let service = ScreenCaptureService()
-        let snapshot = await service.captureActiveWindowImage(maxDimension: 1920, lossless: false)
-        if let snapshot {
-            AppLog.screen.info(
-                "Hermes context screenshot captured method=\(snapshot.method.rawValue, privacy: .public) width=\(snapshot.width) height=\(snapshot.height)"
-            )
-        } else {
-            AppLog.screen.warning("Hermes context screenshot unavailable; sending text-only turn")
-        }
-        return snapshot
     }
 
     private nonisolated static func captureHermesClipboardContext(
@@ -5590,9 +3786,9 @@ final class DictationViewModel: ObservableObject {
             retentionWindow: retentionWindow
         )
         if normalized != nil {
-            AppLog.dictation.log("Hermes clipboard context captured")
+            AppLog.dictation.log("Beeper clipboard context captured")
         } else {
-            AppLog.dictation.log("Hermes clipboard context skipped because copied text was stale or unavailable")
+            AppLog.dictation.log("Beeper clipboard context skipped because copied text was stale or unavailable")
         }
         return normalized
     }
@@ -5604,7 +3800,7 @@ final class DictationViewModel: ObservableObject {
             }
             return (result as? NSNumber)?.intValue ?? -1
         } catch {
-            AppLog.dictation.warning("Hermes clipboard change count unavailable")
+            AppLog.dictation.warning("Beeper clipboard change count unavailable")
             return -1
         }
     }
@@ -5615,16 +3811,6 @@ final class DictationViewModel: ObservableObject {
         trigger: DictationTriggerTimes = DictationTriggerTimes()
     ) async {
         let state = await controller.currentState()
-        if id == HermesAgentHotkey.promptID {
-            guard hermesAgentEnabled else { return }
-            await handleHermesPromptHotkey(
-                id: SimplePromptKind.command.promptID,
-                phase: phase,
-                currentState: state,
-                trigger: trigger
-            )
-            return
-        }
         if id == BeeperHotkey.promptID {
             guard beeperEnabled else { return }
             await handleBeeperPromptHotkey(
@@ -5635,19 +3821,7 @@ final class DictationViewModel: ObservableObject {
             )
             return
         }
-        if id == CodexHotkey.promptID {
-            guard codexEnabled else { return }
-            await handleCodexPromptHotkey(
-                id: SimplePromptKind.command.promptID,
-                phase: phase,
-                currentState: state,
-                trigger: trigger
-            )
-            return
-        }
-        if activeHermesPromptID != nil
-            || activeBeeperPromptID != nil
-            || activeCodexPromptID != nil {
+        if activeBeeperPromptID != nil {
             return
         }
 
@@ -6041,21 +4215,6 @@ enum SimpleDefaultsKey {
     static let voiceEngine = "simple.voice.engine"
     static let openRouterTranscriptionModel = "transcription.openrouter.model"
     static let sidebar = "simple.sidebar.selection"
-    static let hermesSelection = "hermes.shortcut.selection"
-    static let hermesScreenContextEnabled = "hermes.context.screenText.enabled"
-    static let hermesScreenshotEnabled = "hermes.context.screenshot.enabled"
-    static let hermesClipboardContextEnabled = "hermes.context.clipboard.enabled"
-    static let hermesClipboardTimeoutSeconds = "hermes.context.clipboard.timeoutSeconds"
-    static let hermesPostProcessingEnabled = "hermes.postProcessing.enabled"
-    static let codexEnabled = "codex.enabled"
-    static let codexRootFolder = "codex.rootFolder"
-    static let codexSelection = "codex.shortcut.selection"
-    static let codexPinNewTasks = "codex.pinNewTasks"
-    static let codexMonitorProjectlessTasks = "codex.monitorProjectlessTasks"
-    static let codexPostProcessingEnabled = "codex.postProcessing.enabled"
-    static let codexClipboardContextEnabled = "codex.context.clipboard.enabled"
-    static let codexClipboardTimeoutSeconds = "codex.context.clipboard.timeoutSeconds"
-    static let codexOwnedThreadIDs = "codex.ownedThreadIDs"
     static let beeperSelection = "beeper.shortcut.selection"
     static let beeperPostProcessingEnabled = "beeper.postProcessing.enabled"
     static let beeperClipboardContextEnabled = "beeper.context.clipboard.enabled"
@@ -6206,24 +4365,6 @@ private extension DictationViewModel {
         return SimpleSidebarItem(rawValue: raw) ?? .dictation
     }
 
-    static func loadHermesSelection() -> HotkeyManager.Selection? {
-        if let raw = AppConfig.defaults.string(forKey: SimpleDefaultsKey.hermesSelection) {
-            return HotkeyManager.Selection(rawValue: raw)
-        }
-        let fallback: HotkeyManager.Selection = .backslash
-        let dictation = loadSimpleSettings(for: .dictation).selection
-        let command = loadSimpleSettings(for: .command).selection
-        return fallback == dictation || fallback == command ? nil : fallback
-    }
-
-    func persistHermesSelection() {
-        if let hermesSelection {
-            AppConfig.defaults.set(hermesSelection.rawValue, forKey: SimpleDefaultsKey.hermesSelection)
-        } else {
-            AppConfig.defaults.removeObject(forKey: SimpleDefaultsKey.hermesSelection)
-        }
-    }
-
     static func loadBeeperSelection() -> HotkeyManager.Selection? {
         guard let raw = AppConfig.defaults.string(forKey: SimpleDefaultsKey.beeperSelection) else {
             return nil
@@ -6237,29 +4378,6 @@ private extension DictationViewModel {
         } else {
             AppConfig.defaults.removeObject(forKey: SimpleDefaultsKey.beeperSelection)
         }
-    }
-
-    static func loadCodexSelection() -> HotkeyManager.Selection? {
-        guard let raw = AppConfig.defaults.string(forKey: SimpleDefaultsKey.codexSelection) else {
-            return nil
-        }
-        return HotkeyManager.Selection(rawValue: raw)
-    }
-
-    func persistCodexSelection() {
-        if let codexSelection {
-            AppConfig.defaults.set(codexSelection.rawValue, forKey: SimpleDefaultsKey.codexSelection)
-        } else {
-            AppConfig.defaults.removeObject(forKey: SimpleDefaultsKey.codexSelection)
-        }
-    }
-
-    static func loadCodexOwnedThreadIDs() -> Set<String> {
-        Set(AppConfig.defaults.stringArray(forKey: SimpleDefaultsKey.codexOwnedThreadIDs) ?? [])
-    }
-
-    static func saveCodexOwnedThreadIDs(_ threadIDs: Set<String>) {
-        AppConfig.defaults.set(threadIDs.sorted(), forKey: SimpleDefaultsKey.codexOwnedThreadIDs)
     }
 }
 

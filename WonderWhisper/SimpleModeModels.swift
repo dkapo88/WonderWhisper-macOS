@@ -28,7 +28,6 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
   case meetings
   case dictation
   case command
-  case hermes
   case vocabulary
   case comparison
 
@@ -37,7 +36,6 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
   enum Group: String, CaseIterable, Identifiable {
     case library
     case modes
-    case agents
     case tools
 
     var id: String { rawValue }
@@ -46,7 +44,6 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
       switch self {
       case .library: return "Library"
       case .modes: return "Modes"
-      case .agents: return "Agents"
       case .tools: return "Tools"
       }
     }
@@ -55,7 +52,6 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
       switch self {
       case .library: return [.history, .meetings]
       case .modes: return [.dictation, .command]
-      case .agents: return [.hermes]
       case .tools: return [.vocabulary, .comparison]
       }
     }
@@ -69,7 +65,6 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
     switch self {
     case .dictation: return "Dictation"
     case .command: return "Command"
-    case .hermes: return "Hermes"
     case .meetings: return "Meetings"
     case .vocabulary: return "Vocabulary"
     case .history: return "History"
@@ -81,7 +76,6 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
     switch self {
     case .dictation: return "mic"
     case .command: return "wand.and.stars"
-    case .hermes: return "sparkles"
     case .meetings: return "person.2"
     case .vocabulary: return "character.book.closed"
     case .history: return "clock"
@@ -90,16 +84,8 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
   }
 }
 
-enum HermesAgentHotkey {
-  static let promptID = UUID(uuidString: "0A613210-344E-4B5C-9515-F0E9CA54A5D2")!
-}
-
 enum BeeperHotkey {
   static let promptID = UUID(uuidString: "F7E9C20B-4D76-44E8-8B37-B9FA35E5F7D7")!
-}
-
-enum CodexHotkey {
-  static let promptID = UUID(uuidString: "FC89D025-8417-4DE6-A078-B6F2A9D151D5")!
 }
 
 enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {

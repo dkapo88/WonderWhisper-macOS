@@ -139,88 +139,10 @@ erDiagram
 
 ---
 
-### 3. Hermes Persistent Chat System
+### 3. Retired Hermes chat files
 
-```mermaid
-erDiagram
-    HermesChatSession ||--o{ HermesChatMessage : "contains"
-
-    HermesChatSession {
-        UUID id PK
-        String title
-        String conversationName "unique Hermes API conversation"
-        String serverSessionID "optional X-Hermes-Session-Id"
-        Date createdAt
-        Date updatedAt
-        String status "open, waiting, responded, error, interrupted, archived, closed"
-    }
-
-    HermesChatMessage {
-        UUID id PK
-        String role "user, assistant, or error"
-        String text
-        Date createdAt
-        String[] contextLabels "screen text, screenshot, clipboard"
-        String clipboardText "optional copied text preview payload"
-    }
-```
-
-**HermesChatSession**: Persistent Hermes task thread. Each session owns a unique API `conversation` value derived from the configured Hermes conversation prefix plus the session id, allowing simultaneous background Hermes tasks to continue independently.
-New sessions start with the generic title `New Hermes Task`; after the first user
-turn is captured, the app asks the configured OpenRouter LLM model for a concise
-local title and updates only the matching session id. Title generation is local to
-WonderWhisper state and is not sent through Hermes.
-
-**HermesChatMessage**: Messages shown in the selected Hermes sidebar Chat session. Messages are appended from the dedicated Hermes voice loop:
-- User messages show the spoken transcript after optional Hermes LLM post-processing, not the enriched payload sent to the API.
-- Typed user replies can also be sent from the Hermes Chat tab or a response window
-  without starting audio recording. Typed replies are sent as entered and are
-  stored in the same session history.
-- Assistant messages show the Hermes response with Markdown rendering.
-- Error messages preserve failed transcription or API turn feedback.
-- Context labels indicate which optional payloads were sent with the user turn.
-- User messages that include clipboard context persist the normalized clipboard text
-  so the Chat UI can reveal the exact copied text from the Clipboard tag on demand.
-  Legacy messages may have the label without the preview payload.
-- Clipboard context is eligible only when the copied text was captured within
-  the configured Hermes clipboard timeout before the Hermes recording starts.
-  The default is 60 seconds and can be adjusted from 1 to 600 seconds. The
-  request may finish later; the recording start time determines whether copied
-  text is included.
-- `hermes.postProcessing.enabled` controls whether Hermes dictation text is cleaned
-  through the existing OpenRouter post-processing/vocabulary flow before it is sent
-  to the Hermes API. When disabled, the raw transcript is sent.
-
-**Persistence**: `HermesSessionStore` persists recent Hermes sessions in `~/Library/Application Support/HermesWhisper/HermesChat/sessions.json`. The default retention limit is 25 sessions, controlled by `hermes.sessions.maxSessions`; each session keeps the latest 50 messages by default, controlled by `hermes.chat.maxMessages`. `messages.json` from the previous flat chat history format is migrated into a `Previous Hermes Chat` session when `sessions.json` does not exist. Completed Hermes turns also write to the general `HistoryEntry` store with transcript, output, screen context, screenshot metadata, and LLM message payloads.
-
-Persisted sessions found in `waiting` state after app launch are recovered as `interrupted`,
-because the remote Hermes task may have continued after the local app process was restarted.
-Interrupted sessions remain replyable so the user can reinitiate the same Hermes conversation.
-
-Hermes sessions have an Active/Archive lifecycle in the app UI. Archiving removes a
-session from the active list but keeps the local session record and message history
-available in the Archive tab; legacy `closed` sessions are treated as archived.
-Restoring an archived session returns it to a replyable active state inferred from its
-latest message. Deleting a session permanently removes only the local WonderWhisper
-record; it does not delete remote Hermes VPS context unless the API later adds a
-separate remote delete operation.
-
-### 3a. Codex Task Integration
-
-`CodexAppServerClient` launches the Codex desktop app's bundled `codex app-server` process and uses
-JSONL requests to start, list, read, monitor, and send the initial turn to Codex tasks. New voice
-tasks are non-ephemeral and use a prompt-derived working directory under
-`~/Documents/Codex/YYYY-MM-DD/<prompt-slug>/`. WonderWhisper persists only the task IDs it creates;
-the conversation remains owned by Codex and is available in the Codex desktop app.
-
-Each response window maps its UUID-shaped Codex task ID back to that exact task. Voice and typed
-replies use `CodexDesktopIPCClient` to start the turn through the running desktop app, then tail the
-task rollout until completion. This keeps follow-up user and agent messages in the desktop task's
-live state. The ambient monitor polls projectless task IDs from
-`~/.codex/.codex-global-state.json`, unions them with WonderWhisper-created task IDs, and surfaces
-newly completed agent messages without importing a full local chat history. Automatic pinning opens
-the task's `codex://threads/<id>` deep link and invokes the Codex Pin Task shortcut, which requires
-macOS Accessibility permission.
+The Hermes integration was retired in December 2026. Chat sessions it wrote under
+`HermesChat/` (`sessions.json`, legacy `messages.json`) stay on disk; nothing reads or writes them.
 
 ### 3b. Beeper Monitoring State
 
@@ -557,7 +479,7 @@ erDiagram
     }
     
     SimpleSidebarItem {
-        String value "codex, hermes, beeper, meetings, history, comparison, dictation, command, vocabulary, microphone, permissions, settings"
+        String value "meetings, history, comparison, dictation, command, vocabulary, microphone, permissions, settings"
     }
     
     SimpleVoiceEngine {
@@ -577,17 +499,11 @@ erDiagram
     DictationViewModel ||--|| HistoryStore : "uses"
     DictationViewModel ||--|| ConversationHistoryStore : "uses"
     DictationViewModel ||--|{ FavoriteLLMModel : "tracks"
-    DictationViewModel ||--|| HermesAgentSettings : "uses when enabled"
-    DictationViewModel ||--|| HermesSessionStore : "loads and saves"
-    DictationViewModel ||--o{ HermesChatSession : "tracks Hermes sessions"
     
     HistoryStore ||--|{ HistoryEntry : "stores"
     
     ConversationHistoryStore ||--|{ PromptConversationMessage : "stores"
     ConversationHistoryStore ||--|{ ConversationHistoryMetadata : "tracks"
-
-    HermesSessionStore ||--o{ HermesChatSession : "persists"
-    HermesChatSession ||--o{ HermesChatMessage : "contains"
 
     MeetingCoordinator ||--o{ MeetingSession : "manages"
     MeetingSessionStore ||--o{ MeetingSession : "persists"
@@ -610,11 +526,6 @@ erDiagram
         String llmModel
         Bool screenContextEnabled
         ScreenContextCaptureMode screenContextCaptureMode
-        Bool codexEnabled
-        String codexRootFolder
-        Bool codexPinNewTasks
-        Bool codexMonitorProjectlessTasks
-        Bool hermesAgentEnabled
         Bool beeperEnabled
         String beeperChatID
         Bool beeperClipboardContextEnabled
@@ -622,9 +533,6 @@ erDiagram
         Bool beeperResponseMonitoringEnabled
         Double beeperResponsePollingIntervalSeconds
         Double beeperResponsePollingTimeoutSeconds
-        UUID selectedHermesSessionID FK "optional"
-        HermesChatSession[] hermesSessions
-        HermesChatMessage[] hermesChatMessages
     }
     
     HistoryStore {
@@ -633,23 +541,10 @@ erDiagram
         Bool isLoadingMore
     }
 
-    HermesSessionStore {
-        Int maxMessagesPerSession
-        Int maxSessions
-        URL fileURL
-    }
-    
     FavoriteLLMModel {
         UUID id PK
         String provider
         String model
-    }
-
-    HermesAgentSettings {
-        String baseURLString
-        String model
-        String conversationName
-        TimeInterval timeout
     }
 ```
 
@@ -678,9 +573,7 @@ QA Debug builds (see Overview) use the same layout under `$WW_QA_ROOT/Applicatio
 │       ├── <promptID>_messages.json    # PromptConversationMessage[]
 │       └── <promptID>_metadata.json    # ConversationHistoryMetadata
 ├── Sync/                  # iCloud Records state (identity.json, *-state.json, deletes.log)
-├── HermesChat/
-    ├── sessions.json      # Last retained HermesChatSession[] rows
-    └── messages.json      # Legacy flat HermesChatMessage[] rows, migrated on load
+├── HermesChat/            # Retired Hermes chat files, left in place and unread
 └── Meetings/
     └── <uuid>/
         ├── manifest.json          # MeetingSession and MeetingTranscriptToken[]
@@ -791,29 +684,8 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `meeting.overlay.enabled` | Bool | Show the compact translucent transcript/context companion while recording; defaults to true |
 | `meeting.ticketBaseURL` | String | Optional Jira browse base URL for live ticket links; defaults to Hapana Jira |
 | `meeting.webhooks.endpoints` | Data | JSON-encoded `MeetingWebhookEndpoint[]` (non-secret fields only); excluded from settings sync |
-| `hermes.agent.enabled` | Bool | Enable the dedicated Hermes voice hotkey |
-| `hermes.api.baseURL` | String | Hermes API server URL; blank by default, root and `/v1` URLs are both accepted |
-| `hermes.conversation.name` | String | Hermes conversation prefix used when creating new sessions |
-| `hermes.model` | String | Fallback Hermes API model field when no profile is configured |
-| `hermes.profile.name` | String | Optional Hermes API profile/model name; blank uses the server default, nonblank is sent as the request model and verified against `/v1/models` |
-| `hermes.timeout` | Double | Hermes request timeout (stored in seconds; settings UI edits whole minutes), default 1,200 seconds, clamped from 15 seconds to 1,800 seconds |
-| `hermes.shortcut.selection` | String | Dedicated Hermes activation key; defaults to `backslash` and accepts `backslash`, `f5`, and modifier-key selections |
-| `hermes.context.screenText.enabled` | Bool | Include Hermes OCR/screen text context |
-| `hermes.context.screenshot.enabled` | Bool | Attach Hermes active-window screenshot images |
-| `hermes.context.clipboard.enabled` | Bool | Include Hermes copied text / clipboard context |
-| `hermes.context.clipboard.timeoutSeconds` | Double | Hermes copied text freshness timeout; default 20 seconds, clamped from 1 to 600 seconds |
-| `hermes.postProcessing.enabled` | Bool | Clean Hermes dictations through the OpenRouter post-processing flow before sending |
-| `hermes.chat.maxMessages` | Int | Maximum persisted Hermes chat messages to retain; default 50 |
-| `hermes.sessions.maxSessions` | Int | Maximum persisted Hermes sessions to retain; default 25 |
-| `codex.enabled` | Bool | Enable Codex voice tasks and the dedicated hotkey |
-| `codex.rootFolder` | String | Root folder for new dated Codex task directories; defaults to `~/Documents/Codex` |
-| `codex.shortcut.selection` | String | Optional dedicated Codex activation key |
-| `codex.pinNewTasks` | Bool | Automatically open and pin newly created Codex tasks; defaults to true |
-| `codex.monitorProjectlessTasks` | Bool | Monitor completed responses from projectless Codex tasks; defaults to true |
-| `codex.postProcessing.enabled` | Bool | Clean Codex voice transcripts through the Dictation post-processing flow before sending |
-| `codex.context.clipboard.enabled` | Bool | Include recently copied text with Codex voice turns |
-| `codex.context.clipboard.timeoutSeconds` | Double | Codex copied-text freshness timeout; defaults to the shared clipboard retention window |
-| `codex.ownedThreadIDs` | Array<String> | Codex task IDs created by WonderWhisper and retained for ambient monitoring |
+| `hermes.*` (14 keys) | — | Retired with the Hermes integration (December 2026). Stored values stay on disk unread and are not synced; an older build's entries in the settings sync file are kept as they are |
+| `codex.*` (9 keys) | — | Retired with the Codex integration (December 2026). Stored values stay on disk unread and are not synced; an older build's entries in the settings sync file are kept as they are |
 | `beeper.enabled` | Bool | Enable the dedicated Beeper voice-send hotkey |
 | `beeper.api.baseURL` | String | Beeper Desktop API base URL; defaults to `http://localhost:23373`, root and `/v1` URLs are both accepted |
 | `beeper.chat.id` | String | Target Beeper chat ID for send-only voice messages |
@@ -966,7 +838,7 @@ memory, so tests never read or write Keychain items.
 | `XAI_API_KEY` | xAI API authentication (Grok Speech-to-Text) |
 | `SONIOX_API_KEY` | Soniox API authentication |
 | `COHERE_API_KEY` | Cohere API authentication (Cohere Transcribe 2 and Nano, dictation only) |
-| `HERMES_API_SERVER_KEY` | Hermes API server bearer token |
+| `HERMES_API_SERVER_KEY` | Retired Hermes bearer token; left in the Keychain, unread |
 | `BEEPER_ACCESS_TOKEN` | Beeper Desktop API access token |
 | `meeting.webhook.<id>.signingSecret` | Meeting webhook signing secret |
 | `meeting.webhook.<id>.headers` | Meeting webhook custom header values (JSON), including a moved MausBot `Authorization` header |
@@ -995,10 +867,6 @@ erDiagram
         String[] simpleCustomModels
         Bool simpleLLMEnabled
         SimpleSidebarItem simpleSidebarSelection
-        Bool hermesAgentEnabled
-        Bool hermesScreenContextEnabled
-        Bool hermesScreenshotEnabled
-        Bool hermesClipboardContextEnabled
         Bool beeperEnabled
         String beeperChatID
         String beeperBaseURLString
@@ -1007,9 +875,6 @@ erDiagram
         Bool beeperResponseMonitoringEnabled
         Double beeperResponsePollingIntervalSeconds
         Double beeperResponsePollingTimeoutSeconds
-        UUID selectedHermesSessionID "optional"
-        HermesChatSession[] hermesSessions
-        HermesChatMessage[] hermesChatMessages
         HermesResponseWindowState[] hermesResponseWindowStates
     }
 ```
@@ -1037,10 +902,6 @@ struct AppConfig {
     // Keychain Aliases (active)
     static let groqAPIKeyAlias: String = "GROQ_API_KEY"
     static let openrouterAPIKeyAlias: String = "OPENROUTER_API_KEY"
-    static let hermesAPIKeyAlias: String = "HERMES_API_SERVER_KEY"
-    static let defaultHermesBaseURLString: String = ""
-    static let defaultHermesModel: String = "hermes-agent"
-    static let defaultHermesConversationName: String = "wonderwhisper-mac"
     static let beeperAccessTokenAlias: String = "BEEPER_ACCESS_TOKEN"
     static let defaultBeeperBaseURLString: String = "http://localhost:23373"
 }
@@ -1056,6 +917,11 @@ struct AppConfig {
 
 ### Changelog
 
+- **v1.37 (December 8, 2026)**: Retired the Hermes integration. Its `hermes.*` defaults, the
+  `HermesChat/` files and the `HERMES_API_SERVER_KEY` Keychain item are no longer read, written or
+  synced and stay in place; the response window has only the Beeper source and no voice reply.
+- **v1.36 (December 8, 2026)**: Retired the Codex integration. Its `codex.*` defaults are no longer
+  read, written or synced and stay on disk untouched; the response window has no Codex source.
 - **v1.35 (December 8, 2026)**: Added Parakeet Unified Live (issue #93), a new `parakeet.version`
   value `unified-live` that streams dictation on device. No new keys and no schema change; an
   older version reads the value as `unified`.
@@ -1219,57 +1085,6 @@ sequenceDiagram
     
     DictationViewModel->>ConversationHistoryStore: addMessage(user)
     DictationViewModel->>ConversationHistoryStore: addMessage(assistant)
-```
-
-### Hermes Voice Flow
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant DictationViewModel
-    participant DictationController
-    participant HermesAPI
-    participant HermesSessionStore
-    participant HistoryStore
-
-    User->>DictationViewModel: Trigger Hermes hotkey
-    DictationViewModel->>DictationViewModel: Reply to visible response window session, else create a new session
-    DictationViewModel->>DictationViewModel: Start screenshot capture and configured clipboard eligibility check
-    DictationViewModel->>DictationController: Start recording
-    User->>DictationViewModel: Trigger Hermes hotkey again
-    DictationViewModel->>DictationController: Finish transcription-only turn
-    DictationController-->>DictationViewModel: Transcript + audio/context metadata
-    DictationViewModel->>DictationViewModel: Optionally clean transcript and generate local session title
-    DictationViewModel->>HermesSessionStore: append user message and mark session waiting
-    DictationViewModel->>HermesAPI: POST /v1/responses with session conversation and enabled context
-    HermesAPI-->>DictationViewModel: Assistant response
-    DictationViewModel->>HermesSessionStore: append assistant message and mark session responded
-    DictationViewModel->>HistoryStore: append transcript/response entry and screenshot metadata
-    DictationViewModel-->>User: Show response window for that session
-    User->>DictationViewModel: Interrupt stale or active waiting session
-    DictationViewModel->>HermesSessionStore: mark session interrupted and keep it replyable
-    User->>DictationViewModel: Archive, restore, or delete a local session record
-    DictationViewModel->>HermesSessionStore: persist active/archive lifecycle changes
-```
-
-### Codex Voice Flow
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant WonderWhisper
-    participant AppServer as Codex App Server
-    participant Desktop as Codex Desktop
-
-    User->>WonderWhisper: Trigger Codex hotkey
-    WonderWhisper->>WonderWhisper: Target frontmost Codex response window or create dated task folder
-    WonderWhisper->>AppServer: Create task and send its initial turn
-    WonderWhisper->>Desktop: Send existing-task replies through local IPC
-    Desktop-->>WonderWhisper: Persist task turn and completion
-    WonderWhisper->>Desktop: Open deep link and pin new task
-    WonderWhisper-->>User: Show task-specific response window
-    User->>Desktop: Continue the same task directly in Codex
-    WonderWhisper->>AppServer: Poll projectless tasks and surface later completed responses
 ```
 
 ---

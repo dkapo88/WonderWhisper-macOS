@@ -2,14 +2,14 @@ import Testing
 @testable import WonderWhisper
 
 struct ExperimentalBadgeTests {
-  @Test func onlyCodexBeeperAndHermesShortcutFlowsAreExperimental() {
+  @Test func onlyTheBeeperShortcutFlowIsExperimental() {
     let experimental = ShortcutFlow.allCases.filter(\.isExperimental)
-    #expect(Set(experimental) == [.codex, .beeper, .hermes])
+    #expect(experimental == [.beeper])
   }
 
-  @Test func onlyCodexBeeperAndHermesIntegrationsAreExperimental() {
+  @Test func onlyTheBeeperIntegrationIsExperimental() {
     let experimental = SettingsTab.Integration.allCases.filter(\.isExperimental)
-    #expect(Set(experimental) == [.codex, .beeper, .hermes])
+    #expect(experimental == [.beeper])
   }
 
   @Test func experimentalExplanationMatchesTheAgreedWording() {
