@@ -338,88 +338,11 @@ final class InsertionService: DictationTextInserting {
               let menubarCF = menubarObj,
               CFGetTypeID(menubarCF) == AXUIElementGetTypeID() else { return false }
         let menubar = menubarCF as! AXUIElement
-        if let item = findTopLevelPasteMenuItem(in: menubar) ?? findPasteMenuItem(in: menubar) {
+        if let item = findPasteMenuItem(in: menubar) {
             let res = AXUIElementPerformAction(item, kAXPressAction as CFString)
             return res == .success
         }
         return false
-    }
-
-    struct MenuItemFacts {
-        var isMenuItem: Bool, title: String?, cmdChar: String?, cmdModifiers: Int?, enabled: Bool
-    }
-
-    /// Fast path: read only the items directly inside each top-level menu, one batched AX call
-    /// each, instead of walking every submenu. It returns an item only when it is the one plain,
-    /// enabled Command-V Paste and the first item main's matcher would accept; any failed read,
-    /// ambiguity, miss or overrun of `budget` returns nil so the full walk runs unchanged.
-    /// `children` and `facts` get the time left and return nil when a read fails.
-    static func topLevelPasteMenuItem<Element>(
-        in menubar: Element,
-        budget: TimeInterval = 0.06,
-        now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-        children: (Element, TimeInterval) -> [Element]?,
-        facts: (Element, TimeInterval) -> MenuItemFacts?
-    ) -> Element? {
-        let deadline = now() + budget
-        func remaining() -> TimeInterval? {
-            let left = deadline - now()
-            return left > 0 ? left : nil
-        }
-        guard let left = remaining(), let barItems = children(menubar, left) else { return nil }
-        var candidate: Element?
-        // The first bar item is the Apple menu, which never holds Paste.
-        for barItem in barItems.dropFirst() {
-            guard let left = remaining(), let menus = children(barItem, left) else { return nil }
-            guard let menu = menus.first else { continue }
-            guard let left = remaining(), let items = children(menu, left) else { return nil }
-            for item in items {
-                guard let left = remaining(), let info = facts(item, left) else { return nil }
-                guard info.isMenuItem, isPasteMenuItem(title: info.title, cmdChar: info.cmdChar) else { continue }
-                let plain = info.cmdChar?.lowercased() == "v" && info.cmdModifiers == 0 && info.enabled
-                // Main would press a paste-like item ahead of plain Paste; two plain ones are ambiguous.
-                if candidate == nil && !plain || candidate != nil && plain { return nil }
-                if plain { candidate = item }
-            }
-        }
-        return candidate
-    }
-
-    private func findTopLevelPasteMenuItem(in menubar: AXUIElement) -> AXUIElement? {
-        let attributes = [kAXRoleAttribute, kAXTitleAttribute, kAXMenuItemCmdCharAttribute,
-                          kAXMenuItemCmdModifiersAttribute, kAXEnabledAttribute] as CFArray
-        return Self.topLevelPasteMenuItem(in: menubar, children: { element, left in
-            AXUIElementSetMessagingTimeout(element, Float(left))
-            var childrenObj: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenObj) == .success
-            else { return nil }
-            return childrenObj as? [AXUIElement]
-        }, facts: { item, left in
-            AXUIElementSetMessagingTimeout(item, Float(left))
-            var valuesObj: CFArray?
-            guard AXUIElementCopyMultipleAttributeValues(item, attributes, [], &valuesObj) == .success,
-                  let values = valuesObj as? [AnyObject], values.count == 5,
-                  !values.contains(where: Self.isFailedAXRead) else { return nil }
-            return MenuItemFacts(
-                isMenuItem: values[0] as? String == kAXMenuItemRole as String,
-                title: values[1] as? String, cmdChar: values[2] as? String,
-                cmdModifiers: (values[3] as? NSNumber)?.intValue,
-                enabled: (values[4] as? NSNumber)?.boolValue ?? false
-            )
-        })
-    }
-
-    /// A per-attribute error other than "no value" or "unsupported" means the read failed.
-    private static func isFailedAXRead(_ value: AnyObject) -> Bool {
-        guard CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError
-        else { return false }
-        var error = AXError.success
-        AXValueGetValue(value as! AXValue, .axError, &error)
-        return error != .noValue && error != .attributeUnsupported
-    }
-
-    static func isPasteMenuItem(title: String?, cmdChar: String?) -> Bool {
-        (title?.lowercased() ?? "").contains("paste") || cmdChar?.lowercased() == "v"
     }
 
     private func findPasteMenuItem(in element: AXUIElement, depth: Int = 0) -> AXUIElement? {
@@ -436,9 +359,11 @@ final class InsertionService: DictationTextInserting {
             if role == (kAXMenuItemRole as String) {
                 var titleObj: CFTypeRef?
                 _ = AXUIElementCopyAttributeValue(child, kAXTitleAttribute as CFString, &titleObj)
+                let title = (titleObj as? String)?.lowercased() ?? ""
                 var cmdCharObj: CFTypeRef?
                 _ = AXUIElementCopyAttributeValue(child, kAXMenuItemCmdCharAttribute as CFString, &cmdCharObj)
-                if Self.isPasteMenuItem(title: titleObj as? String, cmdChar: cmdCharObj as? String) {
+                let cmdChar = (cmdCharObj as? String)?.lowercased()
+                if title.contains("paste") || cmdChar == "v" {
                     return child
                 }
             }
