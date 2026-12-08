@@ -16,8 +16,13 @@ struct ContentView: View {
 
   var body: some View {
     NavigationSplitView {
+      // The same column width as the Settings sidebar, so both windows read as one app.
       MainSidebarList(selection: selectionBinding)
-        .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
+        .navigationSplitViewColumnWidth(
+          min: DesignTokens.Width.settingsSidebar,
+          ideal: DesignTokens.Width.settingsSidebar,
+          max: 260
+        )
         .safeAreaInset(edge: .bottom, spacing: 0) {
           settingsButton
         }
@@ -31,6 +36,7 @@ struct ContentView: View {
         detail
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
+      .background(DesignTokens.Palette.windowBackground)
       .navigationTitle(vm.simpleSidebarSelection.title)
     }
     .frame(minWidth: 780, minHeight: 500)
@@ -66,7 +72,8 @@ struct ContentView: View {
     }
     .buttonStyle(.borderless)
     .foregroundStyle(.secondary)
-    .padding(.horizontal, DesignTokens.Spacing.medium)
+    // Lines the gear up with the sidebar row icons above it.
+    .padding(.horizontal, DesignTokens.Spacing.medium + DesignTokens.Spacing.xxSmall)
     .padding(.vertical, DesignTokens.Spacing.small)
     .help("Open Settings (⌘,)")
   }
@@ -96,14 +103,15 @@ struct ContentView: View {
   }
 }
 
-/// The grouped sidebar of work surfaces (Library, Modes, Agents, Tools).
+/// The sidebar of work surfaces, styled like the Settings sidebar: untitled groups (Library,
+/// Modes, Agents, Tools) set apart by space, one `SidebarItem` per page.
 struct MainSidebarList: View {
   @Binding var selection: SimpleSidebarItem?
 
   var body: some View {
     List(selection: $selection) {
       ForEach(SimpleSidebarItem.Group.allCases) { group in
-        Section(group.title) {
+        Section {
           ForEach(group.items) { item in
             SidebarItem(item.title, systemImage: item.systemImage)
               .tag(item)
@@ -112,6 +120,7 @@ struct MainSidebarList: View {
       }
     }
     .listStyle(.sidebar)
+    .accessibilityLabel("Pages")
   }
 }
 

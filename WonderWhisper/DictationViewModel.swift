@@ -853,6 +853,19 @@ final class DictationViewModel: ObservableObject {
                 language: transcriptionLanguage,
                 vocabularyTerms: initialVoiceVocabularyTerms
             )
+        } else if CohereTranscriptionProvider.isCohereModel(activeTranscriptionModel) {
+            transcriber = CohereTranscriptionProvider(
+                client: CohereHTTPClient(apiKeyProvider: {
+                    KeychainService().getSecret(forKey: AppConfig.cohereAPIKeyAlias)
+                })
+            )
+            transcriberSettings = TranscriptionSettings(
+                endpoint: AppConfig.cohereAudioTranscriptions,
+                model: activeTranscriptionModel,
+                timeout: transcriptionTimeout,
+                language: transcriptionLanguage,
+                vocabularyTerms: initialVoiceVocabularyTerms
+            )
         } else {
             transcriber = GroqTranscriptionProvider(client: http)
             transcriberSettings = TranscriptionSettings(
@@ -936,6 +949,7 @@ final class DictationViewModel: ObservableObject {
             }
         }
         if let initialParakeet { wireParakeetObservers(initialParakeet) }
+        wireQwenBusyCheck()
         modelStatus.onDownloadFinished = { [weak self] model in
             self?.modelFilesDidDownload(model)
         }
@@ -1422,6 +1436,19 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
+    /// Qwen follows the same idle unload rules as the dictation Parakeet model.
+    private func wireQwenBusyCheck() {
+        let check = Self.idleUnloadBusyCheck(
+            startupInProgress: { [weak self] in await self?.recordingStartInProgress ?? false },
+            controllerState: { [weak self] in
+                guard let controller = await self?.controller else { return .idle }
+                return await controller.currentState()
+            },
+            meetingActive: { [weak self] in await self?.isMeetingRunning ?? false }
+        )
+        Task { await QwenASRRuntime.shared.setBusyCheck(check) }
+    }
+
     /// The idle unload waits while a dictation is starting (before the controller records),
     /// while the controller itself is recording, transcribing, processing or inserting
     /// (including controller-only work such as History Reprocess), or while a meeting starts
@@ -1447,6 +1474,7 @@ final class DictationViewModel: ObservableObject {
 
     /// "Keep model in memory" changed: restart the idle clock under the new duration.
     func keepModelInMemoryDidChange() {
+        Task { await QwenASRRuntime.shared.keepInMemoryDidChange() }
         guard let provider = dictationParakeet else { return }
         Task { await provider.scheduleIdleUnload() }
     }
@@ -1661,9 +1689,12 @@ final class DictationViewModel: ObservableObject {
                 userInfo: refcon
             ) else { return false }
 
+            guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+                CFMachPortInvalidate(tap)
+                return false
+            }
             eventTap = tap
-            runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-            guard let source = runLoopSource else { return false }
+            runLoopSource = source
 
             CFRunLoopAddSource(CFRunLoopGetMain(), source, CFRunLoopMode.commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
@@ -1744,6 +1775,19 @@ final class DictationViewModel: ObservableObject {
             transcriptionProviderCache.removeValue(forKey: AppConfig.defaultXAIStreamingTranscriptionModel)
         } catch {
             settingsNotice = "Could not save xAI API key: \(error.localizedDescription)"
+        }
+    }
+
+    func saveCohereApiKey(_ value: String) {
+        let kc = KeychainService()
+        do {
+            try kc.setSecret(value, forKey: AppConfig.cohereAPIKeyAlias)
+            settingsNotice = "Cohere API key saved."
+            for model in CohereTranscriptionProvider.models {
+                transcriptionProviderCache.removeValue(forKey: model)
+            }
+        } catch {
+            settingsNotice = "Could not save Cohere API key: \(error.localizedDescription)"
         }
     }
 
@@ -5728,6 +5772,14 @@ final class DictationViewModel: ObservableObject {
                 language: voiceLanguage,
                 vocabularyTerms: voiceVocabularyTerms
             )
+        } else if CohereTranscriptionProvider.isCohereModel(voiceModel) {
+            tSettings = TranscriptionSettings(
+                endpoint: AppConfig.cohereAudioTranscriptions,
+                model: voiceModel,
+                timeout: max(5, min(120, transcriptionTimeoutSeconds)),
+                language: voiceLanguage,
+                vocabularyTerms: voiceVocabularyTerms
+            )
         } else {
             tSettings = TranscriptionSettings(
                 endpoint: AppConfig.groqAudioTranscriptions,
@@ -5872,6 +5924,12 @@ final class DictationViewModel: ObservableObject {
             provider = XAITranscriptionProvider(
                 client: XAIHTTPClient(apiKeyProvider: {
                     KeychainService().getSecret(forKey: AppConfig.xaiAPIKeyAlias)
+                })
+            )
+        } else if CohereTranscriptionProvider.isCohereModel(model) {
+            provider = CohereTranscriptionProvider(
+                client: CohereHTTPClient(apiKeyProvider: {
+                    KeychainService().getSecret(forKey: AppConfig.cohereAPIKeyAlias)
                 })
             )
         } else {

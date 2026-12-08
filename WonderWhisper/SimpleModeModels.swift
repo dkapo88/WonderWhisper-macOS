@@ -110,6 +110,8 @@ enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
   case openRouterTranscription
   case xaiSpeechToText
   case xaiStreamingSpeechToText
+  case cohereTranscribe2
+  case cohereTranscribe2Nano
 
   var id: String { rawValue }
 
@@ -122,6 +124,8 @@ enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
     case .openRouterTranscription: return "OpenRouter Voice (Cloud)"
     case .xaiSpeechToText: return "Grok STT / xAI (Cloud)"
     case .xaiStreamingSpeechToText: return "Grok STT / xAI Streaming (Cloud)"
+    case .cohereTranscribe2: return "Cohere Transcribe 2 (Cloud)"
+    case .cohereTranscribe2Nano: return "Cohere Transcribe 2 Nano (Cloud)"
     }
   }
 
@@ -141,6 +145,10 @@ enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
       return "Uploads finalized audio to xAI's Grok Speech-to-Text API with optional formatting."
     case .xaiStreamingSpeechToText:
       return "Streams live PCM audio to xAI's Grok Speech-to-Text API for lower stop-to-text latency."
+    case .cohereTranscribe2:
+      return "Uploads finalized audio to Cohere Transcribe 2 (2B). No live preview or vocabulary boosting."
+    case .cohereTranscribe2Nano:
+      return "Uploads finalized audio to Cohere Transcribe 2 Nano (450M). No live preview or vocabulary boosting."
     }
   }
 
@@ -153,6 +161,8 @@ enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
     case .openRouterTranscription: return "openrouter-transcription"
     case .xaiSpeechToText: return "xai-stt"
     case .xaiStreamingSpeechToText: return "xai-stt-streaming"
+    case .cohereTranscribe2: return AppConfig.cohereTranscribe2Model
+    case .cohereTranscribe2Nano: return AppConfig.cohereTranscribe2NanoModel
     }
   }
 
