@@ -92,7 +92,8 @@ final class DictationViewModel: ObservableObject {
             refreshEscapeMonitor()
             // Chimes for recording start/stop. The start chime waits until the mic is really
             // delivering audio (`AudioRecorder.onFirstAudio`); recording itself never waits.
-            // With speaker ducking on it plays at once, as before, before the fade gets far.
+            // With auto-mute on it plays at once, as before: output is muted before the mic
+            // starts, so a chime after first audio could not be heard.
             if isRecording {
                 if autoMuteEnabled || dictationRecorder?.hasDeliveredFirstAudio == true {
                     SoundFeedback.playStart()

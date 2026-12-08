@@ -25,11 +25,8 @@ struct AudioSettingsPane: View {
 
       Section {
         SettingsToggleRow(
-          "Quiet speakers while recording",
-          subtitle: "Fades music and calls down while you talk.",
-          info: "Speakers fade to a low level as recording starts and ease back up after. "
-            + "Headphones are left alone, as they do not reach the microphone. "
-            + "A volume you change while dictating is kept.",
+          "Mute system audio while recording",
+          subtitle: "Keeps music and calls out of dictation.",
           isOn: $vm.autoMuteEnabled
         )
         SettingsRow("Chime volume") {

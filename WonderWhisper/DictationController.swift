@@ -192,7 +192,7 @@ actor DictationController {
                 AppLog.dictation.log("Recording start")
                 insertionTargetProcessIdentifier = Self.currentExternalFrontmostProcessIdentifier()
 
-                // Fades the speakers down on its own queue; recording does not wait for it.
+                // Mutes the output on its own queue; recording does not wait for it.
                 if autoMuteEnabled {
                     SystemAudioController.shared.beginRecordingHold()
                 }
