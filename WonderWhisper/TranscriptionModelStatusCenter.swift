@@ -209,7 +209,9 @@ final class TranscriptionModelStatusCenter: ObservableObject {
   }
 
   nonisolated static let liveDownload: Downloader = { model, force, progress in
-    if force || !liveFilesPresent(model) {
+    // Unified Live's Retry fetches only missing files, so a complete install needs no room.
+    let replacesFiles = force && model != .parakeet(.unifiedLive)
+    if replacesFiles || !liveFilesPresent(model) {
       try ModelDownloadPreflight.ensureSpace(
         into: model == .qwen
           ? QwenASRManager.effectiveCacheDirectory() : ParakeetManager.modelsDirectory
