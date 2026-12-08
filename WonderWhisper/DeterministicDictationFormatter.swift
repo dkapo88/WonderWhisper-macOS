@@ -177,7 +177,10 @@ enum DeterministicDictationFormatter {
       let next = out.index(after: index)
       return out[index] != "." || next == out.endIndex || !out[next].isNumber
     }
-    if let cut {
+    if var cut {
+      // Keep the earlier sentence's closing quote or bracket.
+      while case let next = out.index(after: cut), next < out.endIndex,
+            "\"”’)".contains(out[next]) { cut = next }
       out = String(out[...cut])
     } else {
       out = ""
