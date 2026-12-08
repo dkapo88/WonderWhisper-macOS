@@ -936,6 +936,7 @@ final class DictationViewModel: ObservableObject {
             }
         }
         if let initialParakeet { wireParakeetObservers(initialParakeet) }
+        wireQwenBusyCheck()
         modelStatus.onDownloadFinished = { [weak self] model in
             self?.modelFilesDidDownload(model)
         }
@@ -1420,6 +1421,19 @@ final class DictationViewModel: ObservableObject {
                 await MainActor.run { self?.dictationError = message }
             }
         }
+    }
+
+    /// Qwen follows the same idle unload rules as the dictation Parakeet model.
+    private func wireQwenBusyCheck() {
+        let check = Self.idleUnloadBusyCheck(
+            startupInProgress: { [weak self] in await self?.recordingStartInProgress ?? false },
+            controllerState: { [weak self] in
+                guard let controller = await self?.controller else { return .idle }
+                return await controller.currentState()
+            },
+            meetingActive: { [weak self] in await self?.isMeetingRunning ?? false }
+        )
+        Task { await QwenASRRuntime.shared.setBusyCheck(check) }
     }
 
     /// The idle unload waits while a dictation is starting (before the controller records),

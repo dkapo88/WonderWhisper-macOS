@@ -425,6 +425,22 @@ struct QwenASRRuntimeTests {
     #expect(await waitUntil { engine.unloadCount == 1 })
   }
 
+  @Test func recordingLongerThanTheIdleTimeKeepsTheModel() async throws {
+    let engine = healthyEngine()
+    let runtime = makeRuntime(loader: FakeQwenLoader(steps: [.engine(engine)]), idleSeconds: 0.05)
+    let recording = LockedIdleSetting(1)
+    await runtime.setBusyCheck { recording.value != nil }
+    // Key-down: warm-up finishes and the idle clock starts while the user is still speaking.
+    try await runtime.warmUp()
+    try? await Task.sleep(nanoseconds: 400_000_000)
+    #expect(engine.unloadCount == 0, "the model was evicted mid-recording")
+    #expect(await runtime.isEngineLoaded)
+
+    // Recording over and idle: the next idle period may unload.
+    recording.value = nil
+    #expect(await waitUntil { engine.unloadCount == 1 })
+  }
+
   @Test func garbageDecodeThrowsRetiresAndReloadsForNextTime() async throws {
     let first = healthyEngine()
     let second = healthyEngine()
