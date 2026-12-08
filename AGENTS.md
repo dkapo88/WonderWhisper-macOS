@@ -458,6 +458,10 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-08: Meeting stream recovery tests wait on signals, not clocks (issue #134).
+  `MeetingCaptureService` takes an injectable `streamRetrySleep` for the backoff and exposes
+  `streamRecoveriesFinished()` (every recovery it began has returned); the tests' fakes signal
+  when streams are made and started. Their 30 s deadline failed on busy CI runners.
 - 2026-12-08: Replaced the dictation overlay's equaliser with the handwriting recording bar
   (issue #68, `WonderWhisper/RecordingBar/`): a pen whose strokes follow the voice level, set
   into type while transcribing, then a tick, an error with a short reason, or a wipe on cancel.
