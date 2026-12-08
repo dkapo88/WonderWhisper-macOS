@@ -5,6 +5,30 @@
     <description>Most recent updates to WonderWhisper</description>
     <language>en</language>
     <item>
+      <title>2026-12-08.1</title>
+      <pubDate>Tue, 08 Dec 2026 01:08:51 +0000</pubDate>
+      <sparkle:version>2026120801</sparkle:version>
+      <sparkle:shortVersionString>2026-12-08.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <description><![CDATA[<h2>WonderWhisper 2026-12-08.1</h2>
+<h2>What's new</h2>
+<ul>
+<li>New dictation recording bar: a handwriting line drawn by your voice while you speak, pressed into type while your words are transcribed.</li>
+<li>The on-device transcription model is released from memory after a period of no use, so WonderWhisper uses far less memory when idle. Choose how long it stays loaded in Settings › Transcription › Keep model in memory (default 10 minutes).</li>
+</ul>
+<h2>Fixes and improvements</h2>
+<ul>
+<li>The clipboard is only checked in the background when an integration needs it.</li>
+<li>The menu bar item and overlays are available straight after a relaunch, even with no window open.</li>
+<li>Settings layout fixes.</li>
+</ul>
+<h2>Notes</h2>
+<ul>
+<li>Existing recordings, history, settings, permissions and Keychain credentials remain compatible.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/dkapo88/WonderWhisper-macOS/releases/download/2026-12-08.1/WonderWhisper-2026-12-08.1.dmg" sparkle:edSignature="X1r7Xc6yjWAJE+yHgZr/Ac8Jq0kJTjo+YsVAkRvrIiqU0xs/TsFZtgzwgLaKiCVquCOIYhOjVokWgQXe9xfVAA==" length="28885485" type="application/octet-stream" />
+    </item>
+    <item>
       <title>2026-12-08</title>
       <pubDate>Mon, 07 Dec 2026 16:43:22 +0000</pubDate>
       <sparkle:version>2026120800</sparkle:version>
