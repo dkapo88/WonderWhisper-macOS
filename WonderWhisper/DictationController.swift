@@ -695,7 +695,10 @@ actor DictationController {
                         AppLog.dictation.log("Conversation mode: stored \(contextMessages.count) context messages")
                     } else {
                         // Standard non-conversation mode
-                        output = try await llm.process(text: userMsg, userPrompt: userPrompt, settings: llmSettings, imageAttachment: nil)
+                        output = try await llm.process(
+                            text: userMsg, userPrompt: userPrompt, settings: llmSettings, imageAttachment: nil,
+                            isDictationCleanup: Self.isDictationCleanup(currentPrompt)
+                        )
                     }
 
                     llmDT = Date().timeIntervalSince(t1)
@@ -1187,6 +1190,11 @@ actor DictationController {
             return nil
         }
         return app.processIdentifier
+    }
+
+    /// The built-in dictation prompt: its cleanup drops a model's leaked `<think>` blocks.
+    static func isDictationCleanup(_ prompt: PromptConfiguration?) -> Bool {
+        prompt?.id == SimplePromptKind.dictation.promptID
     }
 
     func runLLM(text: String,
