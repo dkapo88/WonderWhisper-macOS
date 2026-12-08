@@ -19,7 +19,8 @@ in [spec.md](spec.md).
 |---|---|---|
 | Following the system default, dictation passes over a Bluetooth headset for the built-in or a wired mic | Record from the headset | Opening a headset's mic switches it to low-quality call audio, cutting music to mono for the length of the dictation. |
 | No Settings toggle; choosing the headset in Preferred order is the way to use it | A "Use Mac microphone instead of Bluetooth" switch | Same outcome with no new setting; an explicit choice always wins. |
-| A closed lid skips the built-in mic, explicit or default | Record from it anyway | A MacBook disconnects its mic with the lid closed, so it records silence. |
+| A closed lid skips the built-in mic, explicit or default; when it is the only real input the start fails as an unavailable mic | Record from it anyway | A MacBook disconnects its mic with the lid closed, so it records silence. |
+| A stand-in that fails to open fails the start; only a mic the user chose falls back, by the same rules | Retry on the system default | The default may be the headset or closed-lid mic the rules passed over. Gain is only raised on the mic actually opened. |
 | Virtual and Continuity inputs never stand in | Treat them like wired mics | They are often aggregates or a phone that is not at hand. |
 | Route at each dictation start (and when Settings opens) | IOKit lid and Core Audio device listeners | Each dictation already resolves its mic; listeners would only refresh an open Settings pane. |
 | Only the device-bound capture path routes | Route the legacy fallback too | The fallback is the old behaviour, unchanged on purpose. |
@@ -35,6 +36,7 @@ in [spec.md](spec.md).
 | Chosen mic fails to start: one retry on the system default | Retry the same mic 3 times, then walk the priority list | Unproven benefit and up to 300 ms more start latency; a dictation on the default mic beats a failed one. |
 | Route change mid-recording: restart the tap once on the new format, else stop and keep what was recorded | Stop on any change | Opening a Bluetooth mic can change its format right after start; stopping would end those dictations. |
 | Hidden `audio.capture.legacyRecorder` fallback for one release | A Settings row, or no fallback | Real hardware varies; this gives a way back without adding UI. |
+| Multichannel input: each buffer is the average of the channels that carry signal, and the file, stream, meter and gates all use that one mono buffer | The converter's downmix, or channel 1 only | The downmix wrote silence for discrete multichannel layouts; one rule keeps the meter and gates agreeing with the file. |
 
 ## 2026-12-08: Cohere Transcribe 2 Nano on device (issue #82)
 
