@@ -187,6 +187,14 @@ struct HermesAgentView: View {
           .layoutPriority(1)
 
         textReplyComposer(for: session)
+
+        // A disabled field needs its reason in view, whatever is typed in it.
+        if !vm.canUseHermesTextReply(for: session) {
+          Text(Self.replyUnavailable)
+            .font(DesignTokens.Typography.caption)
+            .foregroundStyle(.secondary)
+            .layoutPriority(1)
+        }
       } else {
         EmptyStateView("No session selected", systemImage: "bubble.left.and.bubble.right")
       }
@@ -194,26 +202,24 @@ struct HermesAgentView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 
-  /// The title, then status and time on one muted line: the same shape as a meeting row. The
-  /// last message shows as the tooltip.
+  /// The title, then the time and last message on one muted line; the symbol carries status.
   private func sessionRow(_ session: HermesChatSession) -> some View {
     HStack(spacing: DesignTokens.Spacing.xSmall) {
       Image(systemName: statusIcon(for: session.status))
         .foregroundStyle(statusColor(for: session.status))
         .frame(width: 16)
-        .accessibilityHidden(true)
+        .accessibilityLabel(statusTitle(for: session.status))
       VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall / 2) {
         Text(session.title)
           .lineLimit(1)
-        Text(statusTitle(for: session.status) + " · "
-          + Self.relativeFormatter.localizedString(for: session.updatedAt, relativeTo: Date()))
+        Text(Self.relativeFormatter.localizedString(for: session.updatedAt, relativeTo: Date())
+          + " · " + session.lastMessagePreview.replacingOccurrences(of: "\n", with: " "))
           .font(DesignTokens.Typography.caption)
           .foregroundStyle(.secondary)
           .lineLimit(1)
       }
     }
     .padding(.vertical, DesignTokens.Spacing.xxSmall / 2)
-    .help(session.lastMessagePreview)
     .accessibilityElement(children: .combine)
   }
 
@@ -323,12 +329,12 @@ struct HermesAgentView: View {
           .frame(minHeight: 46, idealHeight: 64, maxHeight: 110)
           .disabled(!canReply)
           .accessibilityLabel("Reply to Hermes")
+          .accessibilityValue(draft.wrappedValue)
+          .accessibilityHint(canReply ? "Press Command-Return to send." : Self.replyUnavailable)
 
-        if draft.wrappedValue.isEmpty {
-          // The hint that used to sit under the composer: how to send, or why replies are off.
-          Text(canReply
-               ? "Reply to Hermes. Press Command-Return to send."
-               : "Text replies are unavailable while this session is archived, waiting, or recording.")
+        if canReply, draft.wrappedValue.isEmpty {
+          // Visual only: the label and hint say the same to VoiceOver.
+          Text("Reply to Hermes. Press Command-Return to send.")
             .foregroundStyle(.tertiary)
             .padding(.leading, 5)
             .allowsHitTesting(false)
@@ -475,20 +481,21 @@ struct HermesAgentView: View {
     .contextMenu { copyButtons(for: message.text) }
   }
 
-  /// Copy Raw and Copy Formatted, behind one small icon beside the sender and time.
+  /// One click copies the formatted message; the arrow beside it also offers Copy Raw.
   private func copyMenu(for text: String) -> some View {
     Menu {
       copyButtons(for: text)
     } label: {
       Image(systemName: "doc.on.doc")
+    } primaryAction: {
+      HermesResponseClipboard.copyFormatted(text)
     }
     .menuStyle(.borderlessButton)
-    .menuIndicator(.hidden)
     .fixedSize()
     .controlSize(.small)
     .foregroundStyle(.secondary)
-    .help("Copy message")
-    .accessibilityLabel("Copy message")
+    .help("Copy formatted message")
+    .accessibilityLabel("Copy formatted message")
   }
 
   @ViewBuilder
@@ -635,6 +642,9 @@ struct HermesAgentView: View {
       }
     }
   }
+
+  private static let replyUnavailable =
+    "Text replies are unavailable while this session is archived, waiting, or recording."
 
   private static let timeFormatter: DateFormatter = {
     let formatter = DateFormatter()

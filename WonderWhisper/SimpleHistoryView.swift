@@ -55,6 +55,7 @@ private struct HistoryContent: View {
   private var list: some View {
     List(selection: $selectedEntryID) {
       let groups = HistoryDayGroup.groups(for: visibleEntries)
+      let hidden = hiddenEmptyCount
       ForEach(groups) { group in
         Section {
           ForEach(group.entries, id: \.id) { entry in
@@ -65,8 +66,8 @@ private struct HistoryContent: View {
         } header: {
           Text(group.title)
         } footer: {
-          if hiddenEmptyCount > 0, group.id == groups.last?.id {
-            Text("\(hiddenEmptyCount) empty \(hiddenEmptyCount == 1 ? "recording" : "recordings") hidden")
+          if hidden > 0, group.id == groups.last?.id {
+            Text("\(hidden) empty \(hidden == 1 ? "recording" : "recordings") hidden")
               .font(DesignTokens.Typography.caption)
               .foregroundStyle(.secondary)
           }
@@ -216,7 +217,8 @@ private struct HistoryContent: View {
 }
 
 /// History entries grouped by the day they were made, titled like the meetings list ("Today",
-/// "Yesterday", then the date). Keeps the store's order within and across days.
+/// "Yesterday", then the date). Newest first by recorded date: the store orders by file
+/// modification time, which can interleave days.
 struct HistoryDayGroup: Identifiable, Equatable {
   let day: Date
   let title: String
@@ -231,7 +233,7 @@ struct HistoryDayGroup: Identifiable, Equatable {
   ) -> [HistoryDayGroup] {
     var order: [Date] = []
     var byDay: [Date: [HistoryEntry]] = [:]
-    for entry in entries {
+    for entry in entries.sorted(by: { $0.date > $1.date }) {
       let day = calendar.startOfDay(for: entry.date)
       if byDay[day] == nil { order.append(day) }
       byDay[day, default: []].append(entry)
@@ -257,19 +259,21 @@ private struct HistoryRow: View {
       VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall / 2) {
         Text(preview)
           .lineLimit(1)
-        Text(metadata)
-          .font(DesignTokens.Typography.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
+        // The app name gives way to a long name; the time is always shown.
+        HStack(spacing: 0) {
+          Text(entry.appName ?? "Unknown app")
+            .lineLimit(1)
+          Text(" · \(entry.date.formatted(date: .omitted, time: .shortened))")
+            .lineLimit(1)
+            .fixedSize()
+            .layoutPriority(1)
+        }
+        .font(DesignTokens.Typography.caption)
+        .foregroundStyle(.secondary)
       }
     }
     .padding(.vertical, DesignTokens.Spacing.xxSmall / 2)
     .accessibilityElement(children: .combine)
-  }
-
-  private var metadata: String {
-    let time = entry.date.formatted(date: .omitted, time: .shortened)
-    return "\(entry.appName ?? "Unknown app") · \(time)"
   }
 }
 

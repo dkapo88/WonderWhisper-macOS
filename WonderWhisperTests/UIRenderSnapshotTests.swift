@@ -254,6 +254,8 @@ struct UIRenderSnapshotTests {
          + "and keep one line under each row cheers",
        "Hi Sam,\n\nThanks for the notes on the sidebar. Can we move the long help into info "
          + "buttons and keep one line under each row?\n\nCheers", 38 * 60),
+      ("International Customer Experience and Workflow Automation Studio", "com.example.sample",
+       "send the weekly summary to the team", "Send the weekly summary to the team.", 90 * 60),
       ("Safari", "com.apple.Safari", "best padel rackets for control twenty twenty six",
        "Best padel rackets for control 2026", 3 * 3600),
       ("TextEdit", "com.apple.TextEdit",
