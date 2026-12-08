@@ -189,9 +189,10 @@ final class MeetingCaptureService: NSObject {
   private var systemTapPendingSamples: [Float] = []
   private var systemTapSampleRate: Double?
   private var systemTapNextStartTime: TimeInterval?
-  /// Capture time where the saved system audio ends; nil until the first sample. A gap after a
-  /// tap rebuild or stream pause is padded with silence so Me and Them stay aligned.
-  private var systemWrittenEnd: TimeInterval?
+  /// Capture time of the first saved system sample, and how many frames are saved since. Gaps
+  /// after a tap rebuild or stream pause are padded so the saved length follows the live clock.
+  private var systemTimelineStart: TimeInterval?
+  private var systemWrittenFrames = 0
   // Tap recovery state, only touched on systemQueue.
   private var systemTapScope: MeetingApplicationScope?
   private var systemTapProcessIDs: [NSNumber] = []
@@ -387,7 +388,8 @@ final class MeetingCaptureService: NSObject {
     systemTapPendingSamples.removeAll(keepingCapacity: true)
     systemTapSampleRate = nil
     systemTapNextStartTime = nil
-    systemWrittenEnd = nil
+    systemTimelineStart = nil
+    systemWrittenFrames = 0
     systemNativeConverter = nil
     systemNativeFramer = nil
     systemNativeSampleRate = nil
@@ -739,19 +741,31 @@ final class MeetingCaptureService: NSObject {
 
   private func appendSystemSamples(_ samples: [Float], startTime: TimeInterval) throws {
     guard !samples.isEmpty else { return }
-    let rate = MeetingAudioChunkFramer.sampleRate
-    let padding = MeetingAudioGapPadding.silenceSamples(
-      writtenEnd: systemWrittenEnd ?? startTime,
-      chunkStart: startTime,
-      sampleRate: rate
-    )
-    if padding > 0 {
-      try systemWriter?.append(samples: [Float](repeating: 0, count: padding))
+    let rate = Double(MeetingAudioChunkFramer.sampleRate)
+    let origin = systemTimelineStart ?? startTime
+    systemTimelineStart = origin
+    if startTime.isFinite {
+      // Pads the whole gap, however long; gaps too short to count are carried until they add up.
+      let gap = Int(((startTime - origin) * rate).rounded()) - systemWrittenFrames
+      if Double(gap) / rate > MeetingAudioGapPadding.minimumGap {
+        try appendSystemSilence(frames: gap)
+      }
     }
     try systemWriter?.append(samples: samples)
-    systemWrittenEnd = max(systemWrittenEnd ?? startTime, startTime)
-      + Double(samples.count) / Double(rate)
+    systemWrittenFrames += samples.count
     systemFramer.append(samples: samples, startTime: startTime).forEach { onChunk?($0) }
+  }
+
+  /// Writes silence in one-second blocks so a long outage never needs one huge buffer.
+  private func appendSystemSilence(frames: Int) throws {
+    let block = [Float](repeating: 0, count: MeetingAudioChunkFramer.sampleRate)
+    var remaining = frames
+    while remaining > 0 {
+      let count = min(remaining, block.count)
+      try systemWriter?.append(samples: count == block.count ? block : Array(block[..<count]))
+      systemWrittenFrames += count
+      remaining -= count
+    }
   }
 
   private func flushMicrophoneNativeSamples() {

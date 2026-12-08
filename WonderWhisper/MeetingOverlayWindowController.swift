@@ -470,6 +470,13 @@ private struct MeetingOverlayView: View {
           .padding(.horizontal, DesignTokens.Spacing.small)
           .padding(.bottom, DesignTokens.Spacing.xSmall)
 
+        // Outside the tabs and the scroll view, so it stays in sight on every tab.
+        if let warning = coordinator.captureWarning {
+          MeetingCompanionStatusRow(text: warning)
+            .padding(.horizontal, DesignTokens.Spacing.small)
+            .padding(.bottom, DesignTokens.Spacing.xSmall)
+        }
+
         Divider()
           .opacity(0.6)
 
@@ -512,9 +519,6 @@ private struct MeetingOverlayView: View {
       LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.small) {
         let previewSources = MeetingAudioSource.allCases.filter {
           !(coordinator.liveTranscriptPreviews[$0] ?? "").isEmpty
-        }
-        if let warning = coordinator.captureWarning {
-          MeetingCompanionStatusRow(text: warning)
         }
         if blocks.isEmpty, previewSources.isEmpty {
           MeetingCompanionStatusRow(text: "Listening…")

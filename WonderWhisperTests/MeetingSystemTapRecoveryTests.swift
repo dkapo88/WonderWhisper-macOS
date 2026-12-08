@@ -74,6 +74,45 @@ struct MeetingSystemTapRecoveryTests {
     }
   }
 
+  @Test func aLongOutageIsPaddedInFullWithoutACap() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let tap = FakeSystemTap()
+    let service = MeetingCaptureService(systemTap: tap, systemTapRetryDelays: [])
+    service.prepareRecording(directory: directory, onChunk: { _ in }, onError: { _ in })
+    try service.startSystemTap(processIDs: [], scope: nil)
+
+    tap.emit(seconds: 1, hostTime: 100)
+    service.rebuildSystemTap(reason: "test")
+    tap.emit(seconds: 1, hostTime: 801)  // 700 s outage, beyond the old 600 s padding cap
+    let files = await service.stop()
+
+    let frames = try savedFrameCount(files.filter { $0.hasPrefix("system") }, in: directory)
+    #expect(frames == 702 * 16_000)
+  }
+
+  @Test func shortRebuildGapsAddUpInsteadOfDrifting() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let tap = FakeSystemTap()
+    let service = MeetingCaptureService(systemTap: tap, systemTapRetryDelays: [])
+    service.prepareRecording(directory: directory, onChunk: { _ in }, onError: { _ in })
+    try service.startSystemTap(processIDs: [], scope: nil)
+
+    // Eleven seconds of audio with ten 25 ms gaps, each below the padding threshold.
+    var hostTime = 100.0
+    tap.emit(seconds: 1, hostTime: hostTime)
+    for _ in 0..<10 {
+      hostTime += 1.025
+      service.rebuildSystemTap(reason: "test")
+      tap.emit(seconds: 1, hostTime: hostTime)
+    }
+    let files = await service.stop()
+
+    let frames = try savedFrameCount(files.filter { $0.hasPrefix("system") }, in: directory)
+    #expect(frames == Int(11.25 * 16_000))
+  }
+
   @Test func failedRebuildReportsLostCallAudioAndALaterRebuildClearsIt() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -116,6 +155,12 @@ struct MeetingSystemTapRecoveryTests {
       samples += Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
     }
     return samples
+  }
+
+  private func savedFrameCount(_ filenames: [String], in directory: URL) throws -> Int {
+    try filenames.reduce(0) {
+      $0 + Int(try AVAudioFile(forReading: directory.appendingPathComponent($1)).length)
+    }
   }
 
   private func temporaryDirectory() throws -> URL {
