@@ -90,14 +90,33 @@ final class DictationViewModel: ObservableObject {
     @Published var isRecording: Bool = false {
         didSet {
             refreshEscapeMonitor()
-            // Play chime sounds for recording start/stop
+            // Chimes for recording start/stop. The start chime waits until the mic is really
+            // delivering audio (`AudioRecorder.onFirstAudio`); recording itself never waits.
             if isRecording {
-                SoundFeedback.playStart()
+                if recordingHasFirstAudio {
+                    SoundFeedback.playStart()
+                } else {
+                    startChimePending = true
+                }
             } else if oldValue {
                 // Only play stop sound if we were previously recording
+                startChimePending = false
+                recordingHasFirstAudio = false
                 SoundFeedback.playStop()
             }
         }
+    }
+    private var startChimePending = false
+    private var recordingHasFirstAudio = false
+
+    /// The recorder heard real audio: play the start chime if this recording is waiting for it,
+    /// or let `isRecording` play it when the state catches up. A recording stopped before then
+    /// never gets a late chime (stopping clears both flags).
+    private func recorderDeliveredFirstAudio() {
+        recordingHasFirstAudio = true
+        guard isRecording, startChimePending else { return }
+        startChimePending = false
+        SoundFeedback.playStart()
     }
     @Published var audioLevel: Float = 0
     @Published var sonioxPreviewText: String = ""  // Live transcript preview for Soniox streaming
@@ -920,6 +939,9 @@ final class DictationViewModel: ObservableObject {
         recorder.onLevel = { [weak self] level in
             guard let self = self else { return }
             Task { @MainActor in self.audioLevel = level }
+        }
+        recorder.onFirstAudio = { [weak self] in
+            Task { @MainActor in self?.recorderDeliveredFirstAudio() }
         }
         Task {
             await hermesClipboardMonitor.setMonitoringEnabled(integrationClipboardContextNeeded)

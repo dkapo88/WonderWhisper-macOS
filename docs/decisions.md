@@ -3,6 +3,16 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Start chime waits for real audio (issue #91)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Play the start chime when the mic delivers its first buffer; a Bluetooth headset's first buffer at -70 dBFS or louder, capped at 2.5 s | Chime the moment recording is requested | A headset streams silence while it switches to call mode; a chime before that invites the user to talk into nothing. |
+| Recording starts exactly as before; only the chime moves | Hold the recording until the mic is live | Holding would lose audio and add latency; the backup WAV already captures everything. |
+| No late chime after a cancel or stop | Play it anyway | A chime after the user gave up is noise. |
+| Leave the chime player as is | Rework `SoundFeedback` (long-lived engine, idle release, output route listeners) | It works today; a rework is a separate change with its own risk. |
+| Legacy capture fallback chimes at start as before | Gate it too | The fallback is the old behaviour on purpose. |
+
 ## 2026-12-08: Bluetooth and closed-lid microphone routing (issue #91)
 
 | Choice | Rejected | Why |

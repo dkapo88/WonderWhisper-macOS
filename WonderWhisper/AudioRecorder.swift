@@ -32,6 +32,9 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     private(set) var isRecording: Bool = false
     private(set) var isStreaming: Bool = false
     var onLevel: ((Float) -> Void)?
+    /// Called once per recording, on the audio queue, when the mic is really delivering audio
+    /// (`DictationFirstAudioGate`). The start chime waits for it; recording does not.
+    var onFirstAudio: (() -> Void)?
     private var previousDefaultInputUID: String?
     private var finishContinuation: CheckedContinuation<DictationCaptureStop, Never>?
 
@@ -71,6 +74,9 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     private let levelLock = NSLock()
     private var pendingLevels: [Float] = []
     private var lastLevel: Float = 0
+    private var firstAudioGate: DictationFirstAudioGate?
+    private var captureStartUptime: TimeInterval = 0
+    private var captureSession = 0
 
     override init() {
         super.init()
@@ -156,6 +162,7 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
         shouldRestoreInputOverride = false
         recorder?.record()
         isRecording = true
+        onFirstAudio?()
         startLevelUpdates()
 
         // Raise input gain asynchronously unless voice processing (AGC) is enabled
@@ -588,11 +595,14 @@ extension AudioRecorder {
             systemDefaultUID: AudioDeviceManager.currentDefaultInputUID()
         )
         let deviceID = uid.flatMap { AudioDeviceManager.deviceID(forUID: $0) }
+        let headset = resolvedUID.flatMap(DictationInputRoute.currentRoute(uid:)) == .bluetooth
         do {
-            try startCaptureEngine(url: url, deviceID: deviceID)
+            try startCaptureEngine(url: url, deviceID: deviceID, waitsForSignal: headset)
         } catch where deviceID != nil {
             AppLog.dictation.error("Capture on the chosen microphone failed (\(error.localizedDescription, privacy: .public)); using the system default")
-            try startCaptureEngine(url: url, deviceID: nil)
+            let defaultHeadset = AudioDeviceManager.currentDefaultInputUID()
+                .flatMap(DictationInputRoute.currentRoute(uid:)) == .bluetooth
+            try startCaptureEngine(url: url, deviceID: nil, waitsForSignal: defaultHeadset)
         }
         captureURL = url
         isRecording = true
@@ -608,7 +618,7 @@ extension AudioRecorder {
     }
 
     /// Builds, binds and starts the engine. Any failure tears everything down before throwing.
-    private func startCaptureEngine(url: URL, deviceID: AudioDeviceID?) throws {
+    private func startCaptureEngine(url: URL, deviceID: AudioDeviceID?, waitsForSignal: Bool) throws {
         let writer = try DictationCaptureWriter(fileURL: url, fileSettings: audioFormatSettings().settings)
         let engine = AVAudioEngine()
         try audioQueue.sync {
@@ -641,6 +651,14 @@ extension AudioRecorder {
             captureEngine = engine
             captureWriter = writer
             captureRestarts = 0
+            captureSession += 1
+            captureStartUptime = DictationClock.now()
+            firstAudioGate = DictationFirstAudioGate(waitsForSignal: waitsForSignal)
+            let session = captureSession
+            audioQueue.asyncAfter(deadline: .now() + DictationFirstAudioGate.bluetoothCap) { [weak self] in
+                guard let self, self.captureSession == session else { return }
+                self.observeFirstAudio(rmsDBFS: nil)
+            }
             lastLevel = 0
             levelLock.lock(); pendingLevels.removeAll(); levelLock.unlock()
         }
@@ -670,7 +688,20 @@ extension AudioRecorder {
         pendingLevels.append(contentsOf: levels)
         if pendingLevels.count > 6 { pendingLevels.removeFirst(pendingLevels.count - 6) }
         levelLock.unlock()
+        if firstAudioGate != nil, let channel = buffer.floatChannelData?[0] {
+            observeFirstAudio(rmsDBFS: DictationFirstAudioGate.rmsDBFS(
+                UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
+            ))
+        }
         writer.append(buffer)
+    }
+
+    /// Feeds the first-audio gate (audio queue only) and reports the moment it opens.
+    private func observeFirstAudio(rmsDBFS: Float?) {
+        guard var gate = firstAudioGate else { return }
+        let opened = gate.observe(rmsDBFS: rmsDBFS, secondsSinceStart: DictationClock.now() - captureStartUptime)
+        firstAudioGate = gate.isOpen ? nil : gate
+        if opened { onFirstAudio?() }
     }
 
     /// A route change (AirPods switching profile, a mic unplugged) stops the engine. Restart on
@@ -722,6 +753,7 @@ extension AudioRecorder {
                 }
             }
             captureEngine = nil
+            firstAudioGate = nil
             finished = captureWriter?.finish() ?? false
             captureWriter = nil
         }

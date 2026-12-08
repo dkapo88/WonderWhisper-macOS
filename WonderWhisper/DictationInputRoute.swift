@@ -92,6 +92,11 @@ enum DictationInputRoute: Equatable {
     )
   }
 
+  /// The live route of one input, or nil when it is not connected.
+  static func currentRoute(uid: String) -> DictationInputRoute? {
+    AudioDeviceManager.deviceID(forUID: uid).map { liveRoute(of: $0, uid: uid) }
+  }
+
   /// The inputs available now, classified.
   static func currentDevices(_ inputs: [AudioDeviceInfo] = AudioDeviceManager.availableInputDevices()) -> [Device] {
     inputs.compactMap { info in

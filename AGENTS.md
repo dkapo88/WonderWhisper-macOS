@@ -42,6 +42,8 @@ The hidden `audio.capture.legacyRecorder` default restores the old `AVAudioRecor
 `DictationInputRoute` picks the mic: an explicit choice always wins (except a closed MacBook's
 built-in mic, which records silence); following the system default, a Bluetooth headset is passed
 over for the built-in or a wired mic, never a virtual or Continuity input.
+The start chime waits for `AudioRecorder.onFirstAudio` (`DictationFirstAudioGate`: first buffer,
+or for a Bluetooth mic the first at -70 dBFS or louder, capped at 2.5 s); recording never waits.
 
 Dictation reliability invariants (keep them when touching streaming engines): `finalizeTranscript`
 is the single finalize path and falls back to the backup WAV when a stream returns nothing or
