@@ -15,7 +15,7 @@ enum CohereTranscriptionError: LocalizedError, Equatable {
 /// vocabulary, so vocabulary terms are never sent. Only the fields in Cohere's API
 /// reference are sent (`model`, `language`, `file`); the response is `{"text": ...}`.
 final class CohereTranscriptionProvider: TranscriptionProvider {
-  private let client: CohereHTTPClient
+  private let client: MultipartHTTPClient
   private let maxFileBytes: Int
 
   /// Cohere's documented limit is 25 MB per request; at 16 kHz mono 16-bit that is about 13 min.
@@ -24,7 +24,7 @@ final class CohereTranscriptionProvider: TranscriptionProvider {
   static let multipartOverheadBytes = 4_096
 
   init(
-    client: CohereHTTPClient,
+    client: MultipartHTTPClient,
     maxFileBytes: Int = CohereTranscriptionProvider.requestLimitBytes
       - CohereTranscriptionProvider.multipartOverheadBytes
   ) {
@@ -77,7 +77,7 @@ final class CohereTranscriptionProvider: TranscriptionProvider {
     }
 
     let data = try Data(contentsOf: fileURL)
-    let file = CohereHTTPClient.MultipartFile(
+    let file = MultipartHTTPClient.MultipartFile(
       fieldName: "file",
       filename: fileURL.lastPathComponent,
       mimeType: mimeType,
@@ -92,7 +92,7 @@ final class CohereTranscriptionProvider: TranscriptionProvider {
     let responseData = try await client.postMultipart(
       to: settings.endpoint,
       fields: fields,
-      file: file,
+      files: [file],
       timeout: settings.timeout,
       context: settings.context
     )
@@ -127,4 +127,19 @@ final class CohereTranscriptionProvider: TranscriptionProvider {
     default: return nil
     }
   }
+}
+
+extension MultipartHTTPClient.Profile {
+  static let cohere = MultipartHTTPClient.Profile(
+    spLog: OSLog(subsystem: AppConfig.bundleIdentifier, category: "Cohere-Network-SP"),
+    telemetry: .uploadSignpost("CohereUpload"),
+    defaultSession: { cohereSession },
+    retryableURLErrorCodes: transientURLErrorCodes
+  )
+
+  private static let cohereSession: URLSession = {
+    let cfg = NetworkConfiguration.createConfiguration(timeout: 20, maxConnections: 4)
+    cfg.timeoutIntervalForResource = 180
+    return URLSession(configuration: cfg)
+  }()
 }

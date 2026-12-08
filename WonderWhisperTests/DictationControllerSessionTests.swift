@@ -210,7 +210,7 @@ struct DictationControllerSessionTests {
     let recorder = FakeRecorder(samples: speech())
     // A tiny limit stands in for 25 MB; no key, so nothing could be sent anyway.
     let cohere = CohereTranscriptionProvider(
-      client: CohereHTTPClient(apiKeyProvider: { nil }), maxFileBytes: 100
+      client: MultipartHTTPClient(.cohere, apiKeyProvider: { nil }), maxFileBytes: 100
     )
     let inserter = FakeInserter()
     let controller = await makeController(
