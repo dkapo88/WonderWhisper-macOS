@@ -36,7 +36,7 @@ private struct HistoryContent: View {
       } else {
         HSplitView {
           list
-            .frame(minWidth: 240, idealWidth: 300, maxWidth: 380)
+            .frame(minWidth: 220, idealWidth: 260, maxWidth: 380)
           detail
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -54,17 +54,23 @@ private struct HistoryContent: View {
 
   private var list: some View {
     List(selection: $selectedEntryID) {
-      Section {
-        ForEach(visibleEntries, id: \.id) { entry in
-          HistoryRow(entry: entry, preview: Self.preview(for: entry))
-            .tag(entry.id)
-            .contextMenu { contextMenu(for: entry) }
-        }
-      } footer: {
-        if hiddenEmptyCount > 0 {
-          Text("\(hiddenEmptyCount) empty \(hiddenEmptyCount == 1 ? "recording" : "recordings") hidden")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+      let groups = HistoryDayGroup.groups(for: visibleEntries)
+      let hidden = hiddenEmptyCount
+      ForEach(groups) { group in
+        Section {
+          ForEach(group.entries, id: \.id) { entry in
+            HistoryRow(entry: entry, preview: Self.preview(for: entry))
+              .tag(entry.id)
+              .contextMenu { contextMenu(for: entry) }
+          }
+        } header: {
+          Text(group.title)
+        } footer: {
+          if hidden > 0, group.id == groups.last?.id {
+            Text("\(hidden) empty \(hidden == 1 ? "recording" : "recordings") hidden")
+              .font(DesignTokens.Typography.caption)
+              .foregroundStyle(.secondary)
+          }
         }
       }
     }
@@ -94,23 +100,10 @@ private struct HistoryContent: View {
           header(for: entry)
 
           if !entry.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            textBlock(title: "Output", text: entry.output) {
-              Button("Copy", systemImage: "doc.on.doc") { copy(entry.output) }
-                .accessibilityLabel("Copy output")
-            }
+            textBlock(title: "Output", text: entry.output)
           }
 
-          textBlock(title: "Transcript", text: entry.transcript) {
-            HStack(spacing: DesignTokens.Spacing.xSmall) {
-              if entry.audioFilename != nil {
-                Button("Show Audio", systemImage: "waveform") {
-                  history.revealInFinder(entry: entry)
-                }
-              }
-              Button("Copy", systemImage: "doc.on.doc") { copy(entry.transcript) }
-                .accessibilityLabel("Copy transcript")
-            }
-          }
+          textBlock(title: "Transcript", text: entry.transcript)
         }
         .padding(DesignTokens.Spacing.large)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -120,55 +113,85 @@ private struct HistoryContent: View {
     }
   }
 
+  /// The app and time, then Reprocess and a menu of the rest. Reprocess drops to its icon
+  /// when the pane is narrow instead of being cut short.
   private func header(for entry: HistoryEntry) -> some View {
     HStack(alignment: .center, spacing: DesignTokens.Spacing.small) {
       AppIconView(bundleID: entry.bundleID, size: 32)
       VStack(alignment: .leading, spacing: 2) {
         Text(entry.appName ?? "Unknown app")
-          .font(.title3.weight(.semibold))
+          .font(DesignTokens.Typography.pageTitle)
+          .lineLimit(1)
+        // Wraps onto a second line in a narrow pane rather than losing the time.
         Text(entry.date.formatted(date: .abbreviated, time: .shortened))
-          .font(.callout)
+          .font(DesignTokens.Typography.secondary)
           .foregroundStyle(.secondary)
+          .lineLimit(2)
+          .fixedSize(horizontal: false, vertical: true)
       }
-      Spacer()
+      .layoutPriority(1)
+      Spacer(minLength: DesignTokens.Spacing.xSmall)
+      ViewThatFits(in: .horizontal) {
+        headerActions(for: entry, iconOnly: false)
+        headerActions(for: entry, iconOnly: true)
+      }
+    }
+  }
+
+  private func headerActions(for entry: HistoryEntry, iconOnly: Bool) -> some View {
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
       Button {
         Task { await vm.reprocessHistoryEntry(entry) }
       } label: {
         Label("Reprocess", systemImage: "arrow.clockwise")
       }
+      .iconOnlyLabel(iconOnly)
       .help("Run this recording through the current model and prompt again")
-      if entry.llmSystemMessage != nil || entry.llmUserMessage != nil {
-        Button {
-          selectedEntryForDebug = entry
-        } label: {
-          Label("View Prompt", systemImage: "terminal")
+
+      Menu {
+        if entry.llmSystemMessage != nil || entry.llmUserMessage != nil {
+          Button("View Prompt…", systemImage: "terminal") {
+            selectedEntryForDebug = entry
+          }
         }
+        if entry.audioFilename != nil {
+          Button("Show Audio in Finder", systemImage: "waveform") {
+            history.revealInFinder(entry: entry)
+          }
+        }
+        Button("Copy Text", systemImage: "doc.on.doc") {
+          copy(entry.output.isEmpty ? entry.transcript : entry.output)
+        }
+      } label: {
+        Image(systemName: "ellipsis.circle")
       }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("More actions")
+      .accessibilityLabel("More actions")
     }
+    .fixedSize()
   }
 
-  private func textBlock<Actions: View>(
-    title: String,
-    text: String,
-    @ViewBuilder actions: () -> Actions
-  ) -> some View {
+  /// A section title with a copy button, then the text on a card.
+  private func textBlock(title: String, text: String) -> some View {
     VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
-      HStack {
-        Text(title)
-          .font(.headline)
-        Spacer()
-        actions()
-          .controlSize(.small)
+      SectionHeader(title) {
+        Button {
+          copy(text)
+        } label: {
+          Image(systemName: "doc.on.doc")
+        }
+        .buttonStyle(.borderless)
+        .disabled(text.isEmpty)
+        .help("Copy \(title.lowercased())")
+        .accessibilityLabel("Copy \(title.lowercased())")
       }
       Text(text.isEmpty ? "Nothing was captured." : text)
         .foregroundStyle(text.isEmpty ? .secondary : .primary)
         .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(DesignTokens.Spacing.small)
-        .background(
-          .quaternary.opacity(0.45),
-          in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
-        )
+        .cardSurface()
     }
   }
 
@@ -179,9 +202,12 @@ private struct HistoryContent: View {
 
   static func preview(for entry: HistoryEntry) -> String {
     let candidate = entry.output.isEmpty ? entry.transcript : entry.output
+    // One line: line breaks (and the blank lines between paragraphs) become single spaces.
     return candidate
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .replacingOccurrences(of: "\n", with: " ")
+      .split(whereSeparator: \.isNewline)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty }
+      .joined(separator: " ")
   }
 
   private func copy(_ text: String) {
@@ -190,30 +216,63 @@ private struct HistoryContent: View {
   }
 }
 
+/// History entries grouped by the day they were made, titled like the meetings list ("Today",
+/// "Yesterday", then the date). Newest first by recorded date: the store orders by file
+/// modification time, which can interleave days.
+struct HistoryDayGroup: Identifiable, Equatable {
+  let day: Date
+  let title: String
+  let entries: [HistoryEntry]
+
+  var id: Date { day }
+
+  static func groups(
+    for entries: [HistoryEntry],
+    now: Date = Date(),
+    calendar: Calendar = .current
+  ) -> [HistoryDayGroup] {
+    var order: [Date] = []
+    var byDay: [Date: [HistoryEntry]] = [:]
+    for entry in entries.sorted(by: { $0.date > $1.date }) {
+      let day = calendar.startOfDay(for: entry.date)
+      if byDay[day] == nil { order.append(day) }
+      byDay[day, default: []].append(entry)
+    }
+    return order.map { day in
+      HistoryDayGroup(
+        day: day,
+        title: MeetingDayGroup.title(for: day, now: now, calendar: calendar),
+        entries: byDay[day] ?? []
+      )
+    }
+  }
+}
+
+/// One line of text, then the app and time: the same shape as a meeting row.
 private struct HistoryRow: View {
   let entry: HistoryEntry
   let preview: String
 
   var body: some View {
-    HStack(alignment: .top, spacing: DesignTokens.Spacing.xSmall) {
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
       AppIconView(bundleID: entry.bundleID, size: 20)
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(alignment: .firstTextBaseline) {
-          Text(entry.appName ?? "Unknown app")
-            .font(.callout.weight(.semibold))
-            .lineLimit(1)
-          Spacer(minLength: DesignTokens.Spacing.xxSmall)
-          Text(entry.date.formatted(date: .omitted, time: .shortened))
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-        }
+      VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall / 2) {
         Text(preview)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .lineLimit(2)
+          .lineLimit(1)
+        // The app name gives way to a long name; the time is always shown.
+        HStack(spacing: 0) {
+          Text(entry.appName ?? "Unknown app")
+            .lineLimit(1)
+          Text(" · \(entry.date.formatted(date: .omitted, time: .shortened))")
+            .lineLimit(1)
+            .fixedSize()
+            .layoutPriority(1)
+        }
+        .font(DesignTokens.Typography.caption)
+        .foregroundStyle(.secondary)
       }
     }
-    .padding(.vertical, DesignTokens.Spacing.xxSmall)
+    .padding(.vertical, DesignTokens.Spacing.xxSmall / 2)
     .accessibilityElement(children: .combine)
   }
 }
