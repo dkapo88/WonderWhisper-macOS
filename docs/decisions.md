@@ -13,6 +13,8 @@ in [spec.md](spec.md).
 | Compare Models (and Hermes until #120 removes it) move to the header's More menu | Keep them in the sidebar | The sidebar holds only the Timeline filters and the pages that set up each mode. |
 | Meetings stays the existing list and detail until the meeting page is redrawn | Redraw it now | Keeps this change to the shell; the meeting page follows separately. |
 | Render tests draw borderless windows far off every display | Titled windows placed off screen | AppKit moved titled windows back on screen during the run. |
+| Loading a History page never deletes: a page fills the list only to the limit, and only a new entry applies retention on disk | Trim to the limit after every load | An entry saved while a page was being read could make that load delete an older saved entry and its audio. |
+| Entry menus offer Delete (with the meeting page's confirmation), and Compare Models only for this Mac's entries | Compare for synced entries | Synced entries are read-only, like Reprocess: they are never sent to a model from another Mac. |
 
 ## 2026-12-08: Dark neutral theme (issue #80)
 

@@ -17,6 +17,7 @@ struct TimelinePage: View {
   /// Which entry is open: the newest until the person opens or closes one.
   @State private var expansion: Expansion = .newest
   @State private var promptEntry: HistoryEntry?
+  @State private var entryPendingDeletion: HistoryEntry?
 
   enum Expansion: Equatable {
     case newest
@@ -74,6 +75,22 @@ struct TimelinePage: View {
     }
     .sheet(item: $promptEntry) { entry in
       PromptDebugView(entry: entry)
+    }
+    .alert(
+      "Delete this entry?",
+      isPresented: Binding(
+        get: { entryPendingDeletion != nil },
+        set: { if !$0 { entryPendingDeletion = nil } }
+      ),
+      presenting: entryPendingDeletion
+    ) { entry in
+      Button("Delete", role: .destructive) {
+        history.delete(entry: entry)
+        entryPendingDeletion = nil
+      }
+      Button("Cancel", role: .cancel) { entryPendingDeletion = nil }
+    } message: { _ in
+      Text("This removes its text, transcript, and locally stored audio.")
     }
   }
 
@@ -230,7 +247,8 @@ struct TimelinePage: View {
         onReprocess: { Task { await vm.reprocessHistoryEntry(entry) } },
         onCompare: { onCompare(entry) },
         onViewPrompt: { promptEntry = entry },
-        onShowAudio: { history.revealInFinder(entry: entry) }
+        onShowAudio: { history.revealInFinder(entry: entry) },
+        onDelete: { entryPendingDeletion = entry }
       )
     case .meeting(let session):
       TimelineMeetingRow(
@@ -276,6 +294,7 @@ private struct TimelineEntryRow: View {
   let onCompare: () -> Void
   let onViewPrompt: () -> Void
   let onShowAudio: () -> Void
+  let onDelete: () -> Void
 
   @State private var isHovered = false
   @State private var showsTranscript = false
@@ -456,14 +475,19 @@ private struct TimelineEntryRow: View {
       }
       Divider()
     }
-    Button("Compare Models\u{2026}", systemImage: "square.split.2x1", action: onCompare)
-      .disabled(entry.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    // Like Reprocess, only this Mac's own entries are sent to a model.
+    if !isImported {
+      Button("Compare Models\u{2026}", systemImage: "square.split.2x1", action: onCompare)
+        .disabled(entry.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
     if entry.llmSystemMessage != nil || entry.llmUserMessage != nil {
       Button("View Prompt\u{2026}", systemImage: "terminal", action: onViewPrompt)
     }
     if entry.audioFilename != nil {
       Button("Show Audio in Finder", systemImage: "waveform", action: onShowAudio)
     }
+    Divider()
+    Button("Delete\u{2026}", systemImage: "trash", role: .destructive, action: onDelete)
   }
 
   private func copy(_ text: String) {
