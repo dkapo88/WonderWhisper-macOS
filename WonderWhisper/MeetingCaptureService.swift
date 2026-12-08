@@ -184,7 +184,9 @@ final class MeetingCaptureService: NSObject {
     onError: @escaping (Error) -> Void
   ) async throws {
     guard stream == nil else { throw MeetingCaptureError.alreadyCapturing }
-    NotificationCenter.default.post(name: .dictationMicrophoneRelease, object: nil)
+    // A warm dictation microphone is released before this returns; none is held during the meeting.
+    NotificationCenter.default.post(name: .dictationMicrophoneClaim, object: true)
+    defer { if !isCapturing { NotificationCenter.default.post(name: .dictationMicrophoneClaim, object: false) } }
 
     let content = try await SCShareableContent.current
     let mainID = CGMainDisplayID()
@@ -377,6 +379,7 @@ final class MeetingCaptureService: NSObject {
     onChunk = nil
     onError = nil
     AppLog.dictation.log("MeetingCapture: stopped with \(files.count) durable audio segments")
+    NotificationCenter.default.post(name: .dictationMicrophoneClaim, object: false)
     return files.sorted()
   }
 

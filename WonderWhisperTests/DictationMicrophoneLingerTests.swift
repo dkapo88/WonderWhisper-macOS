@@ -4,7 +4,7 @@ import Testing
 @testable import WonderWhisper
 
 /// "Keep microphone warm": the linger with fake engines, private notification centers, isolated
-/// defaults and a manual timer. No audio device is opened.
+/// defaults, a fake clock and a manual timer. No audio device is opened.
 struct DictationMicrophoneLingerTests {
   final class FakeEngine {}
 
@@ -13,25 +13,29 @@ struct DictationMicrophoneLingerTests {
   }
 
   final class Harness {
-    let queue = DispatchQueue(label: "linger-test")
     let centers = DictationMicrophoneLinger<FakeEngine>.Centers(
       local: NotificationCenter(), workspace: NotificationCenter(), distributed: NotificationCenter()
     )
     let defaults: UserDefaults
+    var clock: TimeInterval = 1_000
     var timers: [(delay: TimeInterval, work: () -> Void)] = []
     var stopped: [FakeEngine] = []
     var linger: DictationMicrophoneLinger<FakeEngine>!
 
-    init() throws {
+    init(warmSeconds: Int = 120) throws {
       defaults = try #require(UserDefaults(suiteName: "ww-test-\(UUID().uuidString)"))
+      defaults.set(warmSeconds, forKey: DictationMicrophoneWarmth.defaultsKey)
       linger = DictationMicrophoneLinger(
-        queue: queue, centers: centers, defaults: defaults,
+        centers: centers, defaults: defaults, now: { [unowned self] in self.clock },
         schedule: { [unowned self] delay, work in self.timers.append((delay, work)) },
-        stop: { [unowned self] engine in self.stopped.append(engine) }
+        stop: { [unowned self] engine, _ in self.stopped.append(engine) }
       )
     }
 
-    func onQueue<T>(_ body: () -> T) -> T { queue.sync(execute: body) }
+    @discardableResult
+    func hold(_ engine: FakeEngine, _ key: DictationMicrophoneLinger<FakeEngine>.Key = headset) -> Bool {
+      linger.hold(engine, key: key, observer: nil)
+    }
 
     func post(_ trigger: Trigger) {
       switch trigger {
@@ -40,33 +44,63 @@ struct DictationMicrophoneLingerTests {
       case .userSwitch: centers.workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
       case .screenLocked: centers.distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
       case .displayChanged: centers.local.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
-      case .meetingStarted: centers.local.post(name: .dictationMicrophoneRelease, object: nil)
+      case .meetingStarted: centers.local.post(name: .dictationMicrophoneClaim, object: true)
       case .appQuit: centers.local.post(name: NSApplication.willTerminateNotification, object: nil)
       }
-      queue.sync {}
     }
   }
 
   static let headset = DictationMicrophoneLinger<FakeEngine>.Key(uid: "test-headset", bound: true)
 
   @Test func timerEndReleasesAfterTheChosenTime() throws {
-    let h = try Harness()
+    let h = try Harness(warmSeconds: 120)
     let engine = FakeEngine()
-    h.onQueue { h.linger.hold(engine, key: Self.headset, seconds: 120) }
+    #expect(h.hold(engine))
     #expect(h.timers.map(\.delay) == [120])
     #expect(h.stopped.isEmpty)
-    h.onQueue { h.timers[0].work() }
+    h.timers[0].work()
     #expect(h.stopped.count == 1 && h.stopped.first === engine)
-    #expect(h.onQueue { h.linger.heldKey } == nil)
+    #expect(h.linger.heldKey == nil)
+  }
+
+  @Test func expiredHoldIsNeverReusedEvenBeforeItsTimerRuns() throws {
+    let h = try Harness(warmSeconds: 30)
+    let engine = FakeEngine()
+    h.hold(engine)
+    // The timer is stalled; the deadline set at the hold still decides.
+    h.clock += 29
+    #expect(h.linger.take(matching: Self.headset)?.engine === engine)
+    h.hold(engine)
+    h.clock += 30
+    #expect(h.linger.take(matching: Self.headset) == nil)
+    #expect(h.stopped.count == 1 && h.stopped.first === engine)
+  }
+
+  @Test func offChosenWhileStoppingMeansNoHold() throws {
+    let h = try Harness(warmSeconds: 300)
+    h.defaults.set(0, forKey: DictationMicrophoneWarmth.defaultsKey)
+    #expect(!h.hold(FakeEngine()))
+    #expect(h.timers.isEmpty && h.linger.heldKey == nil)
+    // Nothing is observed for a hold that never began.
+    h.post(.sleep)
+    #expect(h.stopped.isEmpty)
+  }
+
+  @Test func settingChangedAfterTheHoldBlocksReuse() throws {
+    let h = try Harness(warmSeconds: 300)
+    let engine = FakeEngine()
+    h.hold(engine)
+    h.defaults.set(30, forKey: DictationMicrophoneWarmth.defaultsKey)
+    #expect(h.stopped.count == 1 && h.stopped.first === engine)
+    #expect(h.linger.take(matching: Self.headset) == nil)
   }
 
   @Test func sameMicrophoneReusesTheWarmEngineAndItsTimerNoLongerFires() throws {
     let h = try Harness()
     let engine = FakeEngine()
-    h.onQueue { h.linger.hold(engine, key: Self.headset, seconds: 30) }
-    let taken = h.onQueue { h.linger.take(matching: Self.headset) }
-    #expect(taken === engine)
-    h.onQueue { h.timers[0].work() }
+    h.hold(engine)
+    #expect(h.linger.take(matching: Self.headset)?.engine === engine)
+    h.timers[0].work()
     h.post(.sleep)
     #expect(h.stopped.isEmpty)
   }
@@ -80,55 +114,60 @@ struct DictationMicrophoneLingerTests {
   ) throws {
     let h = try Harness()
     let engine = FakeEngine()
-    h.onQueue { h.linger.hold(engine, key: Self.headset, seconds: 30) }
-    #expect(h.onQueue { h.linger.take(matching: next) } == nil)
+    h.hold(engine)
+    #expect(h.linger.take(matching: next) == nil)
     #expect(h.stopped.count == 1 && h.stopped.first === engine)
   }
 
   @Test func nothingHeldMeansColdStart() throws {
     let h = try Harness()
-    #expect(h.onQueue { h.linger.take(matching: Self.headset) } == nil)
+    #expect(h.linger.take(matching: Self.headset) == nil)
     #expect(h.stopped.isEmpty)
   }
 
   @Test(arguments: Trigger.allCases)
-  func eachSystemTriggerReleasesImmediately(trigger: Trigger) throws {
+  func eachSystemTriggerReleasesBeforeThePostReturns(trigger: Trigger) throws {
     let h = try Harness()
     let engine = FakeEngine()
-    h.onQueue { h.linger.hold(engine, key: Self.headset, seconds: 300) }
+    h.hold(engine)
     h.post(trigger)
     #expect(h.stopped.count == 1 && h.stopped.first === engine)
-    #expect(h.onQueue { h.linger.heldKey } == nil)
+    #expect(h.linger.heldKey == nil)
+  }
+
+  @Test func noHoldBeginsWhileAMeetingHasTheMicrophone() throws {
+    let h = try Harness()
+    h.post(.meetingStarted)
+    #expect(!h.hold(FakeEngine()))
+    h.centers.local.post(name: .dictationMicrophoneClaim, object: false)
+    #expect(h.hold(FakeEngine()))
   }
 
   @Test func routeChangeReleasesOnlyTheHeldEngine() throws {
     let h = try Harness()
     let engine = FakeEngine()
-    h.onQueue { h.linger.hold(engine, key: Self.headset, seconds: 30) }
-    #expect(h.onQueue { h.linger.release(ifHolding: FakeEngine()) } == false)
+    h.hold(engine)
+    #expect(h.linger.release(ifHolding: FakeEngine()) == false)
     #expect(h.stopped.isEmpty)
-    #expect(h.onQueue { h.linger.release(ifHolding: engine) })
+    #expect(h.linger.release(ifHolding: engine))
     #expect(h.stopped.count == 1)
   }
 
   @Test(arguments: DictationMicrophoneLinger<FakeEngine>.settingsKeys)
   func microphoneSettingChangeReleasesButOtherDefaultsDoNot(key: String) throws {
     let h = try Harness()
-    h.onQueue { h.linger.hold(FakeEngine(), key: Self.headset, seconds: 30) }
+    h.hold(FakeEngine())
     h.defaults.set("unrelated", forKey: "test.unrelated")
-    h.queue.sync {}
     #expect(h.stopped.isEmpty)
-    h.defaults.set(true, forKey: key)
-    h.queue.sync {}
+    h.defaults.set(key == DictationMicrophoneWarmth.defaultsKey ? 30 : true, forKey: key)
     #expect(h.stopped.count == 1)
   }
 
   @Test func reorderedPrioritiesOfTheSameSizeRelease() throws {
     let h = try Harness()
     h.defaults.set(Data("[\"test-a\",\"test-b\"]".utf8), forKey: "audio.input.priorities")
-    h.onQueue { h.linger.hold(FakeEngine(), key: Self.headset, seconds: 30) }
+    h.hold(FakeEngine())
     h.defaults.set(Data("[\"test-b\",\"test-a\"]".utf8), forKey: "audio.input.priorities")
-    h.queue.sync {}
     #expect(h.stopped.count == 1)
   }
 
@@ -136,10 +175,10 @@ struct DictationMicrophoneLingerTests {
     let h = try Harness()
     let first = FakeEngine()
     let second = FakeEngine()
-    h.onQueue { h.linger.hold(first, key: Self.headset, seconds: 30) }
-    h.onQueue { h.linger.hold(second, key: Self.headset, seconds: 30) }
+    h.hold(first)
+    h.hold(second)
     #expect(h.stopped.count == 1 && h.stopped.first === first)
-    h.onQueue { h.timers[0].work() }
+    h.timers[0].work()
     #expect(h.stopped.count == 1)
     h.post(.sleep)
     h.post(.appQuit)
