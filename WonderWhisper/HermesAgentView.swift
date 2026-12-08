@@ -151,9 +151,11 @@ struct HermesAgentView: View {
           ForEach(displayedSessions) { session in
             sessionRow(session)
               .tag(session.id)
+              .neutralRowBackground(isSelected: session.id == vm.selectedHermesSessionID)
           }
         }
         .listStyle(.inset)
+        .neutralListSelection()
       }
     }
     .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -438,7 +440,7 @@ struct HermesAgentView: View {
     switch role {
     case .user:
       systemName = "person.fill"
-      color = .accentColor
+      color = .primary
     case .assistant:
       systemName = "sparkles"
       color = .secondary
@@ -560,11 +562,11 @@ struct HermesAgentView: View {
     }
   }
 
-  /// Neutral cards; your messages carry a light accent and errors a light red.
+  /// Neutral cards; your messages are the selection tone and errors a light red.
   private func chatBubbleColor(for role: HermesChatMessage.Role) -> Color {
     switch role {
     case .user:
-      return Color.accentColor.opacity(0.12)
+      return DesignTokens.Palette.selection
     case .assistant:
       return DesignTokens.Palette.cardFill
     case .error:
