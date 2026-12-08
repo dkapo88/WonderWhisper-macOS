@@ -126,9 +126,13 @@ struct OutputDuckTests {
     let clock = FakeClock()
     let duck = try #require(makeDuck(volume, clock))
     _ = duck.ramp(to: 0.1, over: OutputDuck.lowerDuration) { true }
-    // Changed within the settle window: not judged yet.
-    volume.values = [0.7]
+    // Within the settle window a late readback from inside the ramp is not a change...
+    volume.values = [0.3]
     #expect(!duck.userChanged())
+    // ...but a value outside it is, even right after the fade.
+    volume.values = [0.7]
+    #expect(duck.userChanged())
+    volume.values = [0.3]
     clock.time += 1
     #expect(duck.userChanged())
   }
@@ -165,6 +169,15 @@ struct OutputDuckTests {
     clock.time += OutputDuck.settle
     duck.noteSettledReading()
     #expect(duck.userChanged())
+  }
+
+  @Test func aFreshMuteIsNotMistakenForAManualChange() throws {
+    let volume = FakeVolume([1])
+    volume.isStepped = true
+    let duck = try #require(makeDuck(volume, FakeClock()))
+    _ = duck.ramp(to: 0.1, over: OutputDuck.lowerDuration) { true }
+    #expect(volume.values == [0])
+    #expect(!duck.userChanged())
   }
 
   @Test func aMuteSwitchIsWrittenOnceAndAnEarlierMuteIsKept() throws {

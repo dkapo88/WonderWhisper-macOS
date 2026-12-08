@@ -19,6 +19,8 @@ final class OutputDuck {
   private(set) var factor: Float = 1
   private var expected: [Float]
   private var lastWriteAt: TimeInterval
+  /// The factors the last ramp moved between: a late readback lies inside them.
+  private var rampSpan: ClosedRange<Float> = 1...1
   private let now: () -> TimeInterval
   private let sleep: (TimeInterval) -> Void
 
@@ -37,11 +39,19 @@ final class OutputDuck {
     lastWriteAt = now()
   }
 
-  /// The volume no longer reads as what was last written (once settled): the user changed it,
-  /// so it must not be overwritten.
+  /// The volume no longer reads as what was last written: the user changed it, so it must not
+  /// be overwritten. Until a write has settled, a device may still report a value from earlier
+  /// in the ramp, so only a reading outside the ramp's range (plus rounding) counts.
   func userChanged() -> Bool {
-    guard now() - lastWriteAt >= Self.settle else { return false }
-    guard let current = control.read(), current.count == expected.count else { return true }
+    guard let current = control.read(), current.count == expected.count else {
+      return now() - lastWriteAt >= Self.settle
+    }
+    guard now() - lastWriteAt >= Self.settle else {
+      return zip(current, originals).contains { value, original in
+        value < original * rampSpan.lowerBound - Self.roundingTolerance
+          || value > original * rampSpan.upperBound + Self.roundingTolerance
+      }
+    }
     return zip(current, expected).contains { abs($0 - $1) > Self.tolerance }
   }
 
@@ -66,14 +76,14 @@ final class OutputDuck {
     to target: Float, over duration: TimeInterval, shouldContinue: () -> Bool
   ) -> RampResult {
     let start = factor
+    let end: Float = control.isStepped ? (target >= 1 ? 1 : 0) : target
+    rampSpan = min(start, end)...max(start, end)
     let steps = control.isStepped ? 1 : max(1, Int((duration / Self.tick).rounded(.up)))
     for step in 1...steps {
       guard shouldContinue() else { return .interrupted }
       let t = Float(step) / Float(steps)
       // A mute switch is either off or on.
-      let next = control.isStepped
-        ? (target >= 1 ? 1 : 0)
-        : start + (target - start) * t * t * (3 - 2 * t)
+      let next = control.isStepped ? end : start + (end - start) * t * t * (3 - 2 * t)
       let values = originals.map { $0 * next }
       guard control.write(values) else {
         _ = control.write(originals)
