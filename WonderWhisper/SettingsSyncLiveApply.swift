@@ -56,7 +56,7 @@ extension DictationViewModel {
       update(\.vocabSpelling, defaults.string(forKey: "vocab.spelling") ?? "")
     }
 
-    // Prompts, templates, favorites, custom models and the Hermes/Beeper
+    // Prompts, templates, favorites, custom models and the Beeper
     // hotkeys use loaders private to DictationViewModel.swift.
     reloadFileScopedSyncedSettings(changedKeys: keys)
 
@@ -157,24 +157,6 @@ extension DictationViewModel {
       let maxEntries = defaults.object(forKey: "history.maxEntries") as? Int
         ?? Self.defaultHistoryMaxEntries
       if history.maxEntries != maxEntries { history.maxEntries = maxEntries }
-    }
-    if has("hermes.context.screenText.enabled") {
-      update(\.hermesScreenContextEnabled, bool("hermes.context.screenText.enabled", true))
-    }
-    if has("hermes.context.screenshot.enabled") {
-      update(\.hermesScreenshotEnabled, bool("hermes.context.screenshot.enabled", true))
-    }
-    if has("hermes.context.clipboard.enabled") {
-      update(\.hermesClipboardContextEnabled, bool("hermes.context.clipboard.enabled", true))
-    }
-    if has("hermes.context.clipboard.timeoutSeconds") {
-      update(
-        \.hermesClipboardTimeoutSeconds,
-        clipboardWindow("hermes.context.clipboard.timeoutSeconds")
-      )
-    }
-    if has("hermes.postProcessing.enabled") {
-      update(\.hermesPostProcessingEnabled, bool("hermes.postProcessing.enabled", true))
     }
 
     meetingCoordinator.applySyncedSettings(changedKeys: keys)

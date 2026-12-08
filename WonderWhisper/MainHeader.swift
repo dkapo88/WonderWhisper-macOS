@@ -21,15 +21,12 @@ struct MainHeader: View {
         .lineLimit(1)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: DesignTokens.Spacing.small)
-      // Hermes keeps its own toolbar until it is removed (issue #120).
-      if page != .hermes {
-        if page.timelineFilter != nil {
-          searchControl
-        }
-        moreMenu
-        meetingButton
-          .padding(.leading, DesignTokens.Spacing.xxSmall)
+      if page.timelineFilter != nil {
+        searchControl
       }
+      moreMenu
+      meetingButton
+        .padding(.leading, DesignTokens.Spacing.xxSmall)
     }
     .padding(.leading, 28)
     .padding(.trailing, 20)
@@ -80,7 +77,6 @@ struct MainHeader: View {
   private var moreMenu: some View {
     Menu {
       Button("Compare Models", systemImage: "square.split.2x1") { onSelect(.comparison) }
-      Button("Hermes", systemImage: "sparkles") { onSelect(.hermes) }
       Divider()
       Toggle("Detect Meetings Automatically", isOn: $meetings.automaticDetectionEnabled)
       Button("Meeting Settings\u{2026}") { SettingsRouter.shared.show(.meetings) }

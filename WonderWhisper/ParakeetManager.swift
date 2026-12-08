@@ -475,21 +475,4 @@ enum ParakeetManager {
         return (missing.isEmpty, missing)
     }
 
-    // Remove all known model caches (new + legacy paths) for a clean reset
-    static func removeAllModels() {
-        let fm = FileManager.default
-        let appSupport = applicationSupportBase
-        var targets: [URL] = []
-        if let appSupport { targets.append(appSupport.appendingPathComponent("FluidAudio/Models", isDirectory: true)) }
-        if let appSupport { targets.append(appSupport.appendingPathComponent("ParakeetModels", isDirectory: true)) }
-        if let appSupport { targets.append(appSupport.appendingPathComponent("parakeet-tdt-0.6b-v3-coreml", isDirectory: true)) }
-        if let appSupport { targets.append(appSupport.appendingPathComponent("parakeet-tdt-0.6b-v2-coreml", isDirectory: true)) }
-        if let appSupport { targets.append(appSupport.appendingPathComponent("parakeet-tdt-0.6b", isDirectory: true)) }
-        if let appSupport, let items = try? fm.contentsOfDirectory(at: appSupport, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
-            for url in items where url.lastPathComponent.lowercased().hasPrefix("parakeet-tdt") {
-                targets.append(url)
-            }
-        }
-        for t in targets { try? fm.removeItem(at: t) }
-    }
 }

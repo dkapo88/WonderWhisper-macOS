@@ -8,7 +8,7 @@ struct SettingsWindowTests {
       "General", "Transcription", "Models", "Audio", "Meetings", "Shortcuts", "Integrations",
       "Permissions"
     ])
-    #expect(SettingsTab.Integration.allCases.map(\.title) == ["Beeper", "Hermes", "MCP server"])
+    #expect(SettingsTab.Integration.allCases.map(\.title) == ["Beeper", "MCP server"])
   }
 
   @Test func settingsSidebarListsEveryPageOnceInOrder() {
@@ -18,11 +18,11 @@ struct SettingsWindowTests {
   @Test func shortcutOwnerIgnoresTheFlowBeingEdited() {
     let assignments: [ShortcutFlow: HotkeyManager.Selection] = [
       .dictation: .fnGlobe,
-      .hermes: .backslash
+      .beeper: .backslash
     ]
     #expect(ShortcutFlow.owner(of: .fnGlobe, in: assignments, excluding: .command) == .dictation)
     #expect(ShortcutFlow.owner(of: .fnGlobe, in: assignments, excluding: .dictation) == nil)
-    #expect(ShortcutFlow.owner(of: .backslash, in: assignments, excluding: .beeper) == .hermes)
+    #expect(ShortcutFlow.owner(of: .backslash, in: assignments, excluding: .command) == .beeper)
     #expect(ShortcutFlow.owner(of: .f5, in: assignments, excluding: .beeper) == nil)
   }
 
@@ -31,7 +31,7 @@ struct SettingsWindowTests {
     #expect(SettingsNotice.kind(for: "Local server is ready.") == .ok)
     #expect(SettingsNotice.kind(for: "Could not save Soniox API key: denied") == .error)
     #expect(SettingsNotice.kind(for: "Groq API keys should start with gsk_ and must not include spaces or extra text.") == .error)
-    #expect(SettingsNotice.kind(for: "That shortcut is already assigned to Hermes.") == .error)
+    #expect(SettingsNotice.kind(for: "That shortcut is already assigned to another voice flow.") == .error)
     #expect(SettingsNotice.kind(for: "Testing Beeper connection...") == .neutral)
   }
 

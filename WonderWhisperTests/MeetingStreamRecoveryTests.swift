@@ -34,23 +34,32 @@ struct MeetingStreamRecoveryTests {
   }
 
   // MARK: - Recovery through the capture service, with fake streams
+  //
+  // These wait on signals from the fakes and the service, never on a clock: the full suite runs
+  // in parallel and a busy machine can hold any task back for many seconds. Backoff waits go
+  // through `Backoff`, which the test opens. The stall watch uses the real timer only in the
+  // tests about stalls, and they wait for its outcome rather than for a time.
 
   @Test func stopDuringBackoffLeavesTheNextMeetingItsOwnRecovery() async throws {
-    let harness = try Harness(delays: [0.3, 0.3, 0.3, 0.3, 0.3])
+    let backoff = Backoff(open: false)
+    let harness = try Harness(delays: [0.3, 0.3, 0.3, 0.3, 0.3], backoff: backoff)
     let runA = FakeStreams()
     try await harness.service.startStream(using: runA.make)
     harness.service.handleStreamStop(runA.made[0], error: Self.transient)
+    await backoff.waitForWaits(1)
     _ = await harness.service.stop()
 
     harness.prepare()
     let runB = FakeStreams()
     try await harness.service.startStream(using: runB.make)
     harness.service.handleStreamStop(runB.made[0], error: Self.transient)
-    try await waitUntil { runB.made.count == 2 && harness.service.currentStream === runB.made[1] }
+    await backoff.waitForWaits(2)
 
-    try await Task.sleep(nanoseconds: 400_000_000)
+    backoff.open()
+    await harness.service.streamRecoveriesFinished()
     #expect(runA.made.count == 1)
     #expect(runB.made.count == 2)
+    #expect(harness.service.currentStream === runB.made[1])
     #expect(harness.errors.all.isEmpty)
     _ = await harness.service.stop()
   }
@@ -60,25 +69,22 @@ struct MeetingStreamRecoveryTests {
     let runA = FakeStreams(gateReplacements: true)
     try await harness.service.startStream(using: runA.make)
     harness.service.handleStreamStop(runA.made[0], error: Self.transient)
-    try await waitUntil { runA.made.count == 2 && runA.made[1].startCalled }
+    let replacement = await runA.stream(at: 1)
+    await replacement.waitForStart()
 
     _ = await harness.service.stop()
-    #expect(runA.made[1].stopCalled)
+    #expect(replacement.stopCalled)
 
     harness.prepare()
     let runB = FakeStreams()
     try await harness.service.startStream(using: runB.make)
-    runA.made[1].releaseStart()
-    let userStopped = NSError(
-      domain: SCStreamErrorDomain,
-      code: SCStreamError.Code.userStopped.rawValue
-    )
-    harness.service.handleStreamStop(runA.made[1], error: userStopped)
-    try await Task.sleep(nanoseconds: 200_000_000)
+    replacement.releaseStart()
+    harness.service.handleStreamStop(replacement, error: Self.userStopped)
+    await harness.service.streamRecoveriesFinished()
 
     #expect(harness.errors.all.isEmpty)
     #expect(harness.service.currentStream === runB.made[0])
-    #expect(!harness.service.acceptsBuffer(from: runA.made[1], isMicrophone: true))
+    #expect(!harness.service.acceptsBuffer(from: replacement, isMicrophone: true))
     #expect(harness.service.acceptsBuffer(from: runB.made[0], isMicrophone: true))
     _ = await harness.service.stop()
   }
@@ -88,18 +94,15 @@ struct MeetingStreamRecoveryTests {
     let streams = FakeStreams(gateReplacements: true)
     try await harness.service.startStream(using: streams.make)
     harness.service.handleStreamStop(streams.made[0], error: Self.transient)
-    try await waitUntil { streams.made.count == 2 && streams.made[1].startCalled }
+    let replacement = await streams.stream(at: 1)
+    await replacement.waitForStart()
 
-    let userStopped = NSError(
-      domain: SCStreamErrorDomain,
-      code: SCStreamError.Code.userStopped.rawValue
-    )
-    harness.service.handleStreamStop(streams.made[1], error: userStopped)
+    harness.service.handleStreamStop(replacement, error: Self.userStopped)
     #expect(harness.errors.all.count == 1)
-    streams.made[1].releaseStart()
-    try await waitUntil { streams.made[1].stopCalled }
+    replacement.releaseStart()
+    await harness.service.streamRecoveriesFinished()
 
-    try await Task.sleep(nanoseconds: 200_000_000)
+    #expect(replacement.stopCalled)
     #expect(harness.service.currentStream == nil)
     #expect(streams.made.count == 2)
     #expect(harness.errors.all.count == 1)
@@ -110,12 +113,13 @@ struct MeetingStreamRecoveryTests {
     let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01], stallTimeout: 0.15)
     let streams = FakeStreams(gateFirst: true)
     let starting = Task { try await harness.service.startStream(using: streams.make) }
-    try await waitUntil { streams.made.count == 1 && streams.made[0].startCalled }
+    let first = await streams.stream(at: 0)
+    await first.waitForStart()
 
-    harness.service.handleStreamStop(streams.made[0], error: Self.userStopped)
-    streams.made[0].releaseStart()
-    try await starting.value
-    try await Task.sleep(nanoseconds: 400_000_000)
+    harness.service.handleStreamStop(first, error: Self.userStopped)
+    first.releaseStart()
+    #expect(try await starting.value == false)
+    #expect(!harness.service.isWatchingForStreamStall)
     #expect(streams.made.count == 1)
     #expect(harness.errors.all.count == 1)
     _ = await harness.service.stop()
@@ -137,8 +141,9 @@ struct MeetingStreamRecoveryTests {
 
     harness.service.handleStreamStop(streams.made[0], error: Self.transient)
     #expect(!harness.service.acceptsBuffer(from: streams.made[0], isMicrophone: true))
-    try await Task.sleep(nanoseconds: 200_000_000)
+    await harness.service.streamRecoveriesFinished()
     #expect(streams.made.count == 2)
+    #expect(harness.service.currentStream === streams.made[1])
     #expect(harness.errors.all.isEmpty)
     _ = await harness.service.stop()
   }
@@ -169,13 +174,15 @@ struct MeetingStreamRecoveryTests {
   }
 
   @Test func aUserStopDuringBackoffStartsNoNewStream() async throws {
-    let harness = try Harness(delays: [0.3, 0.3, 0.3, 0.3, 0.3])
+    let backoff = Backoff(open: false)
+    let harness = try Harness(delays: [0.3, 0.3, 0.3, 0.3, 0.3], backoff: backoff)
     let streams = FakeStreams()
     try await harness.service.startStream(using: streams.make)
     harness.service.handleStreamStop(streams.made[0], error: Self.transient)
     harness.service.handleStreamStop(streams.made[0], error: Self.userStopped)
 
-    try await Task.sleep(nanoseconds: 500_000_000)
+    backoff.open()
+    await harness.service.streamRecoveriesFinished()
     #expect(streams.made.count == 1)
     #expect(harness.errors.all.count == 1)
     _ = await harness.service.stop()
@@ -186,11 +193,12 @@ struct MeetingStreamRecoveryTests {
     let streams = FakeStreams(gateReplacements: true, replacementStartError: Self.transient)
     try await harness.service.startStream(using: streams.make)
     harness.service.handleStreamStop(streams.made[0], error: Self.transient)
-    try await waitUntil { streams.made.count == 2 && streams.made[1].startCalled }
+    let replacement = await streams.stream(at: 1)
+    await replacement.waitForStart()
 
-    harness.service.handleStreamStop(streams.made[1], error: Self.userStopped)
-    streams.made[1].releaseStart()
-    try await Task.sleep(nanoseconds: 200_000_000)
+    harness.service.handleStreamStop(replacement, error: Self.userStopped)
+    replacement.releaseStart()
+    await harness.service.streamRecoveriesFinished()
     #expect(streams.made.count == 2)
     #expect(harness.errors.all.count == 1)
     _ = await harness.service.stop()
@@ -203,8 +211,9 @@ struct MeetingStreamRecoveryTests {
     harness.service.handleStreamStop(streams.made[0], error: Self.transient)
     #expect(!harness.service.acceptsBuffer(from: streams.made[0], isMicrophone: true))
 
-    try await waitUntil { !harness.errors.all.isEmpty }
-    try await Task.sleep(nanoseconds: 500_000_000)
+    // Two replacements stall in turn and the third failure ends the run.
+    await harness.errors.waitForCount(1)
+    await harness.service.streamRecoveriesFinished()
     #expect(streams.made.count == 3)
     #expect(harness.service.currentStream == nil)
     #expect(streams.made.allSatisfy { $0.stopCount <= 1 })
@@ -215,9 +224,9 @@ struct MeetingStreamRecoveryTests {
     let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01], stallTimeout: 0.15)
     let streams = FakeStreams()
     try await harness.service.startStream(using: streams.make)
-    try await waitUntil { !harness.errors.all.isEmpty }
 
-    try await Task.sleep(nanoseconds: 500_000_000)
+    await harness.errors.waitForCount(1)
+    await harness.service.streamRecoveriesFinished()
     #expect(streams.made.count == 6)
     #expect(harness.errors.all.count == 1)
     #expect(harness.errors.all.first is MeetingStreamStalledError)
@@ -234,9 +243,8 @@ struct MeetingStreamRecoveryTests {
     )
     try await harness.service.startStream(using: streams.make)
     harness.service.handleStreamStop(streams.made[0], error: Self.transient)
-    try await waitUntil { !harness.errors.all.isEmpty }
+    await harness.service.streamRecoveriesFinished()
 
-    try await Task.sleep(nanoseconds: 200_000_000)
     #expect(streams.made.count == 2)
     #expect(harness.errors.all.count == 1)
     _ = await harness.service.stop()
@@ -251,17 +259,6 @@ struct MeetingStreamRecoveryTests {
     domain: SCStreamErrorDomain,
     code: SCStreamError.Code.systemStoppedStream.rawValue
   )
-
-  private func waitUntil(
-    timeout: TimeInterval = 30,
-    _ condition: () -> Bool
-  ) async throws {
-    let deadline = Date().addingTimeInterval(timeout)
-    while !condition() {
-      try #require(Date() < deadline, "timed out")
-      try await Task.sleep(nanoseconds: 10_000_000)
-    }
-  }
 }
 
 private final class Harness {
@@ -269,7 +266,13 @@ private final class Harness {
   let errors = Recorded<Error>()
   private let directory: URL
 
-  init(delays: [TimeInterval], stallTimeout: TimeInterval = 60) throws {
+  /// The stall watch is set far out unless a test is about stalls, so a slow machine never
+  /// restarts a stream the test did not fail.
+  init(
+    delays: [TimeInterval],
+    stallTimeout: TimeInterval = 86_400,
+    backoff: Backoff = Backoff(open: true)
+  ) throws {
     directory = FileManager.default.temporaryDirectory.appendingPathComponent(
       "MeetingStreamRecoveryTests-\(UUID().uuidString)",
       isDirectory: true
@@ -278,7 +281,8 @@ private final class Harness {
     service = MeetingCaptureService(
       systemTap: IdleSystemTap(),
       streamRetryDelays: delays,
-      microphoneStallTimeout: stallTimeout
+      microphoneStallTimeout: stallTimeout,
+      streamRetrySleep: { await backoff.wait($0) }
     )
     prepare()
   }
@@ -295,6 +299,63 @@ private final class Harness {
   }
 }
 
+/// Wakes waiting tasks when the state their condition reads has changed. Call `changed()`
+/// outside any lock the condition takes.
+private final class Changes: @unchecked Sendable {
+  private let lock = NSLock()
+  private var waiters: [(ready: () -> Bool, continuation: CheckedContinuation<Void, Never>)] = []
+
+  func wait(until ready: @escaping () -> Bool) async {
+    await withCheckedContinuation { continuation in
+      let now = lock.withLock { () -> Bool in
+        if ready() { return true }
+        waiters.append((ready, continuation))
+        return false
+      }
+      if now { continuation.resume() }
+    }
+  }
+
+  func changed() {
+    let woken = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+      var woken: [CheckedContinuation<Void, Never>] = []
+      waiters.removeAll { waiter in
+        guard waiter.ready() else { return false }
+        woken.append(waiter.continuation)
+        return true
+      }
+      return woken
+    }
+    woken.forEach { $0.resume() }
+  }
+}
+
+/// The recovery backoff. Open, each wait returns at once; closed, waits hold until `open()`.
+private final class Backoff: @unchecked Sendable {
+  private let lock = NSLock()
+  private let changes = Changes()
+  private var isOpen: Bool
+  private var waits = 0
+
+  init(open: Bool) { isOpen = open }
+
+  func wait(_ delay: TimeInterval) async {
+    lock.withLock { waits += 1 }
+    changes.changed()
+    await changes.wait { [self] in lock.withLock { isOpen } }
+  }
+
+  func open() {
+    lock.withLock { isOpen = true }
+    changes.changed()
+  }
+
+  /// Returns once recovery has entered the backoff `count` times.
+  func waitForWaits(_ count: Int) async {
+    await changes.wait { [self] in lock.withLock { waits >= count } }
+  }
+}
+
 private final class IdleSystemTap: MeetingSystemAudioTapping {
   var samplesHandler: HWSystemAudioTapSamplesHandler?
   func start(withProcessIDs processIDs: [NSNumber]) throws {}
@@ -303,7 +364,7 @@ private final class IdleSystemTap: MeetingSystemAudioTapping {
 
 private final class FakeStream: MeetingCaptureStream, @unchecked Sendable {
   private let lock = NSLock()
-  private var gate: CheckedContinuation<Void, Never>?
+  private let changes = Changes()
   private var released = false
   private var _startCalled = false
   private var _stopCount = 0
@@ -321,34 +382,30 @@ private final class FakeStream: MeetingCaptureStream, @unchecked Sendable {
 
   func startCapture() async throws {
     lock.withLock { _startCalled = true }
+    changes.changed()
     if gated {
-      await withCheckedContinuation { continuation in
-        let resumeNow = lock.withLock { () -> Bool in
-          if released { return true }
-          gate = continuation
-          return false
-        }
-        if resumeNow { continuation.resume() }
-      }
+      await changes.wait { [self] in lock.withLock { released } }
     }
     if let startError { throw startError }
   }
 
   func stopCapture() async throws { lock.withLock { _stopCount += 1 } }
 
+  /// Returns once recovery or the service has called `startCapture`.
+  func waitForStart() async {
+    await changes.wait { [self] in startCalled }
+  }
+
   func releaseStart() {
-    let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
-      released = true
-      defer { gate = nil }
-      return gate
-    }
-    continuation?.resume()
+    lock.withLock { released = true }
+    changes.changed()
   }
 }
 
 /// Makes the first stream of a run, then replacements as recovery asks for them.
 private final class FakeStreams: @unchecked Sendable {
   private let lock = NSLock()
+  private let changes = Changes()
   private var streams: [FakeStream] = []
   private let gateFirst: Bool
   private let gateReplacements: Bool
@@ -370,7 +427,7 @@ private final class FakeStreams: @unchecked Sendable {
   var made: [FakeStream] { lock.withLock { streams } }
 
   func make() throws -> MeetingCaptureStream {
-    lock.withLock {
+    let stream = lock.withLock {
       let isReplacement = !streams.isEmpty
       let stream = FakeStream(
         gated: isReplacement ? gateReplacements : gateFirst,
@@ -379,12 +436,30 @@ private final class FakeStreams: @unchecked Sendable {
       streams.append(stream)
       return stream
     }
+    changes.changed()
+    return stream
+  }
+
+  /// Returns the stream at `index` once it has been made.
+  func stream(at index: Int) async -> FakeStream {
+    await changes.wait { [self] in made.count > index }
+    return made[index]
   }
 }
 
 private final class Recorded<Value>: @unchecked Sendable {
   private let lock = NSLock()
+  private let changes = Changes()
   private var values: [Value] = []
   var all: [Value] { lock.withLock { values } }
-  func append(_ value: Value) { lock.withLock { values.append(value) } }
+
+  func append(_ value: Value) {
+    lock.withLock { values.append(value) }
+    changes.changed()
+  }
+
+  /// Returns once `count` values have been recorded.
+  func waitForCount(_ count: Int) async {
+    await changes.wait { [self] in all.count >= count }
+  }
 }

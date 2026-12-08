@@ -36,7 +36,7 @@ page.
 | Spacing | `xxSmall` / `xSmall` / `small` / `medium` / `large` / `xLarge` | 4 / 8 / 12 / 16 / 24 / 32 | Gaps within a row use 4 to 8, padding inside a card 16, gaps between cards 24 |
 | Radius | `control` | 6 | Inline controls |
 | | `card` | 10 | Cards, grouped content |
-| | `panel` | 16 | Floating windows over other apps (streaming preview, Hermes panel, live meeting panel) |
+| | `panel` | 16 | Floating windows over other apps (streaming preview, Beeper response panel, live meeting panel) |
 | Type | `pageTitle` | `.title2` semibold | One heading per page (meeting title) |
 | | `headline` | `.headline` | Section titles |
 | | `body` | `.body` | Row titles, body text |
@@ -108,7 +108,7 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   meetings with notes.
 - **Floating overlays:** the streaming preview draws from `OverlayPalette` (a dark surface that
   sits over any app). The dictation recording bar (`WonderWhisper/RecordingBar/`) keeps its own
-  light and dark palette in `RecordingBarPalette` over system blur. The Hermes response panel and the live meeting panel
+  light and dark palette in `RecordingBarPalette` over system blur. The Beeper response panel and the live meeting panel
   are system material on `Radius.panel` with token type and spacing. The live meeting header
   keeps the title on the controls row when it fits and gives it its own row otherwise, so the
   meeting name is whole at the 300 pt minimum.
