@@ -20,7 +20,8 @@ struct CloudBatchAndXAIReliabilityTests {
     defer { CloudRetryStubProtocol.install(nil) }
 
     let validGroqKey = "gsk_" + String(repeating: "a", count: 40)
-    let client = GroqHTTPClient(
+    let client = MultipartHTTPClient(
+      .groq,
       apiKeyProvider: { validGroqKey },
       session: CloudRetryStubProtocol.session(),
       retryBaseDelay: 0.001
@@ -68,7 +69,8 @@ struct CloudBatchAndXAIReliabilityTests {
     defer { CloudRetryStubProtocol.install(nil) }
 
     let validGroqKey = "gsk_" + String(repeating: "b", count: 40)
-    let client = GroqHTTPClient(
+    let client = MultipartHTTPClient(
+      .groq,
       apiKeyProvider: { validGroqKey },
       session: CloudRetryStubProtocol.session(),
       retryBaseDelay: 0.001
@@ -127,7 +129,8 @@ struct CloudBatchAndXAIReliabilityTests {
     defer { CloudRetryStubProtocol.install(nil) }
 
     let xaiProvider = XAITranscriptionProvider(
-      client: XAIHTTPClient(
+      client: MultipartHTTPClient(
+        .xai,
         apiKeyProvider: { " xai-test-key \n" },
         session: CloudRetryStubProtocol.session(),
         retryBaseDelay: 0.001
@@ -240,7 +243,8 @@ struct CloudBatchAndXAIReliabilityTests {
       defer { CloudRetryStubProtocol.install(nil) }
 
       let xai = XAITranscriptionProvider(
-        client: XAIHTTPClient(
+        client: MultipartHTTPClient(
+          .xai,
           apiKeyProvider: { "xai-test-key" },
           session: CloudRetryStubProtocol.session(),
           retryBaseDelay: 0.001

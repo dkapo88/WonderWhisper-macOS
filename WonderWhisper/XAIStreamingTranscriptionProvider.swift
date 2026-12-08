@@ -11,7 +11,7 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
   private let apiKeyProvider: () -> String?
   private let endpointURL: URL?
   private let fallbackProvider: XAITranscriptionProvider
-  private nonisolated let audioChunkSource = XAIStreamingAudioChunkSource()
+  private nonisolated let audioChunkSource = AudioChunkSource()
 
   private var webSocketTask: URLSessionWebSocketTask?
   private var urlSession: URLSession?
@@ -39,7 +39,7 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
   init(apiKeyProvider: @escaping () -> String?, endpointURL: URL? = nil) {
     self.apiKeyProvider = apiKeyProvider
     self.endpointURL = endpointURL
-    self.fallbackProvider = XAITranscriptionProvider(client: XAIHTTPClient(apiKeyProvider: apiKeyProvider))
+    self.fallbackProvider = XAITranscriptionProvider(client: MultipartHTTPClient(.xai, apiKeyProvider: apiKeyProvider))
   }
 
   nonisolated func transcribe(fileURL: URL, settings: TranscriptionSettings) async throws -> String {
@@ -541,39 +541,5 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
       return message
     }
     return "xAI streaming error"
-  }
-}
-
-private final class XAIStreamingAudioChunkSource: @unchecked Sendable {
-  private let lock = NSLock()
-  private var continuation: AsyncStream<Data>.Continuation?
-
-  func startSession() -> AsyncStream<Data> {
-    lock.lock()
-    continuation?.finish()
-    continuation = nil
-    lock.unlock()
-
-    return AsyncStream(bufferingPolicy: .unbounded) { [weak self] continuation in
-      self?.lock.lock()
-      self?.continuation = continuation
-      self?.lock.unlock()
-    }
-  }
-
-  func send(_ data: Data) {
-    guard !data.isEmpty else { return }
-    lock.lock()
-    let continuation = continuation
-    lock.unlock()
-    continuation?.yield(data)
-  }
-
-  func finish() {
-    lock.lock()
-    let continuation = continuation
-    self.continuation = nil
-    lock.unlock()
-    continuation?.finish()
   }
 }

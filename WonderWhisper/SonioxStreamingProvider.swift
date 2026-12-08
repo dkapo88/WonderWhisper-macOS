@@ -91,7 +91,9 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   private let realtimeOptions: RealtimeOptions
   /// The real-time endpoint; tests point it at a local server to capture the handshake.
   private let endpoint: URL?
-  private nonisolated let audioChunkSource = SonioxStreamingAudioChunkSource()
+  private nonisolated let audioChunkSource = AudioChunkSource(
+    bufferingPolicy: .bufferingNewest(6_000)
+  )
 
   private var webSocketTask: URLSessionWebSocketTask?
 
@@ -978,56 +980,5 @@ private final class SonioxSessionDelegate: NSObject, URLSessionWebSocketDelegate
     if let error = error {
       AppLog.dictation.error("SonioxStreaming: Connection error: \(error.localizedDescription)")
     }
-  }
-}
-
-private final class SonioxStreamingAudioChunkSource: @unchecked Sendable {
-  enum SendResult {
-    case enqueued
-    case dropped
-    case terminated
-  }
-
-  private let lock = NSLock()
-  private var continuation: AsyncStream<Data>.Continuation?
-
-  func startSession() -> AsyncStream<Data> {
-    lock.lock()
-    continuation?.finish()
-    continuation = nil
-    lock.unlock()
-
-    return AsyncStream(bufferingPolicy: .bufferingNewest(6_000)) {
-      [weak self] continuation in
-      self?.lock.lock()
-      self?.continuation = continuation
-      self?.lock.unlock()
-    }
-  }
-
-  func send(_ data: Data) -> SendResult {
-    guard !data.isEmpty else { return .enqueued }
-    lock.lock()
-    let continuation = continuation
-    lock.unlock()
-    guard let continuation else { return .terminated }
-    switch continuation.yield(data) {
-    case .enqueued:
-      return .enqueued
-    case .dropped:
-      return .dropped
-    case .terminated:
-      return .terminated
-    @unknown default:
-      return .terminated
-    }
-  }
-
-  func finish() {
-    lock.lock()
-    let continuation = continuation
-    self.continuation = nil
-    lock.unlock()
-    continuation?.finish()
   }
 }

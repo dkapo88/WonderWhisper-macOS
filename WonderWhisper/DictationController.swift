@@ -821,8 +821,6 @@ actor DictationController {
 
     func currentState() -> State { state }
 
-    func updateTranscriberSettings(_ s: TranscriptionSettings) { self.transcriberSettings = s }
-    func updateLLMSettings(_ s: LLMSettings) { self.llmSettings = s }
     func updateLLMEnabled(_ enabled: Bool) { self.llmEnabled = enabled }
     func updateScreenContextEnabled(_ enabled: Bool) { self.screenContextEnabled = enabled }
     func updateScreenContextCaptureMode(_ mode: ScreenContextCaptureMode) { self.screenContextCaptureMode = mode }
@@ -834,16 +832,7 @@ actor DictationController {
             Task { await clipboardMonitor.clear() }
         }
     }
-    func updateScreenImageEnabled(_ enabled: Bool) { self.screenImageEnabled = enabled }
-    func updateAutoMuteEnabled(_ enabled: Bool) { self.autoMuteEnabled = enabled }
 
-    func clearConversationHistory(for promptID: UUID) {
-        conversationHistoryStore.clearHistory(for: promptID)
-        AppLog.dictation.log("Cleared conversation history for prompt \(promptID)")
-    }
-
-    func updateTranscriberProvider(_ p: TranscriptionProvider) { self.transcriber = p }
-    func updateLLMProvider(_ p: OpenRouterLLMProvider) { self.llm = p }
     func setUseAXInsertion(_ enabled: Bool) { inserter.useAXInsertion = enabled }
 
     private func applyVocabularyCorrections(to transcript: String) -> String {
@@ -927,52 +916,6 @@ actor DictationController {
         applyNow(configuration)
         await updateSelectedTextEnabled(configuration.selectedTextEnabled)
         await updateActiveTextFieldEnabled(configuration.activeTextFieldEnabled)
-    }
-
-    /// Applies a prompt switch that belongs to the session in progress (a selected-text prompt
-    /// chosen at stop) at once. The session keeps the transcriber it started with unless
-    /// `replacingTranscriber` (the prompt names its own voice model), so a settings change
-    /// mid-recording still applies only to the next dictation. A prompt's own voice language
-    /// (`languageOverride`) applies to the kept transcriber.
-    func applySessionOverride(
-        _ configuration: DictationConfiguration,
-        replacingTranscriber: Bool,
-        languageOverride: String? = nil
-    ) async {
-        guard isSessionActive else {
-            await apply(configuration)
-            return
-        }
-        var override = configuration
-        // A streaming provider that was not started with the recording has heard none of it,
-        // so the session keeps the transcriber that has.
-        let startsUnheardStream = override.transcriber is SonioxStreamingProvider
-            || override.transcriber is XAIStreamingTranscriptionProvider
-        if activeStreamingProvider is ParakeetTranscriptionProvider {
-            // Unified Live started with the recording owns this dictation: a stop-time override
-            // changes neither the provider nor the settings its result and WAV fallback use.
-            override.transcriber = nil
-            override.transcriberSettings = transcriberSettings
-        } else if !replacingTranscriber || startsUnheardStream {
-            if replacingTranscriber {
-                AppLog.dictation.log("Prompt override names a streaming engine; keeping this session's transcriber")
-            }
-            override.transcriber = nil
-            let session = transcriberSettings
-            override.transcriberSettings = TranscriptionSettings(
-                endpoint: session.endpoint,
-                model: session.model,
-                timeout: session.timeout,
-                language: languageOverride ?? session.language,
-                vocabularyTerms: session.vocabularyTerms,
-                context: session.context
-            )
-        }
-        // The session muted (or not) at start; it must restore on the same terms.
-        override.autoMuteEnabled = autoMuteEnabled
-        applyNow(override)
-        await updateSelectedTextEnabled(override.selectedTextEnabled)
-        await updateActiveTextFieldEnabled(override.activeTextFieldEnabled)
     }
 
     private func applyDeferredConfigurationIfIdle() async {
@@ -1231,24 +1174,6 @@ actor DictationController {
     /// The built-in dictation prompt: its cleanup drops a model's leaked `<think>` blocks.
     static func isDictationCleanup(_ prompt: PromptConfiguration?) -> Bool {
         prompt?.id == SimplePromptKind.dictation.promptID
-    }
-
-    func runLLM(text: String,
-                userPrompt: String,
-                systemPromptOverride: String? = nil,
-                modelOverride: String? = nil) async throws -> String {
-        guard llmEnabled else {
-            throw NSError(domain: "DictationController", code: -2000, userInfo: [NSLocalizedDescriptionKey: "LLM processing is currently disabled."])
-        }
-        let settings = LLMSettings(
-            endpoint: llmSettings.endpoint,
-            model: modelOverride ?? llmSettings.model,
-            systemPrompt: systemPromptOverride ?? llmSettings.systemPrompt,
-            timeout: llmSettings.timeout,
-            temperature: llmSettings.temperature,
-            openRouterReasoning: llmSettings.openRouterReasoning
-        )
-        return try await llm.process(text: text, userPrompt: userPrompt, settings: settings)
     }
 
     func reprocess(entry: HistoryEntry, userPrompt: String) async {
