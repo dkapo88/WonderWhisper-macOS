@@ -143,6 +143,18 @@ struct MeetingStreamRecoveryTests {
     _ = await harness.service.stop()
   }
 
+  @Test func aUserStopDuringTheFirstStartDoesNotFallBack() async throws {
+    let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01])
+    let streams = FakeStreams(firstStartError: Self.userStopped)
+    var fellBackCalls = 0
+    await #expect(throws: (any Error).self) {
+      try await harness.service.startStream(using: streams.make, fallBack: { fellBackCalls += 1 })
+    }
+    #expect(fellBackCalls == 0)
+    #expect(streams.made.count == 1)
+    _ = await harness.service.stop()
+  }
+
   @Test func stopAfterAPermanentErrorStillReleasesTheMeeting() async throws {
     let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01])
     let streams = FakeStreams()

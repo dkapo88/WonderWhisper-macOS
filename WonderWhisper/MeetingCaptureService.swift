@@ -342,7 +342,7 @@ final class MeetingCaptureService: NSObject {
     // On System default, a detected call records from the microphone the call app uses, so Me
     // is the voice the call hears (for example AirPods picked inside Zoom). A chosen device wins.
     let inputSelection = AudioInputSelection.load()
-    var callScope = includedApplicationScope
+    let callScope = includedApplicationScope
     Self.applyMicrophone(inputSelection, callScope: callScope, to: configuration)
     let usesCallMicrophone = inputSelection == .systemDefault && callScope != nil
       && configuration.microphoneCaptureDeviceID != nil
@@ -393,8 +393,9 @@ final class MeetingCaptureService: NSObject {
       let fellBack = try await startStream(
         using: makeStream,
         fallBack: usesCallMicrophone ? {
-          // The call app's microphone failed to start: record from System default instead.
-          callScope = nil
+          // The call app's microphone failed to start: this start uses System default, and a
+          // later restart looks the call app's microphone up again.
+          isFirstStream = true
           configuration.microphoneCaptureDeviceID = nil
         } : nil
       )
@@ -948,7 +949,8 @@ extension MeetingCaptureService {
 
   /// Creates this meeting's run and starts its first stream. `makeStream` builds a stream with
   /// the meeting's outputs; recovery calls it again for each replacement.
-  /// When the first stream fails to start and `fallBack` is given, that run is ended and its
+  /// When the first stream fails to start (not permanently) and `fallBack` is given, that run is
+  /// ended and its
   /// stream stopped, so nothing of it counts, then `fallBack` changes the configuration and a new
   /// run starts once. Returns whether it fell back.
   @discardableResult
@@ -960,7 +962,9 @@ extension MeetingCaptureService {
       try await startRun(using: makeStream)
       return false
     } catch {
-      guard let fallBack else { throw error }
+      // A user stop, a permission error or cancellation is not a microphone failure.
+      guard let fallBack, !MeetingStreamRecovery.isPermanent(error),
+            !(error is CancellationError) else { throw error }
       AppLog.dictation.warning(
         "MeetingCapture: call app microphone failed (\(error.localizedDescription)); using System default"
       )
