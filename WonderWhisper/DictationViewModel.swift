@@ -92,8 +92,10 @@ final class DictationViewModel: ObservableObject {
             refreshEscapeMonitor()
             // Chimes for recording start/stop. The start chime waits until the mic is really
             // delivering audio (`AudioRecorder.onFirstAudio`); recording itself never waits.
+            // With auto-mute on it plays at once, as before: output is muted before the mic
+            // starts, so a chime after first audio could not be heard.
             if isRecording {
-                if recordingHasFirstAudio {
+                if autoMuteEnabled || dictationRecorder?.hasDeliveredFirstAudio == true {
                     SoundFeedback.playStart()
                 } else {
                     startChimePending = true
@@ -101,19 +103,18 @@ final class DictationViewModel: ObservableObject {
             } else if oldValue {
                 // Only play stop sound if we were previously recording
                 startChimePending = false
-                recordingHasFirstAudio = false
                 SoundFeedback.playStop()
             }
         }
     }
     private var startChimePending = false
-    private var recordingHasFirstAudio = false
+    /// The dictation recorder; its first-audio state belongs to the capture in progress.
+    private var dictationRecorder: AudioRecorder?
 
-    /// The recorder heard real audio: play the start chime if this recording is waiting for it,
-    /// or let `isRecording` play it when the state catches up. A recording stopped before then
-    /// never gets a late chime (stopping clears both flags).
+    /// The recorder heard real audio: play the start chime if this recording is waiting for it.
+    /// When the state catches up later, `isRecording` reads the recorder instead; audio arriving
+    /// after the stop (during the release tail) is ignored and never arms the next recording.
     private func recorderDeliveredFirstAudio() {
-        recordingHasFirstAudio = true
         guard isRecording, startChimePending else { return }
         startChimePending = false
         SoundFeedback.playStart()
@@ -940,6 +941,7 @@ final class DictationViewModel: ObservableObject {
             guard let self = self else { return }
             Task { @MainActor in self.audioLevel = level }
         }
+        dictationRecorder = recorder
         recorder.onFirstAudio = { [weak self] in
             Task { @MainActor in self?.recorderDeliveredFirstAudio() }
         }
