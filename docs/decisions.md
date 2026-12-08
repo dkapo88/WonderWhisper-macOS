@@ -7,7 +7,7 @@ in [spec.md](spec.md).
 
 | Choice | Rejected | Why |
 |---|---|---|
-| Nano through FluidAudio's `CoherePipeline` (Core ML, Neural Engine) | A GGUF runtime (CrispASR), an MLX port, or Python `mlx-audio` | A library route in the package that already runs Parakeet: no second native runtime, no port. Measured on an M4 Pro: about 150 ms per 5 s utterance warm, under 90 MB resident, 515 MB download. |
+| Nano through FluidAudio's `CoherePipeline` (Core ML, Neural Engine) | A GGUF runtime (CrispASR), an MLX port, or Python `mlx-audio` | A library route in the package that already runs Parakeet: no second native runtime, no port. Measured on an M4 Pro: about 150 ms per 5 s utterance warm and a 515 MB download. In the app process it adds about 650 MB of footprint while loaded, which the idle unload gives back. |
 | FluidAudio pinned to revision `5ce73147` (main, 7 Dec 2026) | Wait for a tagged release | Cohere support is merged but not released. **This pin is a revision on an unreleased Beta: move it to the first tagged FluidAudio release that contains `CoherePipeline` with `.transcribe2Nano`.** The other upstream changes since 0.18.5 are TTS work and a Phonon-2.5-only encoder placement change the app does not use; the Parakeet benchmark is unchanged. |
 | No full 2B model on device | Offer Transcribe 2 (2B) locally | FP16 only (INT8 breaks it): about 4 GB to download and 4.2 GB resident, against the app's lightness goal. The 2B model stays a cloud engine. |
 | Same idle unload as Parakeet ("Keep model in memory", busy check, key-down reload) | Keep Nano resident while selected | It must not sit in memory unused; reusing the existing setting adds no new preference. |
