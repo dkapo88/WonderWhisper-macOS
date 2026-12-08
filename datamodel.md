@@ -799,7 +799,10 @@ Local state, never synced, under `Application Support/HermesWhisper/Sync/`:
 - `history-state.json`, `meetings-state.json`: `published` (own record id to the local date last
   published) and `imported` (other Macs' copies with their folder and file date). Imported copies
   are a cache: never written into `History/` or `Meetings/`, never counted by the history limit
-  (at most `history.maxEntries` of the newest are shown), cleared when the switch is turned off.
+  (every imported copy is listed; `history.maxEntries` applies to this Mac's own entries only),
+  cleared when the switch is turned off. A pass imports before it publishes this Mac's own
+  records, so the cached and new copies show at launch and within seconds of a first enable;
+  the state is also saved every 100 publishes, so a quit mid-publish keeps its progress.
   `tombstones`: ids of valid tombstones already seen, kept so an unlistable folder can't bring a
   deleted record back.
 - `deletes.log`: one record id per line, appended (on a new line) and flushed before a user's
