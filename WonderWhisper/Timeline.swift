@@ -1,20 +1,22 @@
 import Foundation
 
-/// Which items a Timeline page shows. Meetings appear in All; Meetings has its own page.
+/// Which items a Timeline page shows: everything, or only dictations, commands or meetings.
 enum TimelineFilter: String, CaseIterable {
   case all
   case dictations
   case commands
+  case meetings
 
   func includes(_ entry: HistoryEntry) -> Bool {
     switch self {
     case .all: return true
     case .dictations: return entry.kind == .dictation
     case .commands: return entry.kind == .command
+    case .meetings: return false
     }
   }
 
-  var includesMeetings: Bool { self == .all }
+  var includesMeetings: Bool { self == .all || self == .meetings }
 }
 
 /// One row of the Timeline: a dictation or command from history, or a meeting.

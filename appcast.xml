@@ -5,6 +5,23 @@
     <description>Most recent updates to WonderWhisper</description>
     <language>en</language>
     <item>
+      <title>2026-12-08.6</title>
+      <pubDate>Tue, 08 Dec 2026 10:50:46 +0000</pubDate>
+      <sparkle:version>2026120806</sparkle:version>
+      <sparkle:shortVersionString>2026-12-08.6</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul>
+<li>New main window: a slim black sidebar (All, Dictations, Commands, Meetings, then Dictation, Command and Vocabulary set-up), one header with a single Start Meeting button, and a Timeline of all activity grouped by day. Meetings and Compare Models open as pages from the Timeline, with Back returning to where you were.</li>
+<li>Darker, neutral look across the main window and Settings: black sidebars, grey selection, blue only on switches.</li>
+<li>Dictation and command entries can be deleted from their menu. Loading history never removes entries.</li>
+<li>A detected meeting records from the microphone the call app is using (for example AirPods picked inside Zoom) when your input is System default, and falls back to System default if that fails.</li>
+<li>The Hermes and Codex integrations have been removed. Beeper stays. Your settings, history and permissions are untouched.</li>
+<li>Sync no longer rewrites its state file every minute when nothing changed.</li>
+<li>Smaller app: about 3,700 fewer lines of code, from the removed integrations and from unused and duplicated code.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/dkapo88/WonderWhisper-macOS/releases/download/2026-12-08.6/WonderWhisper-2026-12-08.6.dmg" sparkle:edSignature="5qQ7sHTZ86Qf8Rq+82v4s9KDgSNDcv7YLItUsQtyjxFNha6/Hq6mpPipzOxhQmhIQ1ltJJaXe61jJU4t/B6gDA==" length="29284887" type="application/octet-stream" />
+    </item>
+    <item>
       <title>2026-12-08.5</title>
       <pubDate>Tue, 08 Dec 2026 08:33:08 +0000</pubDate>
       <sparkle:version>2026120805</sparkle:version>

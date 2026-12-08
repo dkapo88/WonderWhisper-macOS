@@ -11,6 +11,20 @@ in [spec.md](spec.md).
 | Unknown capacity never blocks | Fail closed | A volume that cannot report space should not lose model downloads. |
 | No HTML sniffing, retry, staging or progress throttle of our own | Build them in the app | FluidAudio 0.18.5 already retries dropped connections, rejects HTML bodies, checks published sizes and moves each file into place; Qwen checks its safetensors headers; progress already skips sub-1% changes; files are replaced only after a load failure. |
 
+## 2026-12-08: Meeting and Compare pages (issue #80)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Meetings is a Timeline filter; a meeting opens in place of the list with a Back link | Keep the list beside the detail | One way to browse everything; the reading column needs the width. |
+| Back names where it returns ("Meetings" or the day) and is ⌘[ | A generic "Back" | Says where you are going, as in the Paper frames. |
+| Resume Recording and Retry Discard move into the meeting menu; Export stays filled | Keep them as labelled buttons | The approved header has one filled action and a menu. |
+| The recording and error status moves above the Meetings page | Keep it in the removed list | It still shows where meetings live, and start failures also alert from the header. |
+| Compare from an entry shows what it was ("9:41 am dictation in Mail") and Back | A bare page | It says which recording is being compared and how to return. |
+| The Timeline stays mounted, hidden, under a meeting or Compare opened from it | Save and restore its scroll and open card | Back returns to the same place, open card and search with no restore code; the list was already in memory. |
+| Search hides on those pages (⌘F does nothing) and keeps its query for Back | Search the meeting | The meeting page has nothing the Timeline search applies to. |
+| A stopped meeting's row reads "Finishing…" with a small spinner until it is saved | Duration until done | Otherwise a meeting still being transcribed looks finished. |
+| In notes, only one to six hashes and a space make a heading | Any leading hash | "#follow-up" and "#129" are text people write. |
+
 ## 2026-12-08: Main window shell (issue #80)
 
 | Choice | Rejected | Why |

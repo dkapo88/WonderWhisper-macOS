@@ -202,9 +202,11 @@ struct SimplePromptEditorView: View {
     .accessibilityLabel("Template actions")
   }
 
-  private var templateDetail: String? {
-    guard let selected = selectedTemplate else { return nil }
-    return selected.isBuiltIn ? "Built-in." : "Custom."
+  /// Whose template it is, and that the Timeline header switches it too.
+  private var templateDetail: String {
+    let switchable = "Also switchable from the Timeline."
+    guard let selected = selectedTemplate else { return switchable }
+    return (selected.isBuiltIn ? "Built-in. " : "Custom. ") + switchable
   }
 
   // MARK: - Prompt
