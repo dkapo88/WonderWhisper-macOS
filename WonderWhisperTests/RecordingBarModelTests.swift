@@ -169,6 +169,19 @@ struct RecordingBarModelTests {
     }
   }
 
+  @Test func aRecordingStartedBeforeTheLastOneWentIdleStartsFresh() {
+    let model = RecordingBarModel()
+    model.setState(.recording)
+    run(model, seconds: 10, level: 0.5)
+    model.setState(.processing)
+    run(model, seconds: 0.3)
+    // The next press lands before the bar has seen Idle: processing straight to recording.
+    model.setState(.recording)
+    #expect(model.elapsedSeconds == 0)
+    run(model, seconds: 5.5, level: 0)
+    #expect(model.makeFrame().hintAlpha > 0.9)
+  }
+
   @Test func controlsTakeClicksOnlyOnceTheEntryHasSettled() {
     let model = RecordingBarModel()
     model.setState(.recording)

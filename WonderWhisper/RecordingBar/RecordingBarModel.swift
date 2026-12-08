@@ -102,10 +102,11 @@ final class RecordingBarModel {
     switch newState {
     case .recording:
       if presence.value < 0.02 { resetVisuals() }
+      // Every recording is a new session: its timer and no-audio hint start fresh.
+      analyser.reset()
+      recordingElapsed = 0
       if old != .processing {
-        // A new recording. Ink from the last one must not jump: drop only what cannot be seen.
-        analyser.reset()
-        recordingElapsed = 0
+        // Ink from the last recording must not jump: drop only what cannot be seen.
         if wipe.value > 0.002 {
           scribe.erase(rightOf: lastWipeEdge - lastNibRestX)
           wipe.snap(to: 0)

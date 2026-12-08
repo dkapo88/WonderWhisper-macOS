@@ -107,6 +107,8 @@ final class DictationViewModel: ObservableObject {
     /// Fires when a recording is cancelled (the bar's Cancel button or Escape), so the
     /// recording bar can show the cancel rather than a finished dictation.
     let dictationCancelled = PassthroughSubject<Void, Never>()
+    /// Fires when a dictation's text was pasted, so the recording bar can show its tick.
+    let dictationInserted = PassthroughSubject<Void, Never>()
     @Published var audioInputSelection: AudioInputSelection = AudioInputSelection.load() {
         didSet {
             guard audioInputSelection != oldValue else { return }
@@ -928,6 +930,9 @@ final class DictationViewModel: ObservableObject {
             await controller.updateActiveTextFieldEnabled(resolvedActiveTextField(for: nil))
             await controller.setOnUserFacingError { [weak self] message in
                 await MainActor.run { self?.dictationError = message }
+            }
+            await controller.setOnInserted { [weak self] in
+                await MainActor.run { self?.dictationInserted.send() }
             }
         }
         if let initialParakeet { wireParakeetObservers(initialParakeet) }

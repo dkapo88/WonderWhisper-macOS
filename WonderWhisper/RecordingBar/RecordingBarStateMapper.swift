@@ -14,11 +14,12 @@ struct RecordingBarStateMapper {
   /// The status when the session began, so an error left over from the previous session
   /// is not shown again. Cleared once the session reaches a live stage.
   private var statusAtStart = ""
-  /// Whether this session's history entry has text, once it has been saved. Idle alone cannot
-  /// tell a pasted dictation from an empty one, and only a paste earns the tick.
-  private var savedWithText: Bool?
-  /// The status reached Idle before the history entry was saved.
-  private(set) var isWaitingForSave = false
+  /// This session's text was pasted. Idle alone cannot tell a paste from an empty dictation,
+  /// and only a paste earns the tick.
+  private var inserted = false
+  /// When recording last stopped. An error is only taken from outside a live session shortly
+  /// after (a failed start), not from unrelated work such as a History Reprocess.
+  private var recordingEndedAt: Date?
 
   private static let liveStatuses: Set<String> = [
     "Recording", "Transcribing", "Processing", "Inserting"
@@ -26,27 +27,27 @@ struct RecordingBarStateMapper {
 
   private var isLive: Bool { state == .recording || state == .processing }
 
-  mutating func update(isRecording: Bool, status: String) -> RecordingBarState {
+  mutating func update(isRecording: Bool, status: String, now: Date = Date()) -> RecordingBarState {
     if isRecording {
       if state != .recording {
         sawLiveStatus = false
         statusAtStart = status
-        savedWithText = nil
-        isWaitingForSave = false
+        inserted = false
       }
       if Self.liveStatuses.contains(status) { reachedLiveStage() }
       state = .recording
       return state
     }
+    if state == .recording { recordingEndedAt = now }
     if Self.liveStatuses.contains(status) {
       reachedLiveStage()
       if isLive { state = .processing }
-    } else if status.hasPrefix("Error"), status != statusAtStart {
+    } else if status.hasPrefix("Error"), status != statusAtStart,
+              isLive || recordingEndedAt.map({ now.timeIntervalSince($0) < 2 }) == true {
       state = .error(message: Self.shortReason(for: status))
       statusAtStart = status
     } else if status == "Idle", isLive {
-      isWaitingForSave = sawLiveStatus && savedWithText == nil
-      state = isWaitingForSave ? .processing : savedWithText == true ? .done : .hidden
+      state = inserted ? .done : .hidden
     } else if isLive {
       // An agent hand-off ("Waiting for Hermes" and the like): dictation's part is done.
       state = sawLiveStatus ? .done : .hidden
@@ -54,18 +55,9 @@ struct RecordingBarStateMapper {
     return state
   }
 
-  /// A history entry was saved; `hasText` is false for an empty or silent dictation.
-  mutating func dictationSaved(hasText: Bool) -> RecordingBarState {
-    guard state == .processing else { return state }
-    savedWithText = hasText
-    if isWaitingForSave { state = hasText ? .done : .hidden }
-    return state
-  }
-
-  /// No history entry arrived after Idle: dismiss without claiming success.
-  mutating func saveTimedOut() -> RecordingBarState {
-    if isWaitingForSave, state == .processing { state = .hidden }
-    return state
+  /// The controller pasted this session's text; it reports this before returning to Idle.
+  mutating func dictationInserted() {
+    if isLive { inserted = true }
   }
 
   private mutating func reachedLiveStage() {

@@ -51,18 +51,9 @@ final class RecordingBarOverlayController {
       }
       .store(in: &cancellables)
 
-    // Every dictation saves a history entry; an empty output means nothing was pasted.
-    viewModel.history.$entries
-      .map(\.first)
-      .removeDuplicates { $0?.id == $1?.id }
-      .dropFirst()
-      .compactMap { $0 }
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] entry in
-        guard let self else { return }
-        let hasText = !entry.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        self.apply(self.mapper.dictationSaved(hasText: hasText))
-      }
+    // Sent before the controller returns to Idle, so the tick is decided by then.
+    viewModel.dictationInserted
+      .sink { [weak self] in self?.mapper.dictationInserted() }
       .store(in: &cancellables)
 
     viewModel.dictationCancelled
@@ -86,13 +77,8 @@ final class RecordingBarOverlayController {
 
   private var shownState: RecordingBarState = .hidden
 
-  func update(isRecording: Bool, status: String) {
-    apply(mapper.update(isRecording: isRecording, status: status))
-    guard mapper.isWaitingForSave, mapper.state == .processing else { return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-      guard let self else { return }
-      self.apply(self.mapper.saveTimedOut())
-    }
+  func update(isRecording: Bool, status: String, now: Date = Date()) {
+    apply(mapper.update(isRecording: isRecording, status: status, now: now))
   }
 
   private func apply(_ state: RecordingBarState) {

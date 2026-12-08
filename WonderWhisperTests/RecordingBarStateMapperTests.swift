@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import WonderWhisper
 
@@ -11,47 +12,36 @@ struct RecordingBarStateMapperTests {
 
   @Test func dictationRunsFromRecordingThroughTranscribingToDone() {
     var mapper = RecordingBarStateMapper()
-    let states = [
+    var states = [
       (true, "Idle"), (true, "Recording"),
       // The stop clears isRecording before the next status poll.
-      (false, "Recording"), (false, "Transcribing"), (false, "Processing"), (false, "Inserting"),
-      // Idle alone waits for the saved history entry.
-      (false, "Idle")
+      (false, "Recording"), (false, "Transcribing"), (false, "Processing"), (false, "Inserting")
     ].map { mapper.update(isRecording: $0.0, status: $0.1) }
+    // The controller reports the paste before it returns to Idle.
+    mapper.dictationInserted()
+    states.append(mapper.update(isRecording: false, status: "Idle"))
     #expect(states == [
-      .recording, .recording, .processing, .processing, .processing, .processing, .processing
+      .recording, .recording, .processing, .processing, .processing, .processing, .done
     ])
-    #expect(mapper.dictationSaved(hasText: true) == .done)
   }
 
-  @Test func anEmptyDictationDismissesWithoutATick() {
-    var mapper = RecordingBarStateMapper()
-    _ = mapper.update(isRecording: true, status: "Recording")
-    _ = mapper.update(isRecording: false, status: "Transcribing")
-    // The entry can land before or after the Idle poll.
-    #expect(mapper.dictationSaved(hasText: false) == .processing)
-    #expect(mapper.update(isRecording: false, status: "Idle") == .hidden)
-
-    var late = RecordingBarStateMapper()
-    _ = late.update(isRecording: true, status: "Recording")
-    #expect(late.update(isRecording: false, status: "Idle") == .processing)
-    #expect(late.dictationSaved(hasText: false) == .hidden)
+  @Test func nothingInsertedDismissesWithoutATick() {
+    let states = run([(true, "Recording"), (false, "Transcribing"), (false, "Idle")])
+    #expect(states.last == .hidden)
   }
 
-  @Test func aSavedDictationBeforeIdleStillEndsOnTheTick() {
+  @Test func anInsertFromTheLastSessionDoesNotTickTheNext() {
     var mapper = RecordingBarStateMapper()
     _ = mapper.update(isRecording: true, status: "Recording")
-    _ = mapper.update(isRecording: false, status: "Inserting")
-    _ = mapper.dictationSaved(hasText: true)
-    #expect(mapper.update(isRecording: false, status: "Idle") == .done)
-  }
-
-  @Test func noHistoryEntryAfterIdleDismissesPlainly() {
-    var mapper = RecordingBarStateMapper()
-    _ = mapper.update(isRecording: true, status: "Recording")
+    mapper.dictationInserted()
     _ = mapper.update(isRecording: false, status: "Idle")
-    #expect(mapper.isWaitingForSave)
-    #expect(mapper.saveTimedOut() == .hidden)
+    _ = mapper.update(isRecording: true, status: "Idle")
+    _ = mapper.update(isRecording: true, status: "Recording")
+    #expect(mapper.update(isRecording: false, status: "Idle") == .hidden)
+    // And one sent outside a session is ignored.
+    mapper.dictationInserted()
+    _ = mapper.update(isRecording: true, status: "Recording")
+    #expect(mapper.update(isRecording: false, status: "Idle") == .hidden)
   }
 
   @Test func agentHandOffCountsAsDone() {
@@ -118,18 +108,36 @@ struct RecordingBarStateMapperTests {
     var shows = 0
     let controller = RecordingBarOverlayController(orderFront: { _ in shows += 1 })
     let model = controller.barView.model
-    controller.update(isRecording: false, status: "Idle")
-    controller.update(isRecording: true, status: "Idle")
-    controller.update(isRecording: false, status: "Idle")
+    let start = Date()
+    controller.update(isRecording: false, status: "Idle", now: start)
+    controller.update(isRecording: true, status: "Idle", now: start)
+    controller.update(isRecording: false, status: "Idle", now: start)
     for _ in 0..<200 { model.advance(by: 0.01) }
     #expect(model.isFullyHidden)
 
     shows = 0
-    controller.update(isRecording: false, status: "Error: Recording start failed: busy")
+    let error = "Error: Recording start failed: busy"
+    controller.update(isRecording: false, status: error, now: start + 1.9)
     for _ in 0..<50 { model.advance(by: 0.01) }
     #expect(shows == 1)
     #expect(model.state == .error(message: "Microphone unavailable"))
     #expect(model.makeFrame().alpha > 0.9)
+  }
+
+  /// A History Reprocess that fails while no dictation is running keeps the bar hidden.
+  @MainActor @Test func anErrorFromOtherWorkLeavesTheHiddenBarAlone() {
+    var shows = 0
+    let controller = RecordingBarOverlayController(orderFront: { _ in shows += 1 })
+    let start = Date()
+    controller.update(isRecording: true, status: "Recording", now: start)
+    controller.update(isRecording: false, status: "Idle", now: start)
+    shows = 0
+    controller.update(isRecording: false, status: "Error: Unexpected response 500", now: start + 30)
+    #expect(shows == 0)
+    #expect(controller.barView.model.state == .hidden)
+
+    var fresh = RecordingBarStateMapper()
+    #expect(fresh.update(isRecording: false, status: "Error: Unexpected response 500") == .hidden)
   }
 
   @Test func idleStatusesOutsideASessionLeaveTheBarAlone() {
