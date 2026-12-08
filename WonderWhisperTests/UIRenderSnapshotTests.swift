@@ -81,19 +81,31 @@ struct UIRenderSnapshotTests {
       )
     }
 
-    // Meetings with made-up data from a scratch store, list and detail (notes, then transcript).
+    // Meetings with made-up data from a scratch store: the Meetings page, then a meeting with
+    // notes and one without (it opens on its transcript).
     let meetings = try await sampleMeetingCoordinator()
-    for tab in ["notes", "transcript"] {
+    try await render(
+      mainWindow(page: .meetings, meetings: meetings) {
+        TimelinePage(
+          vm: vm, history: vm.history, meetings: meetings, filter: .meetings, search: "",
+          onCompare: { _, _ in }, onOpenMeeting: { _, _ in }
+        )
+      },
+      size: CGSize(width: 1100, height: 720),
+      to: directory,
+      name: "meetings-list"
+    )
+    for (tab, session) in zip(["notes", "transcript"], meetings.sessions) {
       try await render(
-        AnyView(NavigationStack { MeetingView(coordinator: meetings) }),
-        size: CGSize(width: 1000, height: 720),
+        mainWindow(page: .meetings, meetings: meetings) {
+          MeetingDetailPage(
+            coordinator: meetings, sessionID: session.id, backTitle: "Meetings", onBack: {}
+          )
+        },
+        size: CGSize(width: 1100, height: 720),
         to: directory,
         name: "meetings-\(tab)"
       )
-      if tab == "notes" {
-        // A meeting without notes opens straight on its transcript.
-        meetings.selectedSessionID = meetings.sessions.dropFirst().first?.id
-      }
     }
 
     // The real sidebar is vibrant and can't be cached offscreen; render its content on a
@@ -120,13 +132,66 @@ struct UIRenderSnapshotTests {
       AnyView(
         TimelinePage(
           vm: vm, history: vm.history, meetings: meetings, filter: .all, search: "",
-          onCompare: { _ in }, onOpenMeeting: { _ in }
+          onCompare: { _, _ in }, onOpenMeeting: { _, _ in }
         )
         .background(DesignTokens.Palette.windowBackground)
       ),
       size: CGSize(width: 892, height: 900),
       to: directory,
       name: "content-timeline"
+    )
+
+    // Compare Models opened from an entry, with made-up results for the favourite models.
+    let entry = try #require(vm.history.displayEntries.first)
+    let outputs = [
+      "Book the court for Thursday at 7pm, doubles.",
+      "Could you book the court for Thursday at 7 pm? Doubles.",
+      "Book the court Thursday 7pm, doubles."
+    ]
+    let results = zip(vm.favoriteOpenRouterModels, outputs).enumerated().map { index, pair in
+      ModelComparisonResult(
+        modelID: pair.0.id, modelName: pair.0.name, reasoning: .off, output: pair.1,
+        duration: 0.82 + Double(index) * 0.29, errorMessage: nil
+      )
+    }
+    for (label, size) in [("default", CGSize(width: 1100, height: 720)),
+                          ("minimum", CGSize(width: 780, height: 500))] {
+      try await render(
+        mainWindow(page: .comparison, meetings: meetings) {
+          ModelComparisonView(
+            vm: vm, source: .constant(ModelComparisonSource(entry: entry)),
+            backTitle: "Today", initialResults: results
+          )
+        },
+        size: size,
+        to: directory,
+        name: "compare-results-\(label)"
+      )
+    }
+  }
+
+  /// The main window around a page that `ContentView` opens from its own state (a meeting, or
+  /// Compare Models from an entry): the sidebar, the header, then the page.
+  private func mainWindow(
+    page: SimpleSidebarItem,
+    meetings: MeetingCoordinator,
+    @ViewBuilder content: () -> some View
+  ) -> AnyView {
+    AnyView(
+      NavigationSplitView {
+        MainSidebarList(selection: .constant(page))
+          .navigationSplitViewColumnWidth(min: 180, ideal: ContentView.Layout.sidebar, max: 260)
+      } detail: {
+        VStack(spacing: 0) {
+          MainHeader(
+            page: page, meetings: meetings, search: .constant(""),
+            isSearching: .constant(false), onSelect: { _ in }
+          )
+          content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(DesignTokens.Palette.windowBackground)
+      }
     )
   }
 
@@ -142,16 +207,15 @@ struct UIRenderSnapshotTests {
       withIntermediateDirectories: true
     )
     let meetings = try await sampleMeetingCoordinator()
-    let page = NavigationSplitView {
-      MainSidebarList(selection: .constant(.meetings))
-        .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
-    } detail: {
-      MeetingView(coordinator: meetings)
-        .navigationTitle(SimpleSidebarItem.meetings.title)
+    let session = try #require(meetings.sessions.first)
+    let page = mainWindow(page: .meetings, meetings: meetings) {
+      MeetingDetailPage(
+        coordinator: meetings, sessionID: session.id, backTitle: "Meetings", onBack: {}
+      )
     }
     for width in [780, 900] {
       try await render(
-        AnyView(page),
+        page,
         size: CGSize(width: CGFloat(width), height: 552),
         to: directory,
         name: "meetings-\(width)"

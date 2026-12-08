@@ -10,9 +10,10 @@ struct TimelinePage: View {
   @ObservedObject var meetings: MeetingCoordinator
   let filter: TimelineFilter
   let search: String
-  /// Opens Compare Models with this recording's transcript.
-  var onCompare: (HistoryEntry) -> Void
-  var onOpenMeeting: (MeetingSession) -> Void
+  /// Opens Compare Models with this recording's transcript; the title is where Back returns.
+  var onCompare: (HistoryEntry, _ backTitle: String) -> Void
+  /// Opens a meeting's page; the title is where Back returns.
+  var onOpenMeeting: (MeetingSession, _ backTitle: String) -> Void
 
   /// Which entry is open: the newest until the person opens or closes one.
   @State private var expansion: Expansion = .newest
@@ -39,7 +40,13 @@ struct TimelinePage: View {
       if case .entry = $0 { return true }
       return false
     }?.id
-    Group {
+    VStack(spacing: 0) {
+      if filter == .meetings, let status = meetingStatus {
+        MeetingStatusLine(status: status, error: meetings.lastError)
+          .frame(maxWidth: Layout.column, alignment: .leading)
+          .padding(.horizontal, DesignTokens.Spacing.large)
+          .frame(maxWidth: .infinity)
+      }
       if groups.isEmpty {
         emptyState
       } else {
@@ -48,7 +55,11 @@ struct TimelinePage: View {
             ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
               dayHeader(group, isFirst: index == 0)
               ForEach(group.items) { item in
-                row(item, isExpanded: isExpanded(item.id, newest: newestEntryID))
+                row(
+                  item,
+                  isExpanded: isExpanded(item.id, newest: newestEntryID),
+                  backTitle: filter == .meetings ? SimpleSidebarItem.meetings.title : group.title
+                )
               }
             }
             if history.hasMoreEntries {
@@ -97,6 +108,12 @@ struct TimelinePage: View {
           "No commands yet",
           systemImage: "wand.and.stars",
           message: "Commands you run from now on appear here."
+        )
+      case .meetings:
+        EmptyStateView(
+          meetings.isLoadingSessions ? "Loading meetings\u{2026}" : "No meetings yet",
+          systemImage: "person.2",
+          message: "Start one with Start Meeting."
         )
       }
     }
@@ -201,8 +218,23 @@ struct TimelinePage: View {
 
   // MARK: - Rows
 
+  /// Status lines that only say nothing is happening; the Meetings page hides them.
+  static let idleMeetingStatuses: Set<String> = ["Ready", "Watching for meetings"]
+
+  /// What the meetings coordinator is doing, when there is something to say: recording,
+  /// loading, an error or a status other than idle.
+  private var meetingStatus: MeetingStatusLine.Status? {
+    if meetings.isLoadingSessions { return .init(text: "Loading meetings\u{2026}", isRecording: false) }
+    let isRecording = meetings.activeSessionID != nil
+    guard isRecording
+      || meetings.lastError != nil
+      || !Self.idleMeetingStatuses.contains(meetings.statusMessage)
+    else { return nil }
+    return .init(text: meetings.statusMessage, isRecording: isRecording)
+  }
+
   @ViewBuilder
-  private func row(_ item: TimelineItem, isExpanded: Bool) -> some View {
+  private func row(_ item: TimelineItem, isExpanded: Bool, backTitle: String) -> some View {
     switch item {
     case .entry(let entry):
       TimelineEntryRow(
@@ -213,15 +245,16 @@ struct TimelinePage: View {
         isBusy: vm.isDictationBusy,
         onToggle: { toggle(entry.id, isExpanded: isExpanded) },
         onReprocess: { Task { await vm.reprocessHistoryEntry(entry) } },
-        onCompare: { onCompare(entry) },
+        onCompare: { onCompare(entry, backTitle) },
         onViewPrompt: { promptEntry = entry },
         onShowAudio: { history.revealInFinder(entry: entry) }
       )
     case .meeting(let session):
       TimelineMeetingRow(
         session: session,
+        origin: meetings.importedOrigins[session.id],
         isRecording: session.id == meetings.activeSessionID,
-        onOpen: { onOpenMeeting(session) }
+        onOpen: { onOpenMeeting(session, backTitle) }
       )
     }
   }
@@ -452,6 +485,8 @@ private struct TimelineEntryRow: View {
 /// A meeting on a card: title, length, app and the first line of its notes. Opens the meeting.
 private struct TimelineMeetingRow: View {
   let session: MeetingSession
+  /// The Mac an imported meeting came from; nil for this Mac's own.
+  let origin: String?
   let isRecording: Bool
   let onOpen: () -> Void
 
@@ -520,6 +555,7 @@ private struct TimelineMeetingRow: View {
     if let app = session.detectedApp, !app.isEmpty { parts.append(app) }
     let speakers = session.speakerNames.count
     if speakers > 1 { parts.append("\(speakers) speakers") }
+    if let origin { parts.append(origin) }
     return parts.joined(separator: " · ")
   }
 
@@ -535,5 +571,41 @@ private struct TimelineMeetingRow: View {
       .replacingOccurrences(of: "**", with: "")
       .trimmingCharacters(in: CharacterSet(charactersIn: "-*• ").union(.whitespaces))
     return stripped.isEmpty ? nil : stripped
+  }
+}
+
+// MARK: - Meeting status
+
+/// What meetings are doing above the Meetings page: a red dot while one records, the status
+/// text, and the last error.
+struct MeetingStatusLine: View {
+  struct Status: Equatable {
+    let text: String
+    let isRecording: Bool
+  }
+
+  let status: Status
+  let error: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall) {
+      HStack(spacing: 6) {
+        Circle()
+          .fill(status.isRecording ? DesignTokens.Palette.recording : Color.secondary)
+          .frame(width: 7, height: 7)
+          .accessibilityHidden(true)
+        Text(status.text)
+          .font(.system(size: 12))
+          .foregroundStyle(.secondary)
+          .lineLimit(2)
+      }
+      .accessibilityElement(children: .combine)
+      if let error {
+        StatusBadge(.warning, error)
+          .font(.footnote)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(.top, DesignTokens.Spacing.medium)
   }
 }

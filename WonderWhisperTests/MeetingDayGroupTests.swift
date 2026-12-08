@@ -47,6 +47,6 @@ struct MeetingDayGroupTests {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("WWMeetingIdle-\(UUID().uuidString)", isDirectory: true)
     let coordinator = MeetingCoordinator(store: MeetingSessionStore(rootDirectory: root))
-    #expect(MeetingView.idleStatusMessages.contains(coordinator.statusMessage))
+    #expect(TimelinePage.idleMeetingStatuses.contains(coordinator.statusMessage))
   }
 }

@@ -1,31 +1,37 @@
 import SwiftUI
 
-/// Meetings: a list of recorded meetings and the selected meeting's transcript. Start Meeting
-/// and automatic detection live in the window header; all configuration is in Settings →
-/// Meetings.
-struct MeetingView: View {
+/// One meeting's page (Paper "A · darker · Meeting detail"): a back link to the page it was
+/// opened from, the title and its facts, speakers and attendees, then Notes or Transcript in
+/// the reading column. Opened from a meeting row on the Timeline.
+struct MeetingDetailPage: View {
   @ObservedObject var coordinator: MeetingCoordinator
+  let sessionID: UUID
+  /// Where Back returns: "Meetings", or the day the meeting sits under on the Timeline.
+  let backTitle: String
+  var onBack: () -> Void
   @State private var sessionPendingDeletion: MeetingSession?
 
-  var body: some View {
-    Group {
-      if showsOnlyEmptyState {
-        // One empty state for the page, not one for the list and another for the detail.
-        EmptyStateView(
-          "No meetings yet",
-          systemImage: "person.2",
-          message: "Start one with Start Meeting."
-        )
-      } else {
-        HSplitView {
-          sidebar
-            .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
+  /// This Mac's meeting, or a read-only one from another Mac.
+  private var session: MeetingSession? {
+    coordinator.sessions.first { $0.id == sessionID }
+      ?? coordinator.importedSessions.first { $0.id == sessionID }
+  }
 
-          detail
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      backButton
+        .padding(.top, 22)
+        .padding(.bottom, 10)
+        .frame(maxWidth: Layout.column, alignment: .leading)
+        .padding(.horizontal, DesignTokens.Spacing.large)
+        .frame(maxWidth: .infinity)
+      if let session {
+        detail(session)
+      } else {
+        EmptyStateView("This meeting was deleted", systemImage: "person.2")
       }
     }
+    .onAppear { coordinator.selectedSessionID = sessionID }
     .alert(
       "Delete meeting?",
       isPresented: Binding(
@@ -37,6 +43,7 @@ struct MeetingView: View {
       Button("Delete", role: .destructive) {
         Task { await coordinator.delete(session) }
         sessionPendingDeletion = nil
+        onBack()
       }
       Button("Cancel", role: .cancel) {
         sessionPendingDeletion = nil
@@ -46,172 +53,74 @@ struct MeetingView: View {
     }
   }
 
-  // MARK: - List
-
-  /// Status lines that only say nothing is happening; the list hides them.
-  static let idleStatusMessages: Set<String> = ["Ready", "Watching for meetings"]
-
-  private var showsStatusRow: Bool {
-    coordinator.isLoadingSessions
-      || coordinator.activeSessionID != nil
-      || coordinator.lastError != nil
-      || !Self.idleStatusMessages.contains(coordinator.statusMessage)
-  }
-
-  /// No meetings and nothing to report (no recording, error or loading).
-  private var showsOnlyEmptyState: Bool {
-    coordinator.hasNoMeetings && !coordinator.isLoadingSessions && !showsStatusRow
-  }
-
-  private var sidebar: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if showsStatusRow {
-        statusRow
-          .padding(.horizontal, DesignTokens.Spacing.small)
-          .padding(.vertical, DesignTokens.Spacing.xSmall)
-
-        Divider()
+  private var backButton: some View {
+    Button(action: onBack) {
+      HStack(spacing: 5) {
+        Image(systemName: "chevron.left")
+          .font(.system(size: 11, weight: .semibold))
+        Text(backTitle)
+          .font(.system(size: 13))
       }
-
-      if coordinator.hasNoMeetings && !coordinator.isLoadingSessions {
-        EmptyStateView(
-          "No meetings yet",
-          systemImage: "person.2",
-          message: "Start one with Start Meeting."
-        )
-      } else {
-        List(selection: $coordinator.selectedSessionID) {
-          ForEach(
-            MeetingDayGroup.groups(for: coordinator.sessions + coordinator.importedSessions)
-          ) { group in
-            Section(group.title) {
-              ForEach(group.sessions) { session in
-                MeetingRow(session: session, origin: coordinator.importedOrigins[session.id])
-                  .tag(session.id)
-                  .neutralRowBackground(isSelected: session.id == coordinator.selectedSessionID)
-              }
-            }
-          }
-        }
-        .listStyle(.inset)
-        .neutralListSelection()
-      }
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
+    .keyboardShortcut("[", modifiers: .command)
+    .help("Back to \(backTitle)")
+    .accessibilityLabel("Back to \(backTitle)")
   }
 
-  private var statusRow: some View {
-    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall) {
-      HStack(spacing: 6) {
-        Circle()
-          .fill(coordinator.activeSessionID == nil ? Color.secondary : Color.red)
-          .frame(width: 7, height: 7)
-          .accessibilityHidden(true)
-        Text(coordinator.isLoadingSessions ? "Loading meetings…" : coordinator.statusMessage)
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .lineLimit(2)
-      }
-      .accessibilityElement(children: .combine)
-
-      if let error = coordinator.lastError {
-        StatusBadge(.warning, error)
-          .font(.footnote)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-    }
+  private func detail(_ session: MeetingSession) -> some View {
+    let isImported = coordinator.importedOrigins[session.id] != nil
+    return MeetingDetailView(
+      session: session,
+      origin: coordinator.importedOrigins[session.id],
+      isActive: session.id == coordinator.activeSessionID,
+      livePreviews: session.id == coordinator.activeSessionID
+        ? coordinator.liveTranscriptPreviews
+        : [:],
+      onTitleChange: { coordinator.updateTitle($0, for: session.id) },
+      onAttendeesChange: { coordinator.updateAttendees($0, for: session.id) },
+      speakerActions: MeetingSpeakerActions(
+        rename: { coordinator.renameSpeaker($0, to: $1, in: session.id) },
+        merge: { coordinator.mergeSpeaker($0, into: $1, in: session.id) },
+        separate: { coordinator.separateSpeakers(mergedInto: $0, in: session.id) },
+        accept: { coordinator.acceptSpeakerSuggestion($0, in: session.id) },
+        dismiss: { coordinator.dismissSpeakerSuggestion($0, in: session.id) },
+        suggest: { Task { await coordinator.requestSpeakerNameSuggestions(for: session.id) } }
+      ),
+      isSuggestingSpeakerNames: coordinator.speakerSuggestionSessionIDs.contains(session.id),
+      canResume: !isImported && coordinator.canResumeMeeting(session),
+      onResume: { Task { await coordinator.resumeMeeting(session) } },
+      canRetryDiscard: coordinator.canRetryDiscard(session),
+      onRetryDiscard: { Task { await coordinator.retryDiscard(session.id) } },
+      isStopping: coordinator.isStopping,
+      contentActionsDisabled: !coordinator.canUseMeetingContent(session.id),
+      isGeneratingNotes: coordinator.noteGenerationSessionIDs.contains(session.id),
+      onRegenerateNotes: { Task { await coordinator.regenerateNotes(for: session) } },
+      onExport: { Task { await coordinator.exportToObsidian(session) } },
+      onOpenExport: { coordinator.openExportedNote(session) },
+      onCopyMarkdown: { coordinator.copyMarkdown(session) },
+      onRevealAudio: { Task { await coordinator.revealAudio(session) } },
+      onDelete: { sessionPendingDeletion = session },
+      webhookEndpoints: coordinator.webhooks.enabledEndpoints,
+      canSendToWebhooks: !isImported && coordinator.canSendToWebhooks(session),
+      onSendToWebhook: { coordinator.sendToWebhooks(session, endpointID: $0) },
+      webhookRecords: coordinator.webhooks.latestRecords(forNote: session.id),
+      onRetryWebhook: { coordinator.retryWebhookDelivery($0) },
+      canResendWebhookParts: { coordinator.canResendWebhookParts(session, endpointID: $0) },
+      webhookPartTotal: {
+        coordinator.webhooks.resumableSend(noteID: session.id, endpointID: $0)?.total
+      },
+      onResendMissingParts: {
+        coordinator.resendWebhookParts(session, endpointID: $0, selection: .missing)
+      },
+      onResendParts: { coordinator.resendWebhookParts(session, endpointID: $0, partsText: $1) }
+    )
   }
 
-  // MARK: - Detail
-
-  /// A meeting from another Mac: read-only here (no edits, resume, exports or webhooks).
-  private var importedSelection: MeetingSession? {
-    coordinator.importedSessions.first { $0.id == coordinator.selectedSessionID }
-  }
-
-  @ViewBuilder
-  private var detail: some View {
-    if let session = coordinator.selectedSession ?? importedSelection {
-      let isImported = coordinator.importedOrigins[session.id] != nil
-      MeetingDetailView(
-        session: session,
-        isActive: session.id == coordinator.activeSessionID,
-        livePreviews: session.id == coordinator.activeSessionID
-          ? coordinator.liveTranscriptPreviews
-          : [:],
-        onTitleChange: { coordinator.updateTitle($0, for: session.id) },
-        onAttendeesChange: { coordinator.updateAttendees($0, for: session.id) },
-        speakerActions: MeetingSpeakerActions(
-          rename: { coordinator.renameSpeaker($0, to: $1, in: session.id) },
-          merge: { coordinator.mergeSpeaker($0, into: $1, in: session.id) },
-          separate: { coordinator.separateSpeakers(mergedInto: $0, in: session.id) },
-          accept: { coordinator.acceptSpeakerSuggestion($0, in: session.id) },
-          dismiss: { coordinator.dismissSpeakerSuggestion($0, in: session.id) },
-          suggest: { Task { await coordinator.requestSpeakerNameSuggestions(for: session.id) } }
-        ),
-        isSuggestingSpeakerNames: coordinator.speakerSuggestionSessionIDs.contains(session.id),
-        canResume: !isImported && coordinator.canResumeMeeting(session),
-        onResume: { Task { await coordinator.resumeMeeting(session) } },
-        canRetryDiscard: coordinator.canRetryDiscard(session),
-        onRetryDiscard: { Task { await coordinator.retryDiscard(session.id) } },
-        isStopping: coordinator.isStopping,
-        contentActionsDisabled: !coordinator.canUseMeetingContent(session.id),
-        isGeneratingNotes: coordinator.noteGenerationSessionIDs.contains(session.id),
-        onRegenerateNotes: { Task { await coordinator.regenerateNotes(for: session) } },
-        onExport: { Task { await coordinator.exportToObsidian(session) } },
-        onOpenExport: { coordinator.openExportedNote(session) },
-        onCopyMarkdown: { coordinator.copyMarkdown(session) },
-        onRevealAudio: { Task { await coordinator.revealAudio(session) } },
-        onDelete: { sessionPendingDeletion = session },
-        webhookEndpoints: coordinator.webhooks.enabledEndpoints,
-        canSendToWebhooks: !isImported && coordinator.canSendToWebhooks(session),
-        onSendToWebhook: { coordinator.sendToWebhooks(session, endpointID: $0) },
-        webhookRecords: coordinator.webhooks.latestRecords(forNote: session.id),
-        onRetryWebhook: { coordinator.retryWebhookDelivery($0) },
-        canResendWebhookParts: { coordinator.canResendWebhookParts(session, endpointID: $0) },
-        webhookPartTotal: {
-          coordinator.webhooks.resumableSend(noteID: session.id, endpointID: $0)?.total
-        },
-        onResendMissingParts: {
-          coordinator.resendWebhookParts(session, endpointID: $0, selection: .missing)
-        },
-        onResendParts: { coordinator.resendWebhookParts(session, endpointID: $0, partsText: $1) }
-      )
-    } else {
-      EmptyStateView("No meeting selected", systemImage: "person.2")
-    }
-  }
-}
-
-private struct MeetingRow: View {
-  let session: MeetingSession
-  /// The Mac an imported meeting came from; nil for this Mac's own.
-  let origin: String?
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall / 2) {
-      HStack(spacing: 6) {
-        if session.status == .recording || session.status == .processing {
-          Circle()
-            .fill(DesignTokens.Palette.recording)
-            .frame(width: 7, height: 7)
-            .accessibilityLabel("Recording")
-        }
-        Text(session.title)
-          .lineLimit(1)
-      }
-      Text(metadata)
-        .font(DesignTokens.Typography.caption)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-    }
-    .padding(.vertical, DesignTokens.Spacing.xxSmall / 2)
-    .accessibilityElement(children: .combine)
-  }
-
-  private var metadata: String {
-    let time = session.startedAt.formatted(date: .omitted, time: .shortened)
-    let base = "\(time) · \(MeetingDurationText.text(for: session.duration))"
-    return origin.map { "\(base) · \($0)" } ?? base
+  enum Layout {
+    /// The reading column, the Timeline's width.
+    static let column: CGFloat = TimelinePage.Layout.column
   }
 }
 
@@ -219,6 +128,8 @@ private struct MeetingDetailView: View {
   private static let topAnchorID = "meeting-detail-top"
 
   let session: MeetingSession
+  /// The Mac an imported meeting came from; nil for this Mac's own.
+  let origin: String?
   let isActive: Bool
   let livePreviews: [MeetingAudioSource: String]
   let onTitleChange: (String) -> Void
@@ -280,9 +191,14 @@ private struct MeetingDetailView: View {
     )
     VStack(alignment: .leading, spacing: 0) {
       header(speakers: speakers)
-        .padding(DesignTokens.Spacing.large)
-
-      Divider()
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) {
+          Rectangle().fill(DesignTokens.Palette.separator).frame(height: 0.5)
+        }
+        .frame(maxWidth: MeetingDetailPage.Layout.column, alignment: .leading)
+        .padding(.horizontal, DesignTokens.Spacing.large)
+        .frame(maxWidth: .infinity)
 
       ScrollViewReader { proxy in
         FollowingTranscriptScrollView(
@@ -331,9 +247,13 @@ private struct MeetingDetailView: View {
               }
             }
           }
-          .frame(maxWidth: DesignTokens.Width.settingsContent, alignment: .leading)
-          .padding(DesignTokens.Spacing.large)
-          .frame(maxWidth: .infinity, alignment: .leading)
+          .font(.system(size: 15))
+          .lineSpacing(4)
+          .frame(maxWidth: MeetingDetailPage.Layout.column, alignment: .leading)
+          .padding(.horizontal, DesignTokens.Spacing.large)
+          .padding(.top, 22)
+          .padding(.bottom, DesignTokens.Spacing.xLarge)
+          .frame(maxWidth: .infinity)
         }
         .onChange(of: session.id, initial: true) { _, _ in
           Task { @MainActor in
@@ -412,33 +332,39 @@ private struct MeetingDetailView: View {
     .disabled(contentActionsDisabled)
   }
 
-  @ViewBuilder
+  /// Speakers as chips, the attendees after "with", Suggest Names, and Notes or Transcript on
+  /// the right.
   private func speakersRow(speakers: MeetingSpeakerDirectory) -> some View {
-    if !speakers.speakers.isEmpty {
-      HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Spacing.xSmall) {
-        Image(systemName: "person.wave.2")
-          .foregroundStyle(.secondary)
-          .accessibilityHidden(true)
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
+      if !speakers.speakers.isEmpty {
         ViewThatFits(in: .horizontal) {
           speakerChips(speakers: speakers)
           ScrollView(.horizontal, showsIndicators: false) {
             speakerChips(speakers: speakers)
           }
         }
-        if showsTerminalActions,
-           !MeetingSpeakerNameSuggester.candidates(in: speakers).isEmpty {
-          if isSuggestingSpeakerNames {
-            ProgressView().controlSize(.small)
-          } else {
-            Button("Suggest Names", action: speakerActions.suggest)
-              .buttonStyle(.borderless)
-              .controlSize(.small)
-              .help("Find names said in the meeting with the summary model")
-          }
+        .layoutPriority(1)
+        .disabled(contentActionsDisabled)
+      }
+      attendeesField
+        .disabled(contentActionsDisabled)
+      if showsTerminalActions,
+         !MeetingSpeakerNameSuggester.candidates(in: speakers).isEmpty {
+        if isSuggestingSpeakerNames {
+          ProgressView().controlSize(.small)
+        } else {
+          Button("Suggest Names", action: speakerActions.suggest)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .disabled(contentActionsDisabled)
+            .help("Find names said in the meeting with the summary model")
         }
       }
-      .font(.callout)
+      if showsContentTabs {
+        contentTabPicker
+      }
     }
+    .font(.system(size: 12))
   }
 
   private func speakerChips(speakers: MeetingSpeakerDirectory) -> some View {
@@ -448,13 +374,14 @@ private struct MeetingDetailView: View {
           HStack(spacing: 5) {
             Circle()
               .fill(MeetingCompanionStyle.tint(for: speaker, in: speakers))
-              .frame(width: 7, height: 7)
+              .frame(width: 6, height: 6)
             Text(speakers.name(for: speaker))
               .lineLimit(1)
           }
-          .padding(.horizontal, 8)
-          .padding(.vertical, 3)
-          .background(.quaternary.opacity(0.6), in: Capsule())
+          .padding(.horizontal, 9)
+          .frame(height: 22)
+          .background(DesignTokens.Palette.cardFill, in: Capsule())
+          .overlay(Capsule().strokeBorder(DesignTokens.Palette.separator, lineWidth: 0.5))
           .contentShape(Capsule())
         }
       }
@@ -490,10 +417,12 @@ private struct MeetingDetailView: View {
     }
   }
 
-  /// Your notes, then the generated summary, as plain body text.
+  /// Your notes, then the generated summary, as plain body text. The summary is titled only
+  /// when your notes sit above it.
   @ViewBuilder private var notesContent: some View {
-    if let manualNotes = session.manualNotesMarkdown,
-       !manualNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    let manualNotes = session.manualNotesMarkdown?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !manualNotes.isEmpty {
       VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
         SectionHeader("Your notes")
         HermesMarkdownView(text: manualNotes)
@@ -502,7 +431,9 @@ private struct MeetingDetailView: View {
 
     if let notes = session.notesMarkdown, !notes.isEmpty {
       VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
-        SectionHeader("Summary")
+        if !manualNotes.isEmpty {
+          SectionHeader("Summary")
+        }
         HermesMarkdownView(text: notes)
       }
     }
@@ -527,65 +458,39 @@ private struct MeetingDetailView: View {
   }
 
   private func header(speakers: MeetingSpeakerDirectory) -> some View {
-    VStack(alignment: .leading, spacing: DesignTokens.Spacing.small) {
-      ViewThatFits(in: .horizontal) {
-        HStack(alignment: .top, spacing: 12) {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
           titleField
-            .frame(minWidth: 180)
-
-          Spacer()
-
-          if showsTerminalActions {
-            terminalActions
-          }
+          Text(factsLine)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
-
-        VStack(alignment: .leading, spacing: 8) {
-          titleField
-          if showsTerminalActions {
-            HStack {
-              Spacer()
-              terminalActions
-            }
-          }
+        .frame(minWidth: 180, alignment: .leading)
+        Spacer(minLength: 0)
+        if showsTerminalActions {
+          terminalActions
+            .padding(.top, 4)
         }
       }
-
-      // Wraps like text, so a chip moves to the next line instead of being cut short.
-      ChipFlowLayout(spacing: DesignTokens.Spacing.xSmall) {
-        PillChip(
-          session.startedAt.formatted(date: .abbreviated, time: .shortened),
-          systemImage: "calendar"
-        )
-        PillChip(MeetingDurationText.text(for: session.duration), systemImage: "clock")
-        if let app = session.detectedApp {
-          PillChip(app, systemImage: "video")
-        }
-        if session.automaticallyStarted {
-          PillChip("Automatic", systemImage: "bolt")
-        }
-      }
-
-      attendeesField
-        .disabled(contentActionsDisabled)
 
       speakersRow(speakers: speakers)
-        .disabled(contentActionsDisabled)
+        .padding(.top, 18)
 
-      speakerSuggestions(speakers: speakers)
-        .disabled(contentActionsDisabled)
+      VStack(alignment: .leading, spacing: DesignTokens.Spacing.xSmall) {
+        speakerSuggestions(speakers: speakers)
+          .disabled(contentActionsDisabled)
 
-      if let error = session.errorMessage {
-        StatusBadge(.warning, error)
-          .font(.footnote)
+        if let error = session.errorMessage {
+          StatusBadge(.warning, error)
+            .font(.footnote)
+        }
+
+        MeetingWebhookStatusList(records: webhookRecords, onRetry: onRetryWebhook)
+          .disabled(contentActionsDisabled)
       }
-
-      MeetingWebhookStatusList(records: webhookRecords, onRetry: onRetryWebhook)
-        .disabled(contentActionsDisabled)
-
-      if showsContentTabs {
-        contentTabPicker
-      }
+      .padding(.top, DesignTokens.Spacing.xSmall)
     }
     .alert(
       "Rename \(speakerPendingRename.map { speakers.name(for: $0) } ?? "speaker")",
@@ -608,10 +513,22 @@ private struct MeetingDetailView: View {
     }
   }
 
+  /// "Tuesday 8 December, 10:00 am · 42m · Zoom · Automatic", then the Mac it came from.
+  private var factsLine: String {
+    let day = session.startedAt.formatted(.dateTime.weekday(.wide).day().month(.wide))
+    let time = session.startedAt.formatted(date: .omitted, time: .shortened)
+    var parts = ["\(day), \(time)", MeetingDurationText.text(for: session.duration)]
+    if let app = session.detectedApp, !app.isEmpty { parts.append(app) }
+    if session.automaticallyStarted { parts.append("Automatic") }
+    if let origin { parts.append(origin) }
+    return parts.joined(separator: " · ")
+  }
+
   private var titleField: some View {
     TextField("Meeting title", text: $titleDraft)
       .textFieldStyle(.plain)
-      .font(.title2.weight(.semibold))
+      .font(.system(size: 28, weight: .bold))
+      .tracking(-0.56)
       .disabled(contentActionsDisabled)
       .focused($titleIsFocused)
       .onSubmit(commitTitle)
@@ -622,17 +539,19 @@ private struct MeetingDetailView: View {
       }
   }
 
+  /// "with Alex, Priya, Sam": the attendees, edited in place.
   private var attendeesField: some View {
-    HStack(spacing: DesignTokens.Spacing.xSmall) {
-      Image(systemName: "person.2")
+    HStack(spacing: DesignTokens.Spacing.xxSmall) {
+      Text("with")
         .foregroundStyle(.secondary)
         .accessibilityHidden(true)
       TextField(
         "Attendees",
         text: $attendeesDraft,
-        prompt: Text("Attendees, comma separated")
+        prompt: Text("add attendees")
       )
       .textFieldStyle(.plain)
+      .foregroundStyle(.secondary)
       .disabled(contentActionsDisabled)
       .focused($attendeesAreFocused)
       .onSubmit(commitAttendees)
@@ -643,7 +562,6 @@ private struct MeetingDetailView: View {
       }
       .accessibilityLabel("Attendees")
     }
-    .font(.callout)
   }
 
   private func commitAttendees() {
@@ -657,47 +575,32 @@ private struct MeetingDetailView: View {
     !isActive && session.status.isTerminal
   }
 
-  /// Full labels when they fit; otherwise icon-only buttons (labels stay for VoiceOver and the
-  /// tooltip), never a cut-off label.
-  private var terminalActions: some View {
-    ViewThatFits(in: .horizontal) {
-      terminalActionsRow(iconOnly: false)
-      terminalActionsRow(iconOnly: true)
-    }
-  }
-
   private var exportTitle: String {
     session.exportedMarkdownPath == nil ? "Export to Obsidian" : "Re-export"
   }
 
-  private func terminalActionsRow(iconOnly: Bool) -> some View {
+  /// Export to Obsidian, filled, and everything else in a menu.
+  private var terminalActions: some View {
     HStack(spacing: DesignTokens.Spacing.xSmall) {
-      if session.pendingDiscard != nil {
-        Button("Retry Discard", systemImage: "trash", action: onRetryDiscard)
-          .iconOnlyLabel(iconOnly)
-          .disabled(!canRetryDiscard)
-          .help("Finish the discard already confirmed")
-      } else {
-        Button(action: onResume) {
-          Label("Resume Recording", systemImage: "record.circle")
-        }
-        .iconOnlyLabel(iconOnly)
-        .disabled(!canResume)
-        .help("Continue recording into this meeting and regenerate its summary when done")
-      }
-
-      Button(action: onExport) {
-        if iconOnly {
-          Label(exportTitle, systemImage: "square.and.arrow.up")
-            .labelStyle(.iconOnly)
-        } else {
-          Text(exportTitle)
-        }
-      }
-      .disabled(contentActionsDisabled || isGeneratingNotes)
-      .help(exportTitle)
+      Button(exportTitle, action: onExport)
+        .buttonStyle(.primary)
+        .controlSize(.small)
+        .disabled(contentActionsDisabled || isGeneratingNotes)
+        .help(exportTitle)
 
       Menu {
+        if session.pendingDiscard != nil {
+          Button("Retry Discard", systemImage: "trash", action: onRetryDiscard)
+            .disabled(!canRetryDiscard)
+            .help("Finish the discard already confirmed")
+        } else {
+          Button("Resume Recording", systemImage: "record.circle", action: onResume)
+            .disabled(!canResume)
+            .help("Continue recording into this meeting and regenerate its summary when done")
+        }
+
+        Divider()
+
         Button(
           session.notesMarkdown == nil ? "Retry Summary" : "Regenerate Summary",
           systemImage: "arrow.clockwise",
@@ -723,15 +626,18 @@ private struct MeetingDetailView: View {
 
         Divider()
 
-        Button("Delete Meeting…", systemImage: "trash", role: .destructive, action: onDelete)
+        Button("Delete Meeting\u{2026}", systemImage: "trash", role: .destructive, action: onDelete)
           .disabled(isStopping || isGeneratingNotes)
       } label: {
         if isGeneratingNotes {
           ProgressView().controlSize(.small)
         } else {
           Image(systemName: "ellipsis.circle")
+            .font(.system(size: 15))
+            .foregroundStyle(DesignTokens.Palette.sidebarSymbol)
         }
       }
+      .menuStyle(.borderlessButton)
       .menuIndicator(.hidden)
       .fixedSize()
       .help("More actions")
@@ -846,64 +752,6 @@ struct MeetingSpeakerActions {
   let accept: (MeetingSpeakerSuggestion) -> Void
   let dismiss: (MeetingSpeakerSuggestion) -> Void
   let suggest: () -> Void
-}
-
-/// Lays chips out left to right and wraps to the next line when one doesn't fit, like words in
-/// a paragraph. A chip wider than the whole line gets the line to itself.
-private struct ChipFlowLayout: Layout {
-  var spacing: CGFloat
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let rows = rows(for: subviews, width: proposal.width ?? .infinity)
-    let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
-    return CGSize(width: rows.map(\.width).max() ?? 0, height: height)
-  }
-
-  func placeSubviews(
-    in bounds: CGRect,
-    proposal: ProposedViewSize,
-    subviews: Subviews,
-    cache: inout ()
-  ) {
-    var y = bounds.minY
-    for row in rows(for: subviews, width: bounds.width) {
-      var x = bounds.minX
-      for index in row.indices {
-        let size = subviews[index].sizeThatFits(.unspecified)
-        let width = min(size.width, bounds.width)
-        subviews[index].place(
-          at: CGPoint(x: x, y: y + (row.height - size.height) / 2),
-          proposal: ProposedViewSize(width: width, height: size.height)
-        )
-        x += width + spacing
-      }
-      y += row.height + spacing
-    }
-  }
-
-  private struct Row {
-    var indices: [Int] = []
-    var width: CGFloat = 0
-    var height: CGFloat = 0
-  }
-
-  private func rows(for subviews: Subviews, width maxWidth: CGFloat) -> [Row] {
-    var rows: [Row] = []
-    var row = Row()
-    for index in subviews.indices {
-      let size = subviews[index].sizeThatFits(.unspecified)
-      let width = min(size.width, maxWidth)
-      if !row.indices.isEmpty && row.width + spacing + width > maxWidth {
-        rows.append(row)
-        row = Row()
-      }
-      row.width += (row.indices.isEmpty ? 0 : spacing) + width
-      row.height = max(row.height, size.height)
-      row.indices.append(index)
-    }
-    if !row.indices.isEmpty { rows.append(row) }
-    return rows
-  }
 }
 
 extension View {

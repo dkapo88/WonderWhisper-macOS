@@ -105,7 +105,8 @@ enum SimpleSidebarItem: String, CaseIterable, Identifiable {
     case .history: return .all
     case .dictations: return .dictations
     case .commands: return .commands
-    case .meetings, .dictation, .command, .vocabulary, .comparison, .hermes: return nil
+    case .meetings: return .meetings
+    case .dictation, .command, .vocabulary, .comparison, .hermes: return nil
     }
   }
 }
