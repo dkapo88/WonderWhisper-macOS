@@ -5,13 +5,11 @@ import SwiftUI
 enum HermesResponseSource: CaseIterable, Equatable, Hashable {
   case beeper
   case hermes
-  case codex
 
   var label: String {
     switch self {
     case .beeper: "Beeper"
     case .hermes: "Hermes"
-    case .codex: "Codex"
     }
   }
 
@@ -19,7 +17,6 @@ enum HermesResponseSource: CaseIterable, Equatable, Hashable {
     switch self {
     case .beeper: "bubble.left.and.bubble.right.fill"
     case .hermes: "waveform"
-    case .codex: "chevron.left.forwardslash.chevron.right"
     }
   }
 
@@ -27,7 +24,6 @@ enum HermesResponseSource: CaseIterable, Equatable, Hashable {
     switch self {
     case .beeper: .blue
     case .hermes: .purple
-    case .codex: .green
     }
   }
 }
@@ -116,10 +112,9 @@ struct HermesResponseWindowState: Equatable, Identifiable {
     self.burstArrivals = burstArrivals
   }
 
-  /// Beeper panels get the message glyph, the status line and the Mute control; Hermes and
-  /// Codex panels get none of them. `beeperChatID` is the discriminator and the mute payload
-  /// in one field — do not infer the source from `title` or `supportsTextReply`, Codex uses
-  /// text reply too.
+  /// Beeper panels get the message glyph, the status line and the Mute control; Hermes panels
+  /// get none of them. `beeperChatID` is the discriminator and the mute payload in one field —
+  /// do not infer the source from `title` or `supportsTextReply`.
   var beeperChat: String? {
     guard let beeperChatID, !beeperChatID.isEmpty else { return nil }
     return beeperChatID

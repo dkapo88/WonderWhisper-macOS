@@ -8,7 +8,7 @@ struct SettingsWindowTests {
       "General", "Transcription", "Models", "Audio", "Meetings", "Shortcuts", "Integrations",
       "Permissions"
     ])
-    #expect(SettingsTab.Integration.allCases.map(\.title) == ["Codex", "Beeper", "Hermes", "MCP server"])
+    #expect(SettingsTab.Integration.allCases.map(\.title) == ["Beeper", "Hermes", "MCP server"])
   }
 
   @Test func settingsSidebarListsEveryPageOnceInOrder() {
@@ -28,11 +28,11 @@ struct SettingsWindowTests {
 
   @Test func settingsNoticeClassifiesSaveAndFailureMessages() {
     #expect(SettingsNotice.kind(for: "Groq API key saved.") == .ok)
-    #expect(SettingsNotice.kind(for: "Codex App Server is ready.") == .ok)
+    #expect(SettingsNotice.kind(for: "Beeper Desktop API reachable and token accepted.") == .ok)
     #expect(SettingsNotice.kind(for: "Could not save Soniox API key: denied") == .error)
     #expect(SettingsNotice.kind(for: "Groq API keys should start with gsk_ and must not include spaces or extra text.") == .error)
     #expect(SettingsNotice.kind(for: "That shortcut is already assigned to Hermes.") == .error)
-    #expect(SettingsNotice.kind(for: "Testing Codex App Server...") == .neutral)
+    #expect(SettingsNotice.kind(for: "Testing Beeper connection...") == .neutral)
   }
 
   @Test func coreAudioAggregateDevicesAreNotSelectableMicrophones() {

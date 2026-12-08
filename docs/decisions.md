@@ -3,6 +3,15 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Retire the Codex and Hermes integrations (issue #120)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Remove the Codex integration (and Hermes after it); keep Beeper | Keep them behind the Experimental badge | Not used, and both depend on third-party apps whose local interfaces keep changing. The app should be as light as possible. |
+| Leave the retired features' UserDefaults keys, files and Keychain items on disk, unread | Delete them on upgrade | Deleting user data is irreversible and buys nothing; an older build or a downgrade still finds them. |
+| Settings sync lists the retired keys as excluded | Keep syncing them, or strip them from the file | The merger keeps entries it does not sync, so older builds on other Macs still read their values. |
+| Keep the shared floating response window and its `Hermes*` type names for Beeper | Rename it in the same change | Renaming is churn across many files and conflicts with the main-window rebuild; it can follow on its own. |
+
 ## 2026-12-08: Local live streaming dictation (issue #93)
 
 | Choice | Rejected | Why |

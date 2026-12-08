@@ -300,6 +300,32 @@ struct SettingsSyncTests {
     #expect(Set(document.entries.keys).intersection(selectionKeys) == ["llm.model"])
   }
 
+  /// A retired integration's keys no longer sync: this Mac's stored values stay on disk unread,
+  /// and an older build's entries already in the file are written back as they are.
+  @Test func retiredCodexKeysStayOnTheMacAndOlderBuildEntriesStayInTheFile() async throws {
+    let harness = try Harness()
+    let defaults = try harness.makeDefaults()
+    let retired = SettingsSyncRegistry.excluded.filter { $0.value == "retired feature" }.keys
+    #expect(retired.contains("codex.shortcut.selection"))
+    for key in retired { #expect(!SettingsSyncRegistry.isSynced(key)) }
+    defaults.set("backslash", forKey: "codex.shortcut.selection")
+    let mac = harness.makeService(defaults, name: "Mac A")
+    await mac.setEnabled(true)
+    var older = try harness.readDocument()
+    older.entries["codex.pinNewTasks"] = .init(value: .bool(false), counter: 50, deviceID: "OLD")
+    try older.encoded().write(to: harness.fileURL, options: .atomic)
+
+    harness.tick()
+    defaults.set("Made-up words", forKey: "vocab.custom")
+    await mac.syncNow()
+
+    let document = try harness.readDocument()
+    #expect(document.entries["vocab.custom"]?.value == .string("Made-up words"))
+    #expect(document.entries["codex.pinNewTasks"]?.value == .bool(false))
+    #expect(document.entries["codex.shortcut.selection"] == nil)
+    #expect(defaults.string(forKey: "codex.shortcut.selection") == "backslash")
+  }
+
   @Test func resetToDefaultPropagatesAsRemoval() async throws {
     let harness = try Harness()
     let defaultsA = try harness.makeDefaults()

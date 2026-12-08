@@ -11,7 +11,7 @@ final class SettingsRouter: ObservableObject {
   static let mainWindowID = "main"
 
   @Published var selectedTab: SettingsTab = .general
-  @Published var selectedIntegration: SettingsTab.Integration = .codex
+  @Published var selectedIntegration: SettingsTab.Integration = .beeper
 
   /// Captured from a live SwiftUI environment; used when the app-menu route is unavailable.
   var openSettingsAction: OpenSettingsAction?
