@@ -98,6 +98,14 @@ struct DictationReleaseTailTests {
     #expect(abs(finishTime(all) - 0.2) < 0.011)
   }
 
+  @Test func evenOneSkippedFrameBreaksTheQuietRun() {
+    // Quiet at -100, -80 and -20 ms with 40 ms missing between them: only 160 ms of quiet is
+    // proven, so no early finish.
+    var all = frames(repeated(speech, 50) + repeated(room, 10) + repeated(room, 40), secondsBeforeRelease: 1.2)
+    all.remove(atOffsets: IndexSet(integersIn: 57..<59))
+    #expect(finishTime(all) >= 0.199)
+  }
+
   @Test func noFramesMeansTheFixedTailAndAStalledStreamCannotHang() {
     #expect(Tail.decide(frames: [], releasedAt: release, now: release + 0.19) == .keepRecording)
     #expect(Tail.decide(frames: [], releasedAt: release, now: release + 0.2) == .finish)

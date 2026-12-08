@@ -31,8 +31,9 @@ enum DictationReleaseTail {
   static let extensionSpeechFrames = 5
   static let extensionGapFrames = 2
   static let extensionEndQuietFrames = 8
-  /// A frame this far apart from the previous one means the stream skipped audio.
-  static let maximumFrameGap: TimeInterval = 0.05
+  /// Frames further apart than this skipped audio, which could have held speech, so quiet
+  /// cannot be proven across them. 5 ms absorbs buffer rounding (a skipped remainder).
+  static let maximumFrameGap: TimeInterval = 0.005
   /// How far behind the clock delivered audio may be when the extension is decided.
   static let deliveryDelay: TimeInterval = 0.06
   /// Frames needed before the noise floor is trusted.

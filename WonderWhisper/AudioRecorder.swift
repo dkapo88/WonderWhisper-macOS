@@ -713,21 +713,25 @@ extension AudioRecorder {
             if firstAudioGate != nil { observeFirstAudio(rmsDBFS: DictationFirstAudioGate.rmsDBFS(samples)) }
             // Without a capture time the frames cannot be placed against key-up: skip them, and
             // the tail stays fixed.
-            if let capturedAt { appendTailFrames(samples, sampleRate: buffer.format.sampleRate, capturedAt: capturedAt) }
+            if let capturedAt { appendTailFrames(buffer, capturedAt: capturedAt) }
         }
         writer.append(buffer)
     }
 
     /// 20 ms frame levels for the adaptive release tail. A remainder shorter than a frame is
     /// skipped, so delivered audio is never overestimated.
-    private func appendTailFrames(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double, capturedAt: TimeInterval) {
+    /// Each frame takes its loudest channel: the recording mixes every channel, so speech on
+    /// any of them must keep the tail open.
+    private func appendTailFrames(_ buffer: AVAudioPCMBuffer, capturedAt: TimeInterval) {
+        guard let channels = buffer.floatChannelData else { return }
+        let sampleRate = buffer.format.sampleRate
+        let count = Int(buffer.frameLength)
         let frameLength = max(1, Int(sampleRate * DictationReleaseTail.frameSeconds))
-        for start in stride(from: 0, through: samples.count - frameLength, by: frameLength) {
-            let slice = UnsafeBufferPointer(rebasing: samples[start..<(start + frameLength)])
-            tailFrames.append(DictationReleaseTail.Frame(
-                start: capturedAt + Double(start) / sampleRate,
-                levelDBFS: DictationFirstAudioGate.rmsDBFS(slice)
-            ))
+        for start in stride(from: 0, through: count - frameLength, by: frameLength) {
+            let level = (0..<Int(buffer.format.channelCount)).map { channel in
+                DictationFirstAudioGate.rmsDBFS(UnsafeBufferPointer(start: channels[channel] + start, count: frameLength))
+            }.max() ?? -160
+            tailFrames.append(DictationReleaseTail.Frame(start: capturedAt + Double(start) / sampleRate, levelDBFS: level))
         }
     }
 
