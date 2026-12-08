@@ -93,7 +93,11 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     !Task.isCancelled && isOn() && cloud.isAvailable
   }
 
-  func sync() async -> Summary {
+  /// `onImported` gets other Macs' records as soon as they are known, before this Mac's own
+  /// records are published, so a first enable with a large library shows them in seconds.
+  func sync(
+    onImported: (@Sendable ([(record: Record, owner: String)]) async -> Void)? = nil
+  ) async -> Summary {
     var summary = Summary()
     guard allowed() else { return summary }
     defer { save() }
@@ -127,9 +131,9 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       }
     }
 
-    // 2. Own records: deleted ones go to the Bin, then the own folder mirrors the rest.
-    let own = await local.list()
-    if var own {
+    // 2. Own records: deleted ones go to the Bin.
+    var ownListing = await local.list()
+    if var own = ownListing {
       for id in own.keys.filter(deleted.contains).sorted(by: Self.order) {
         guard allowed() else { return summary }
         let isOn = isOn, cloud = cloud
@@ -138,35 +142,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
           own.removeValue(forKey: id)
         }
       }
-      own = own.filter { !deleted.contains($0.key) }
-      let publishedFiles = try? cloud.list(folderID, kind)
-      for (id, date) in own.sorted(by: { Self.order($0.key, $1.key) }) {
-        let present = publishedFiles.map { $0[Self.fileName(id)] != nil } ?? true
-        guard state.published[id] != date || !present, !(present && ownIsNewer(id)),
-              let record = await local.read(id) else { continue }
-        guard allowed() else { return summary }
-        let envelope = Envelope(id: id, owner: owner, modifiedAt: date, record: record)
-        do {
-          try cloud.write(Self.encode(envelope), to: folderID, kind, Self.fileName(id))
-          state.published[id] = date
-          summary.published += 1
-        } catch {
-          summary.failures += 1
-        }
-      }
-      for name in (publishedFiles ?? [:]).keys.sorted() {
-        guard let id = Self.id(fromFileName: name), own[id] == nil, !ownIsNewer(id) else {
-          continue
-        }
-        guard allowed() else { return summary }
-        do {
-          try cloud.remove(folderID, kind, name)
-          state.published.removeValue(forKey: id)
-          summary.unpublished += 1
-        } catch {
-          summary.failures += 1
-        }
-      }
+      ownListing = own.filter { !deleted.contains($0.key) }
     }
 
     // 3. Other Macs' records. Not downloaded or unreadable never means gone: the cached copy
@@ -204,8 +180,48 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     // A delete journaled while this pass was suspended counts too.
     let late = RecordSyncJournal.read(journalURL)
     state.imported = next.filter {
-      !deleted.contains($0.key) && !late.contains($0.key) && own?[$0.key] == nil
+      !deleted.contains($0.key) && !late.contains($0.key) && ownListing?[$0.key] == nil
     }
+    save()
+    await onImported?(importedRecords)
+
+    // 4. The own folder mirrors the rest of this Mac's records.
+    if let own = ownListing {
+      let publishedFiles = try? cloud.list(folderID, kind)
+      for (id, date) in own.sorted(by: { Self.order($0.key, $1.key) }) {
+        let present = publishedFiles.map { $0[Self.fileName(id)] != nil } ?? true
+        guard state.published[id] != date || !present, !(present && ownIsNewer(id)),
+              let record = await local.read(id) else { continue }
+        guard allowed() else { return summary }
+        let envelope = Envelope(id: id, owner: owner, modifiedAt: date, record: record)
+        do {
+          try cloud.write(Self.encode(envelope), to: folderID, kind, Self.fileName(id))
+          state.published[id] = date
+          summary.published += 1
+          // A quit during a long first publish keeps what is already up.
+          if summary.published.isMultiple(of: 100) { save() }
+        } catch {
+          summary.failures += 1
+        }
+      }
+      for name in (publishedFiles ?? [:]).keys.sorted() {
+        guard let id = Self.id(fromFileName: name), own[id] == nil, !ownIsNewer(id) else {
+          continue
+        }
+        guard allowed() else { return summary }
+        do {
+          try cloud.remove(folderID, kind, name)
+          state.published.removeValue(forKey: id)
+          summary.unpublished += 1
+        } catch {
+          summary.failures += 1
+        }
+      }
+    }
+
+    // A delete journaled while own records were published leaves the cache too.
+    let later = RecordSyncJournal.read(journalURL)
+    state.imported = state.imported.filter { !later.contains($0.key) }
     return summary
   }
 
