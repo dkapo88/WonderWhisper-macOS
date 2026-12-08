@@ -6,6 +6,9 @@ import Testing
 /// A pretend output volume: no Core Audio, so the Mac's real volume is never touched.
 private final class FakeVolume: OutputVolumeControl {
   var values: [Float]
+  var failReads = false
+  /// Runs after each write, like a user pressing a volume key mid-fade.
+  var afterWrite: ((FakeVolume) -> Void)?
   var isStepped = false
   var writes = 0
   var reads = 0
@@ -17,6 +20,7 @@ private final class FakeVolume: OutputVolumeControl {
 
   func read() -> [Float]? {
     reads += 1
+    if failReads { return nil }
     guard let q = readQuantum else { return values }
     return values.map { ($0 / q).rounded() * q }
   }
@@ -25,6 +29,7 @@ private final class FakeVolume: OutputVolumeControl {
     writes += 1
     if writes == failOnWrite { return false }
     values = newValues
+    afterWrite?(self)
     return true
   }
 }
@@ -169,6 +174,27 @@ struct OutputDuckTests {
     clock.time += OutputDuck.settle
     duck.noteSettledReading()
     #expect(duck.userChanged())
+  }
+
+  @Test func aVolumeSetDuringARampStopsIt() throws {
+    let volume = FakeVolume([0.5])
+    let duck = try #require(makeDuck(volume, FakeClock()))
+    volume.afterWrite = { if $0.writes == 2 { $0.values = [0.9] } }
+    #expect(duck.ramp(to: 0.1, over: OutputDuck.lowerDuration) { true } == .userChanged)
+    #expect(volume.values == [0.9])
+  }
+
+  @Test func aFailedReadKeepsTheOriginalForRestoring() throws {
+    let volume = FakeVolume([0.5])
+    let clock = FakeClock()
+    let duck = try #require(makeDuck(volume, clock))
+    _ = duck.ramp(to: 0.1, over: OutputDuck.lowerDuration) { true }
+    clock.time += 1
+    volume.failReads = true
+    #expect(!duck.userChanged())
+    volume.failReads = false
+    #expect(duck.ramp(to: 1, over: OutputDuck.restoreDuration) { true } == .done)
+    #expect(volume.values == [0.5])
   }
 
   @Test func aFreshMuteIsNotMistakenForAManualChange() throws {

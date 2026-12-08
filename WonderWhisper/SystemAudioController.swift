@@ -142,6 +142,9 @@ final class SystemAudioController {
         guard let self, self.duck === duck, self.isCurrent(token) else { return }
         duck.noteSettledReading()
       }
+    case .userChanged:
+      AppLog.hotkeys.log("Output volume changed during the fade; leaving it as set")
+      self.duck = nil
     case .interrupted:
       break
     }
