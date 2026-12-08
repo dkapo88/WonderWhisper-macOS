@@ -184,6 +184,7 @@ final class HistoryStore: ObservableObject {
                 transcriptionSeconds: Double?,
                 llmSeconds: Double?,
                 totalSeconds: Double?,
+                promptID: UUID? = nil,
                 copyFileOnly: Bool = false) async {
         let id = UUID()
         let date = Date()
@@ -266,7 +267,8 @@ final class HistoryStore: ObservableObject {
                 llmModel: llmModel,
                 transcriptionSeconds: transcriptionSeconds,
                 llmSeconds: llmSeconds,
-                totalSeconds: totalSeconds
+                totalSeconds: totalSeconds,
+                promptID: promptID
             )
             
             // Save to disk in background

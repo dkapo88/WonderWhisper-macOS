@@ -2673,7 +2673,7 @@ final class DictationViewModel: ObservableObject {
         switch item {
         case .dictation: return .dictation
         case .command: return .command
-        case .vocabulary, .history, .comparison, .hermes, .meetings:
+        case .vocabulary, .history, .dictations, .commands, .comparison, .hermes, .meetings:
             return nil
         }
     }
@@ -6202,8 +6202,9 @@ private extension DictationViewModel {
     }
 
     static func loadSimpleSidebarSelection() -> SimpleSidebarItem {
-        let raw = AppConfig.defaults.string(forKey: SimpleDefaultsKey.sidebar) ?? SimpleSidebarItem.dictation.rawValue
-        return SimpleSidebarItem(rawValue: raw) ?? .dictation
+        // A new install opens on the Timeline; a saved page is kept.
+        let raw = AppConfig.defaults.string(forKey: SimpleDefaultsKey.sidebar) ?? SimpleSidebarItem.history.rawValue
+        return SimpleSidebarItem(rawValue: raw) ?? .history
     }
 
     static func loadHermesSelection() -> HotkeyManager.Selection? {
