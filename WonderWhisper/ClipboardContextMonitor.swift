@@ -190,6 +190,32 @@ enum HermesClipboardContextPolicy {
               let recentText = text?.trimmingCharacters(in: .whitespacesAndNewlines) else {
             return nil
         }
-        return HermesAgentAPIClient.normalizedClipboardText(recentText)
+        return normalizedClipboardText(recentText)
+    }
+
+    static let clipboardContextHeader = "Last copied text attached as clipboard context:"
+    static let clipboardContextCharacterLimit = 12_000
+
+    /// The message text with recently copied text appended under a header (Beeper sends).
+    static func enrichedInputText(input: String, clipboardText: String?) -> String {
+        var sections = [input]
+        if let clipboardContext = normalizedClipboardText(clipboardText) {
+            sections.append("\(clipboardContextHeader)\n\(clipboardContext)")
+        }
+        return sections.joined(separator: "\n\n")
+    }
+
+    static func normalizedClipboardText(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.count > clipboardContextCharacterLimit else { return trimmed }
+
+        let limitIndex = trimmed.index(
+            trimmed.startIndex,
+            offsetBy: clipboardContextCharacterLimit
+        )
+        return String(trimmed[..<limitIndex])
+            + "\n[Clipboard text truncated to \(clipboardContextCharacterLimit) characters.]"
     }
 }

@@ -85,8 +85,6 @@ struct ContentView: View {
       SimplePromptEditorView(vm: vm, kind: .dictation)
     case .command:
       SimplePromptEditorView(vm: vm, kind: .command)
-    case .hermes:
-      HermesAgentView(vm: vm)
     case .meetings:
       MeetingView(coordinator: vm.meetingCoordinator)
     case .vocabulary:
@@ -113,13 +111,14 @@ struct MainSidebarList: View {
       ForEach(SimpleSidebarItem.Group.allCases) { group in
         Section {
           ForEach(group.items) { item in
-            SidebarItem(item.title, systemImage: item.systemImage)
+            SidebarItem(item.title, systemImage: item.systemImage, isSelected: item == selection)
               .tag(item)
           }
         }
       }
     }
     .listStyle(.sidebar)
+    .sidebarSurface()
     .accessibilityLabel("Pages")
   }
 }

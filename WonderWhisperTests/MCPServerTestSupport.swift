@@ -95,9 +95,9 @@ enum MCPRawHTTP {
   static func connectSocket(port: Int, host: String = "127.0.0.1") -> Int32? {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
     guard fd >= 0 else { return nil }
-    var timeout = timeval(tv_sec: 5, tv_usec: 0)
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    // No receive timeout: a read ends when the server closes the connection, which it always
+    // does (after every response, or at its own request and connection-lifetime limits). A
+    // client clock here raced the server's handler for a thread when the suite was busy.
     var noSigPipe: Int32 = 1
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
     var address = sockaddr_in()
@@ -135,7 +135,8 @@ enum MCPRawHTTP {
     }
   }
 
-  /// Reads until the server closes the connection (every response closes it).
+  /// Reads until the server closes the connection (every response closes it). Blocks the
+  /// calling thread; async callers use `receiveAll`.
   static func readAll(_ fd: Int32) -> Data {
     var data = Data()
     var buffer = [UInt8](repeating: 0, count: 16 * 1024)
@@ -160,6 +161,14 @@ enum MCPRawHTTP {
         .trimmingCharacters(in: .whitespaces)
     }
     return Response(status: status, headers: headers, body: Data(data[range.upperBound...]))
+  }
+
+  /// `readAll` on a thread of its own, so a test never parks a Swift concurrency thread the
+  /// server's handler may need.
+  static func receiveAll(_ fd: Int32) async -> Data {
+    await withCheckedContinuation { continuation in
+      Thread.detachNewThread { continuation.resume(returning: readAll(fd)) }
+    }
   }
 
   /// Sends raw bytes and returns the parsed response, off the calling thread.
@@ -286,17 +295,16 @@ final class MCPTestServer {
       tools: MCPMeetingTools(reader: MCPMeetingReader(rootDirectory: directory),
                              timeZone: TimeZone(identifier: "UTC")!)
     )
-    server = MCPHTTPServer(port: 0, limits: limits, gate: gate, handler: resolvedHandler)
+    // Wait for the listener to report it is up (or failed), not for a fixed time.
+    let started = MCPTestServerStart()
+    server = MCPHTTPServer(port: 0, limits: limits, gate: gate, handler: resolvedHandler,
+                           onStateChange: { started.update($0) })
     server.start()
-    var port = 0
-    for _ in 0..<200 {
-      if case let .running(value) = server.state {
-        port = Int(value)
-        break
-      }
-      try await Task.sleep(nanoseconds: 10_000_000)
+    let state = await started.settled()
+    guard case let .running(value) = state else {
+      throw MCPTestServerStart.Failure(state: state)
     }
-    try #require(port != 0)
+    let port = Int(value)
     self.port = port
     gate.hostPolicy = MCPHostPolicy(port: port, tailscaleHostname: tailscaleHostname)
   }
@@ -333,6 +341,45 @@ final class MCPTestServer {
   }
 
   static let initialize = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#
+}
+
+/// Hands the server's first settled state (running or failed) to one waiting test.
+final class MCPTestServerStart: @unchecked Sendable {
+  struct Failure: Error, CustomStringConvertible {
+    let state: MCPHTTPServer.State
+    var description: String { "MCP test server did not start: \(state)" }
+  }
+
+  private let lock = NSLock()
+  private var state: MCPHTTPServer.State?
+  private var waiter: CheckedContinuation<MCPHTTPServer.State, Never>?
+
+  func update(_ newState: MCPHTTPServer.State) {
+    switch newState {
+    case .running, .failed:
+      break
+    case .stopped, .starting:
+      return
+    }
+    let waiting: CheckedContinuation<MCPHTTPServer.State, Never>? = lock.withLock {
+      guard state == nil else { return nil }
+      state = newState
+      defer { waiter = nil }
+      return waiter
+    }
+    waiting?.resume(returning: newState)
+  }
+
+  func settled() async -> MCPHTTPServer.State {
+    await withCheckedContinuation { continuation in
+      let ready: MCPHTTPServer.State? = lock.withLock {
+        if let state { return state }
+        waiter = continuation
+        return nil
+      }
+      if let ready { continuation.resume(returning: ready) }
+    }
+  }
 }
 
 extension MCPRawHTTP.Response {

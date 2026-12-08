@@ -629,7 +629,7 @@ private struct MeetingManualNotesView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(
-        DesignTokens.Palette.cardFill,
+        DesignTokens.Palette.panelCardFill,
         in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
       )
     }
@@ -680,7 +680,7 @@ struct MeetingAutoStartToastView: View {
         .controlSize(.small)
       Button("Keep", action: onKeep)
         .controlSize(.small)
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.primary)
     }
     .padding(.horizontal, DesignTokens.Spacing.small)
     .padding(.vertical, DesignTokens.Spacing.small)

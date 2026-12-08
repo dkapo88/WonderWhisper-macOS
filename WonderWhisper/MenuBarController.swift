@@ -30,11 +30,6 @@ final class MenuBarController: NSObject {
             .sink { [weak self] _ in self?.refreshStatusAndMenu() }
             .store(in: &cancellables)
 
-        viewModel.$hermesPendingResponseCount
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshStatusAndMenu() }
-            .store(in: &cancellables)
-
         viewModel.$audioInputSelection
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshStatusAndMenu() }
@@ -72,8 +67,7 @@ final class MenuBarController: NSObject {
         let meetingCoordinator = vm.meetingCoordinator
         updateStatusIcon(
             isRecording: vm.isRecording,
-            isMeetingActive: meetingCoordinator.activeSessionID != nil || meetingCoordinator.isStarting,
-            pendingCount: vm.hermesPendingResponseCount
+            isMeetingActive: meetingCoordinator.activeSessionID != nil || meetingCoordinator.isStarting
         )
         let menu = buildMenu()
         menu.delegate = self
@@ -82,43 +76,19 @@ final class MenuBarController: NSObject {
 
     private func updateStatusIcon(
         isRecording: Bool,
-        isMeetingActive: Bool,
-        pendingCount: Int
+        isMeetingActive: Bool
     ) {
         guard let button = statusItem.button else { return }
-        if pendingCount > 0 {
-            button.image = nil
-            button.imagePosition = .noImage
-            button.title = ""
-            let countTitle = pendingCount > 99 ? "99+" : "\(pendingCount)"
-            button.attributedTitle = NSAttributedString(
-                string: countTitle,
-                attributes: [
-                    .foregroundColor: isRecording || isMeetingActive
-                        ? NSColor.systemRed
-                        : NSColor.labelColor,
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-                ]
-            )
-            button.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-            button.contentTintColor = nil
-            let suffix = pendingCount == 1 ? "response" : "responses"
-            let activity = isMeetingActive
-                ? "Meeting recording • "
-                : (isRecording ? "Recording • " : "")
-            button.toolTip = "WonderWhisper — \(activity)\(pendingCount) pending \(suffix)"
+        button.attributedTitle = NSAttributedString(string: "")
+        button.title = ""
+        button.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        button.imagePosition = .imageOnly
+        button.image = Self.templateWonderWhisperImage
+        button.contentTintColor = isRecording || isMeetingActive ? .systemRed : nil
+        if isMeetingActive {
+            button.toolTip = "WonderWhisper — Meeting recording"
         } else {
-            button.attributedTitle = NSAttributedString(string: "")
-            button.title = ""
-            button.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-            button.imagePosition = .imageOnly
-            button.image = Self.templateWonderWhisperImage
-            button.contentTintColor = isRecording || isMeetingActive ? .systemRed : nil
-            if isMeetingActive {
-                button.toolTip = "WonderWhisper — Meeting recording"
-            } else {
-                button.toolTip = isRecording ? "WonderWhisper — Recording" : "WonderWhisper — Idle"
-            }
+            button.toolTip = isRecording ? "WonderWhisper — Recording" : "WonderWhisper — Idle"
         }
     }
 
@@ -161,18 +131,6 @@ final class MenuBarController: NSObject {
         item.target = self
         item.representedObject = representedObject
         item.state = isSelected ? .on : .off
-        return item
-    }
-
-    private func buildStatusItem() -> NSMenuItem? {
-        guard let vm, vm.hermesPendingResponseCount > 0 else { return nil }
-        let suffix = vm.hermesPendingResponseCount == 1 ? "response" : "responses"
-        let item = NSMenuItem(
-            title: "\(vm.hermesPendingResponseCount) pending Hermes \(suffix)",
-            action: nil,
-            keyEquivalent: ""
-        )
-        item.isEnabled = false
         return item
     }
 
@@ -320,11 +278,6 @@ final class MenuBarController: NSObject {
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
-
-        if let status = buildStatusItem() {
-            menu.addItem(status)
-            menu.addItem(.separator())
-        }
 
         let toggle = NSMenuItem(title: "Toggle Dictation", action: #selector(menuToggleDictation), keyEquivalent: " ")
         toggle.keyEquivalentModifierMask = [.command, .option]

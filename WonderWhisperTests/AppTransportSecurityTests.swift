@@ -2,8 +2,8 @@ import Foundation
 import Testing
 
 struct AppTransportSecurityTests {
-  /// Hermes and other self-hosted integrations are reached over plain HTTP on Tailscale/LAN
-  /// IPs. macOS ignores `NSAllowsArbitraryLoads` when any of these keys is present, which
+  /// Self-hosted endpoints (meeting webhooks, Beeper Desktop) are reached over plain HTTP on
+  /// Tailscale/LAN IPs. macOS ignores `NSAllowsArbitraryLoads` when any of these keys is present, which
   /// silently re-enables ATS and blocks those URLs.
   @Test func arbitraryLoadsIsNotOverriddenByNarrowerATSKeys() throws {
     let ats = try #require(
