@@ -317,6 +317,40 @@ struct RecordSyncTests {
     #expect(await b.engine.importedRecords.isEmpty)
   }
 
+  /// A first enable on a large library: other Macs' records arrive before this Mac's own
+  /// publish, and a quit during that publish keeps both the cache and what is already up.
+  @Test func importsArriveBeforeOwnPublishAndSurviveAQuitMidPublish() async throws {
+    let world = SyncWorld()
+    let a = world.mac("Mac A"), b = world.mac("Mac B")
+    a.create("from Mac A")
+    _ = await a.engine.sync()
+    let own = (0..<250).map { b.create("own \($0)") }
+    let stateURL = b.directory.appendingPathComponent("state.json")
+    let killed = b.directory.appendingPathComponent("state-at-quit.json")
+    let reads = Locked(0)
+    b.local.hook.with { hook in
+      hook = {
+        // The quit: a copy of the state as it is on disk 220 reads into the publish.
+        guard reads.with({ $0 += 1; return $0 }) == 220 else { return }
+        try? FileManager.default.copyItem(at: stateURL, to: killed)
+      }
+    }
+    let seen = Locked<(texts: [String], ownUp: Int)?>(nil)
+    _ = await b.engine.sync { imported in
+      let ownUp = own.filter { world.file("folder-Mac B", "notes", $0) != nil }.count
+      seen.with { $0 = (imported.map(\.record.text), ownUp) }
+    }
+    #expect(seen.get?.texts == ["from Mac A"])
+    #expect(seen.get?.ownUp == 0)
+
+    b.local.hook.with { $0 = nil }
+    try FileManager.default.removeItem(at: stateURL)
+    try FileManager.default.moveItem(at: killed, to: stateURL)
+    b.relaunch()
+    #expect(await b.engine.importedRecords.map(\.record) == [Note(text: "from Mac A")])
+    #expect(await b.engine.state.published.count >= 200)
+  }
+
   @MainActor
   @Test func meetingsFromAnotherMacAreBrowsableWithNoLocalMeetings() {
     let root = SyncWorld.temporaryDirectory().appendingPathComponent("Meetings")
@@ -435,7 +469,8 @@ struct RecordSyncTests {
     }
     store.setImported(imported)
     #expect(store.entries == own)
-    #expect(store.importedEntries.count == store.maxEntries)
+    // The limit is this Mac's own: every imported entry is listed.
+    #expect(store.importedEntries.count == store.maxEntries + 20)
     #expect(store.importedEntries.first?.output == "o\(store.maxEntries + 19)")
   }
 
