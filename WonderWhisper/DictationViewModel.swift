@@ -1449,12 +1449,10 @@ final class DictationViewModel: ObservableObject {
                 guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
                 let me = Unmanaged<EscapeKeyInterceptor>.fromOpaque(refcon).takeUnretainedValue()
 
-                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    if let tap = me.eventTap {
-                        CGEvent.tapEnable(tap: tap, enable: true)
-                    }
-                    return Unmanaged.passUnretained(event)
+                let recovered = EventTapRecovery.reenableIfDisabled(type) {
+                    if let tap = me.eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
                 }
+                if recovered { return Unmanaged.passUnretained(event) }
 
                 guard type == .keyDown else { return Unmanaged.passUnretained(event) }
                 let keycode = event.getIntegerValueField(.keyboardEventKeycode)
