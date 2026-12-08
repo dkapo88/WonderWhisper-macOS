@@ -163,6 +163,7 @@ enum SettingsSyncRegistry {
     "audio.input.priorities": "microphone priority is per-Mac hardware",
     "audio.voiceProcessing.enabled": "depends on this Mac's microphone",
     "audio.streaming.rmsGate": "audio tuning for this Mac's microphone",
+    "audio.capture.legacyRecorder": "capture fallback for this Mac's microphone",
     "parakeet.keepInMemory": "memory trade-off for this Mac's RAM",
     // File and folder paths
     "meeting.obsidian.vaultRoot": "local folder path",

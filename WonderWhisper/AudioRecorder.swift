@@ -58,6 +58,20 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     // Current capture profile (selected by controller based on active provider)
     var captureProfile: CaptureProfile = .standard16k
 
+    // Device-bound capture (the default path). `captureEngine` and `captureWriter` are only
+    // touched on `audioQueue`; `usesLegacyCapture` is decided once per recording.
+    /// Hidden fallback: `true` restores the AVAudioRecorder path that switches the system input.
+    static let legacyCaptureKey = "audio.capture.legacyRecorder"
+    private var usesLegacyCapture = false
+    private var captureEngine: AVAudioEngine?
+    private var captureWriter: DictationCaptureWriter?
+    private var captureURL: URL?
+    private var captureConfigObserver: NSObjectProtocol?
+    private var captureRestarts = 0
+    private let levelLock = NSLock()
+    private var pendingLevels: [Float] = []
+    private var lastLevel: Float = 0
+
     override init() {
         super.init()
         audioQueue.setSpecific(key: audioQueueKey, value: ())
@@ -107,6 +121,12 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     }
 
     func startRecording() throws -> URL {
+        usesLegacyCapture = AppConfig.defaults.bool(forKey: Self.legacyCaptureKey)
+        guard usesLegacyCapture else { return try startDeviceBoundRecording() }
+        return try startLegacyRecording()
+    }
+
+    private func startLegacyRecording() throws -> URL {
         // Periodically clean up old temporary recording files to prevent accumulation
         Self.cleanupOldTemporaryFilesIfNeeded()
 
@@ -149,6 +169,7 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     }
 
     func stopRecording() -> URL? {
+        guard usesLegacyCapture else { return stopDeviceBoundRecording().url }
         guard isRecording, let recorder else { return nil }
         let url = recorder.url
         recorder.stop()
@@ -170,6 +191,7 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     /// Stops and waits for `AVAudioRecorder` to finish writing. `finishedSuccessfully` is true
     /// only when its finish delegate reported success; the safety timeout reports false.
     func stopRecordingAndWaitForFinish() async -> DictationCaptureStop {
+        guard usesLegacyCapture else { return stopDeviceBoundRecording() }
         guard isRecording, let recorder else {
             return DictationCaptureStop(url: nil, finishedSuccessfully: false)
         }
@@ -276,6 +298,7 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
 extension AudioRecorder {
 
     func startStreamingPCM16(onFrame: @escaping (Data) -> Void) throws {
+        guard usesLegacyCapture else { return try attachStreamSink(onFrame) }
         // Force cleanup of any existing streaming session first and WAIT for it to complete
         if isStreaming {
             stopStreamingPCM16()
@@ -503,6 +526,7 @@ extension AudioRecorder {
     }
 
     func stopStreamingPCM16() {
+        guard usesLegacyCapture else { return detachStreamSink() }
         guard isStreaming || audioEngine != nil || inputNode != nil else { return }
 
         cleanupComplete.wait()
@@ -539,6 +563,273 @@ extension AudioRecorder {
         audioBufferList.removeAll(keepingCapacity: false)
         bufferLock.unlock()
         onPCM16Frame = nil
+    }
+}
+
+// MARK: - Device-Bound Capture
+// One AVAudioEngine per dictation, bound to the chosen microphone on its own audio unit, so the
+// Mac's default input never changes. A single tap feeds the backup WAV, the streaming sink and
+// the level meter; nothing stays open between dictations.
+extension AudioRecorder {
+    /// The microphone to bind, or nil to follow the system default. Binding the device that is
+    /// already the default is skipped, so the engine keeps following the system as before.
+    static func uidToBind(resolvedUID: String?, systemDefaultUID: String?) -> String? {
+        guard let resolvedUID, resolvedUID != systemDefaultUID else { return nil }
+        return resolvedUID
+    }
+
+    private func startDeviceBoundRecording() throws -> URL {
+        Self.cleanupOldTemporaryFilesIfNeeded()
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dictation_\(UUID().uuidString).\(audioFormatSettings().filename)")
+        let uid = Self.uidToBind(
+            resolvedUID: AudioDeviceManager.resolvedInputUID(for: AudioInputSelection.load()),
+            systemDefaultUID: AudioDeviceManager.currentDefaultInputUID()
+        )
+        let deviceID = uid.flatMap { AudioDeviceManager.deviceID(forUID: $0) }
+        do {
+            try startCaptureEngine(url: url, deviceID: deviceID)
+        } catch where deviceID != nil {
+            AppLog.dictation.error("Capture on the chosen microphone failed (\(error.localizedDescription, privacy: .public)); using the system default")
+            try startCaptureEngine(url: url, deviceID: nil)
+        }
+        captureURL = url
+        isRecording = true
+        startCaptureLevelUpdates()
+
+        // Raise input gain asynchronously unless voice processing (AGC) is enabled
+        if !AppConfig.defaults.bool(forKey: "audio.voiceProcessing.enabled") {
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = AudioDeviceManager.raiseInputVolumeIfNeeded(for: AudioInputSelection.load())
+            }
+        }
+        return url
+    }
+
+    /// Builds, binds and starts the engine. Any failure tears everything down before throwing.
+    private func startCaptureEngine(url: URL, deviceID: AudioDeviceID?) throws {
+        let writer = try DictationCaptureWriter(fileURL: url, fileSettings: audioFormatSettings().settings)
+        let engine = AVAudioEngine()
+        try audioQueue.sync {
+            do {
+                try Self.guardingObjCExceptions {
+                    let input = engine.inputNode
+                    if let deviceID { try Self.bind(input, to: deviceID) }
+                    let format = input.outputFormat(forBus: 0)
+                    guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0 else {
+                        throw NSError(domain: "AudioRecorder", code: -3, userInfo: [
+                            NSLocalizedDescriptionKey: "Microphone reported no usable audio format"
+                        ])
+                    }
+                    self.installCaptureTap(on: input, sampleRate: format.sampleRate)
+                    engine.prepare()
+                    try engine.start()
+                    AppLog.dictation.log("Capture started rate=\(format.sampleRate, privacy: .public) channels=\(format.channelCount, privacy: .public) bound=\(deviceID != nil, privacy: .public)")
+                }
+            } catch {
+                try? Self.guardingObjCExceptions {
+                    engine.inputNode.removeTap(onBus: 0)
+                    engine.stop()
+                }
+                _ = writer.finish()
+                throw error
+            }
+            if let deviceID, let actual = Self.boundDevice(of: engine.inputNode), actual != deviceID {
+                AppLog.dictation.warning("Capture moved to another microphone after start")
+            }
+            captureEngine = engine
+            captureWriter = writer
+            captureRestarts = 0
+            lastLevel = 0
+            levelLock.lock(); pendingLevels.removeAll(); levelLock.unlock()
+        }
+        // Registered only after start, so the setup phase's own notifications are ignored.
+        captureConfigObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self, weak engine] _ in
+            self?.audioQueue.async { self?.restartCaptureAfterRouteChange(engine) }
+        }
+    }
+
+    /// ~20 ms taps: stopping drops the tap's undelivered partial buffer, so a short tap keeps the
+    /// release tail whole (the writer batches streaming back to ~100 ms). The format is left nil
+    /// so the tap follows whatever the device delivers; the writer adapts per buffer.
+    private func installCaptureTap(on input: AVAudioInputNode, sampleRate: Double) {
+        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(sampleRate / 50), format: nil) { [weak self] buffer, _ in
+            self?.audioQueue.async { self?.consumeCaptureBuffer(buffer) }
+        }
+    }
+
+    private func consumeCaptureBuffer(_ buffer: AVAudioPCMBuffer) {
+        guard let writer = captureWriter else { return }
+        // One meter level per ~1/30 s of audio, however large a buffer the engine delivered.
+        let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+        let levels = Self.meterLevels(of: buffer, slices: max(1, Int((seconds * 30).rounded())))
+        levelLock.lock()
+        pendingLevels.append(contentsOf: levels)
+        if pendingLevels.count > 6 { pendingLevels.removeFirst(pendingLevels.count - 6) }
+        levelLock.unlock()
+        writer.append(buffer)
+    }
+
+    /// A route change (AirPods switching profile, a mic unplugged) stops the engine. Restart on
+    /// the new format (at most 3 times per dictation, so a flapping device cannot loop); if that
+    /// fails, stop cleanly and keep everything already written.
+    private func restartCaptureAfterRouteChange(_ engine: AVAudioEngine?) {
+        guard let engine, engine === captureEngine else { return }
+        guard captureRestarts < 3 else {
+            AppLog.dictation.error("Capture stopped after repeated route changes; keeping the audio so far")
+            try? Self.guardingObjCExceptions { engine.stop() }
+            return
+        }
+        captureRestarts += 1
+        do {
+            try Self.guardingObjCExceptions {
+                let input = engine.inputNode
+                input.removeTap(onBus: 0)
+                let format = input.outputFormat(forBus: 0)
+                guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0 else {
+                    throw NSError(domain: "AudioRecorder", code: -4, userInfo: [
+                        NSLocalizedDescriptionKey: "No usable input after the route change"
+                    ])
+                }
+                self.installCaptureTap(on: input, sampleRate: format.sampleRate)
+                engine.prepare()
+                try engine.start()
+            }
+            AppLog.dictation.log("Capture restarted after a route change")
+        } catch {
+            AppLog.dictation.error("Capture stopped after a route change; keeping the audio so far: \(error.localizedDescription, privacy: .public)")
+            try? Self.guardingObjCExceptions { engine.stop() }
+        }
+    }
+
+    /// Stops the engine, flushes the converter and closes the WAV. `finishedSuccessfully` is
+    /// true when the file was written and closed without an error.
+    private func stopDeviceBoundRecording() -> DictationCaptureStop {
+        guard isRecording else { return DictationCaptureStop(url: nil, finishedSuccessfully: false) }
+        if let observer = captureConfigObserver {
+            NotificationCenter.default.removeObserver(observer)
+            captureConfigObserver = nil
+        }
+        var finished = false
+        audioQueue.sync {
+            if let engine = captureEngine {
+                try? Self.guardingObjCExceptions {
+                    engine.inputNode.removeTap(onBus: 0)
+                    engine.stop()
+                }
+            }
+            captureEngine = nil
+            finished = captureWriter?.finish() ?? false
+            captureWriter = nil
+        }
+        isRecording = false
+        isStreaming = false
+        stopLevelUpdates()
+        let url = captureURL
+        captureURL = nil
+        return DictationCaptureStop(url: url, finishedSuccessfully: finished)
+    }
+
+    /// Streaming engines share the running capture instead of opening a second one.
+    private func attachStreamSink(_ onFrame: @escaping (Data) -> Void) throws {
+        let attached: Bool = audioQueue.sync {
+            guard let writer = captureWriter else { return false }
+            writer.streamSink = onFrame
+            return true
+        }
+        guard attached else {
+            throw NSError(domain: "AudioRecorder", code: -2, userInfo: [
+                NSLocalizedDescriptionKey: "Streaming needs an active recording"
+            ])
+        }
+        isStreaming = true
+    }
+
+    private func detachStreamSink() {
+        audioQueue.sync { captureWriter?.streamSink = nil }
+        isStreaming = false
+    }
+
+    /// Same 30 fps cadence as the legacy meter timer. Each tick shows the next queued slice
+    /// level and holds the last one when the engine delivers less often.
+    private func startCaptureLevelUpdates() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.levelTimer?.invalidate()
+            self.onLevel?(0)
+            guard self.isRecording else { return }
+            let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                guard let self, self.isRecording else { return }
+                self.levelLock.lock()
+                if !self.pendingLevels.isEmpty { self.lastLevel = self.pendingLevels.removeFirst() }
+                let level = self.lastLevel
+                self.levelLock.unlock()
+                self.onLevel?(level)
+            }
+            self.levelTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    /// Meter levels for consecutive equal slices of a buffer (channel 0), on the dictation curve.
+    static func meterLevels(of buffer: AVAudioPCMBuffer, slices: Int) -> [Float] {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0, slices > 0, let channel = buffer.floatChannelData?.pointee else { return [] }
+        let sliceLength = max(1, frames / slices)
+        return stride(from: 0, to: frames, by: sliceLength).prefix(slices).map { start in
+            let end = min(frames, start + sliceLength)
+            var sumSquares: Float = 0
+            var peak: Float = 0
+            for index in start..<end {
+                let value = abs(channel[index])
+                sumSquares += value * value
+                peak = max(peak, value)
+            }
+            let rms = sqrtf(sumSquares / Float(end - start)) / dictationHeadroom
+            return MeetingAudioMeter.level(rms: rms, peak: peak / dictationHeadroom)
+        }
+    }
+
+    private static func bind(_ input: AVAudioInputNode, to deviceID: AudioDeviceID) throws {
+        guard let unit = input.audioUnit else {
+            throw NSError(domain: "AudioRecorder", code: -5, userInfo: [
+                NSLocalizedDescriptionKey: "Input has no audio unit"
+            ])
+        }
+        var device = deviceID
+        let status = AudioUnitSetProperty(
+            unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+            &device, UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        guard status == noErr else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [
+                NSLocalizedDescriptionKey: "Could not select the microphone (\(status))"
+            ])
+        }
+    }
+
+    private static func boundDevice(of input: AVAudioInputNode) -> AudioDeviceID? {
+        guard let unit = input.audioUnit else { return nil }
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = AudioUnitGetProperty(
+            unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, &size
+        )
+        return status == noErr ? device : nil
+    }
+
+    /// Runs `body`, turning an Objective-C exception from AVAudioEngine into a thrown error.
+    /// `body` is escaping on purpose: an exception leaks the wrapping block, which a
+    /// `withoutActuallyEscaping` closure would turn into a crash.
+    static func guardingObjCExceptions(_ body: @escaping () throws -> Void) throws {
+        var thrown: Error?
+        _ = try ObjCExceptionHandler.catchException {
+            do { try body() } catch { thrown = error }
+            return NSNull()
+        }
+        if let thrown { throw thrown }
     }
 }
 

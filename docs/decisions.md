@@ -3,6 +3,18 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Device-bound dictation capture (issue #91)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| One `AVAudioEngine` per dictation, bound to the chosen mic through `kAudioOutputUnitProperty_CurrentDevice` | Keep `AVAudioRecorder` and switch the macOS default input | Switching the default took up to 1 s at start and again at stop, and moved every other app's microphone. |
+| One tap feeds the backup WAV, the streaming sink and the meter | `AVAudioRecorder` plus a second engine for Soniox/xAI | Two input streams on one device for streaming engines; one pass is lighter and keeps file and stream identical. |
+| Backup WAV written incrementally on the audio queue | Keep samples in memory and hand them to the silence gate and local models | Real timing logs show audio prep at 0-1 ms; a memory path would add a second API to every engine for no measurable gain. |
+| `AVAudioEngine` on the input unit | A raw Core Audio HAL IOProc stack | The HAL route needs its own format, ring-buffer and route recovery code; the engine already handles them. |
+| Chosen mic fails to start: one retry on the system default | Retry the same mic 3 times, then walk the priority list | Unproven benefit and up to 300 ms more start latency; a dictation on the default mic beats a failed one. |
+| Route change mid-recording: restart the tap once on the new format, else stop and keep what was recorded | Stop on any change | Opening a Bluetooth mic can change its format right after start; stopping would end those dictations. |
+| Hidden `audio.capture.legacyRecorder` fallback for one release | A Settings row, or no fallback | Real hardware varies; this gives a way back without adding UI. |
+
 ## 2026-12-07: Ask tab in the live meeting window (issue #33)
 
 | Choice | Rejected | Why |

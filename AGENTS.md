@@ -31,6 +31,15 @@ fallback; the backup WAV still goes to history. The file-stable poll runs only w
 finish delegate did not report success; the 80 ms insertion settle runs only when the target app
 had to be activated.
 
+Dictation capture (`AudioRecorder`) opens one `AVAudioEngine` per dictation and binds its input
+unit to the chosen microphone (`kAudioOutputUnitProperty_CurrentDevice`), so the macOS default
+input never changes. One ~20 ms tap (short, so stopping loses no release tail) feeds
+`DictationCaptureWriter` on the audio queue: the 16 kHz mono Int16 backup WAV, the Soniox/xAI
+PCM16 sink in ~100 ms chunks (attached by `startStreamingPCM16`, never a second stream) and the
+30 fps meter. Stop closes the WAV and reports success, so the file-stable
+poll is skipped. A route change mid-recording restarts the tap once, else keeps what was written.
+The hidden `audio.capture.legacyRecorder` default restores the old `AVAudioRecorder` path.
+
 Dictation reliability invariants (keep them when touching streaming engines): `finalizeTranscript`
 is the single finalize path and falls back to the backup WAV when a stream returns nothing or
 fails (Soniox cannot transcribe files, so the injected Groq `fileFallbackTranscriber` does it);
