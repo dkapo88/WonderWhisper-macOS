@@ -760,7 +760,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `simple.llm.enabled` | Bool | LLM enabled in simple mode |
 | `simple.model.selected` | String | Selected OpenRouter model |
 | `simple.model.custom` | Array<String> | Custom OpenRouter model IDs |
-| `simple.voice.engine` | String | Selected transcription engine (`parakeetLocal`, `qwenLocal`, `groqStreaming`, `openrouterTranscription`, `xaiSpeechToText`, `xaiStreamingSpeechToText`, or `sonioxStreaming`) |
+| `simple.voice.engine` | String | Selected transcription engine (`parakeetLocal`, `qwenLocal`, `groqStreaming`, `openrouterTranscription`, `xaiSpeechToText`, `xaiStreamingSpeechToText`, `cohereTranscribe2`, `cohereTranscribe2Nano`, or `sonioxStreaming`) |
 | `transcription.openrouter.model` | String | Selected OpenRouter speech-to-text model ID |
 | `simple.dictation.settings` | Data | Dictation prompt settings. On load, rules that exactly match an earlier default are upgraded once to the current default and saved; any other rules text is left as is |
 | `simple.command.settings` | Data | Command prompt settings |
@@ -910,6 +910,7 @@ memory, so tests never read or write Keychain items.
 | `OPENROUTER_API_KEY` | OpenRouter API authentication |
 | `XAI_API_KEY` | xAI API authentication (Grok Speech-to-Text) |
 | `SONIOX_API_KEY` | Soniox API authentication |
+| `COHERE_API_KEY` | Cohere API authentication (Cohere Transcribe 2 and Nano, dictation only) |
 | `HERMES_API_SERVER_KEY` | Hermes API server bearer token |
 | `BEEPER_ACCESS_TOKEN` | Beeper Desktop API access token |
 | `meeting.webhook.<id>.signingSecret` | Meeting webhook signing secret |
@@ -1000,6 +1001,11 @@ struct AppConfig {
 
 ### Changelog
 
+- **v1.32 (December 8, 2026)**: Added Cohere Transcribe 2 cloud dictation (issue #82). New
+  `simple.voice.engine` values `cohereTranscribe2` and `cohereTranscribe2Nano` (stored model IDs
+  `cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano`, sent to the API as is) and the
+  Keychain alias `COHERE_API_KEY` under the existing Keychain service. Dictation only; meetings
+  are unchanged. No migration.
 - **v1.31 (December 7, 2026)**: Added optional `MeetingSession.askTurns` (the live window's Ask
   tab chat, finished turns only) and the per-Mac `meeting.ask.searchNotes` preference ("Search my
   Obsidian notes", default on, excluded from iCloud sync). No migration; older manifests decode

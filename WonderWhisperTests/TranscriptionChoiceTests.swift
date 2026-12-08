@@ -20,7 +20,7 @@ struct TranscriptionChoiceTests {
     #expect(!choices.contains(.engine(.parakeetLocal)))
     let cloud: [SimpleVoiceEngine] = [
       .groqStreaming, .sonioxStreaming, .openRouterTranscription, .xaiSpeechToText,
-      .xaiStreamingSpeechToText,
+      .xaiStreamingSpeechToText, .cohereTranscribe2, .cohereTranscribe2Nano,
     ]
     for engine in cloud { #expect(choices.contains(.engine(engine))) }
     #expect(choices.contains(.engine(.qwenLocal)) == QwenASRManager.isRuntimeAvailable)
