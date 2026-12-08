@@ -83,6 +83,29 @@ struct MeetingStreamRecoveryTests {
     _ = await harness.service.stop()
   }
 
+  @Test func aPermanentStopFromAReplacementStillStartingEndsTheMeeting() async throws {
+    let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01])
+    let streams = FakeStreams(gateReplacements: true)
+    try await harness.service.startStream(using: streams.make)
+    harness.service.handleStreamStop(streams.made[0], error: Self.transient)
+    try await waitUntil { streams.made.count == 2 && streams.made[1].startCalled }
+
+    let userStopped = NSError(
+      domain: SCStreamErrorDomain,
+      code: SCStreamError.Code.userStopped.rawValue
+    )
+    harness.service.handleStreamStop(streams.made[1], error: userStopped)
+    #expect(harness.errors.all.count == 1)
+    streams.made[1].releaseStart()
+    try await waitUntil { streams.made[1].stopCalled }
+
+    try await Task.sleep(nanoseconds: 200_000_000)
+    #expect(harness.service.currentStream == nil)
+    #expect(streams.made.count == 2)
+    #expect(harness.errors.all.count == 1)
+    _ = await harness.service.stop()
+  }
+
   @Test func aReplacementThatNeverDeliversAudioExhaustsAfterFiveAttempts() async throws {
     let harness = try Harness(delays: [0.01, 0.01, 0.01, 0.01, 0.01], stallTimeout: 0.15)
     let streams = FakeStreams()

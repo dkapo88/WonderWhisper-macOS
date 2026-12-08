@@ -974,12 +974,22 @@ extension MeetingCaptureService {
     }
   }
 
-  /// A stop reported by any stream other than the current run's installed one is dropped.
+  /// A stop reported by any stream other than the current run's installed one is dropped, except
+  /// that a replacement still starting is honoured when the user or a permission stopped it.
+  /// A permanent stop leaves the run with no stream, so nothing installs or restarts one.
   func handleStreamStop(_ stopped: AnyObject, error: Error) {
-    let token: Int? = streamLock.withLock { stream === stopped ? runToken : nil }
+    let permanent = MeetingStreamRecovery.isPermanent(error)
+    let token: Int? = streamLock.withLock {
+      guard stream === stopped || (permanent && startingStream === stopped) else { return nil }
+      if permanent {
+        stream = nil
+        startingStream = nil
+      }
+      return runToken
+    }
     guard let token, let failed = stopped as? MeetingCaptureStream else { return }
     AppLog.dictation.error("MeetingCapture: stream stopped: \(error.localizedDescription)")
-    if MeetingStreamRecovery.isPermanent(error) {
+    if permanent {
       reportFatalError(error, token: token)
     } else {
       beginRecovery(token: token, failed: failed, error: error)
@@ -1038,7 +1048,7 @@ extension MeetingCaptureService {
         return
       }
       let installed = streamLock.withLock {
-        guard runToken == token else { return false }
+        guard runToken == token, startingStream === replacement else { return false }
         startingStream = nil
         stream = replacement
         recoveryTask = nil
@@ -1046,7 +1056,8 @@ extension MeetingCaptureService {
         return true
       }
       guard installed else {
-        // The meeting stopped while this stream was starting.
+        // The meeting stopped, or the user stopped this stream, while it was starting.
+        endRecovery(token: token)
         try? await replacement.stopCapture()
         return
       }
