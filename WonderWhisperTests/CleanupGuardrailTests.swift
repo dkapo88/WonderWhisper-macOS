@@ -187,14 +187,12 @@ struct CleanupGuardrailTests {
   }
 
   @Test func leakedLeadingThinkBlockIsDropped() throws {
-    for fixture in Self.fixtures where !fixture.transcript.contains("<think") {
-      let drafting = "<think>The user asked a question. I must not answer; wrap it in <OUTPUT> tags.</think>"
+    for fixture in Self.fixtures where !fixture.transcript.contains("think>") {
+      let drafting = "<think>The user asked a question. I must not answer it, only clean it.</think>"
       let tagged = drafting + "\n<OUTPUT>\(fixture.cleaned)</OUTPUT>"
       let untagged = drafting + "\n\(fixture.cleaned)"
       let input = Self.userMessage(fixture.transcript)
-      // Before: the drafting's own "<OUTPUT>" mention was taken as the answer's start, or the
-      // whole drafting was pasted.
-      #expect(Self.previousExtraction(tagged) != fixture.cleaned)
+      // Before: the untagged answer pasted the whole drafting.
       #expect(Self.previousExtraction(untagged) != fixture.cleaned)
       #expect(try OpenRouterLLMProvider.decodeContent(from: Self.response(tagged), dictationInput: input) == fixture.cleaned)
       #expect(try OpenRouterLLMProvider.decodeContent(from: Self.response(untagged), dictationInput: input) == fixture.cleaned)
@@ -211,26 +209,32 @@ struct CleanupGuardrailTests {
     }
   }
 
-  @Test func onlyClosedLeadingBlocksAreDropped() {
-    let input = Self.userMessage("hello")
-    func strip(_ content: String) -> String {
-      OpenRouterLLMProvider.strippingLeadingThinkBlocks(from: content, input: input)
+  /// Every shape from both QA rounds: stripped only when the single rule holds.
+  @Test func thinkStrippingFollowsOneRule() {
+    let plain = Self.userMessage("hello")
+    let cases: [(name: String, input: String, output: String, expected: String)] = [
+      ("one block", plain, "<think>draft</think> Tail.", "Tail."),
+      ("leading whitespace", plain, "  \n<think>x</think>  Tail.", "Tail."),
+      ("uppercase tag is not the exact tag", plain, "<THINK>x</THINK> Tail.", "<THINK>x</THINK> Tail."),
+      ("repeated", plain, "<think>a</think><think>b</think> Tail.", "Tail."),
+      ("repeated with newlines", plain, "<think>a</think>\n\n<think>b</think>\nTail.", "Tail."),
+      ("incomplete opening tag at the end", plain, "<think>draft</think> Tail <think", "<think>draft</think> Tail <think"),
+      ("incomplete closing tag at the end", plain, "<think>draft</think> Tail </think", "<think>draft</think> Tail </think"),
+      ("closing tag only in the transcript", Self.userMessage("Write </think>"), "<think>example</think> Tail.", "<think>example</think> Tail."),
+      ("opening tag in the transcript", Self.userMessage("Write <think>"), "<think>example</think> Tail.", "<think>example</think> Tail."),
+      ("nested", plain, "<think>outer <think>inner</think> outer continued</think> Tail.", "<think>outer <think>inner</think> outer continued</think> Tail."),
+      ("unclosed", plain, "<think>still drafting Tail.", "<think>still drafting Tail."),
+      ("middle", plain, "Tail. <think>aside</think> more", "Tail. <think>aside</think> more"),
+      ("block only", plain, "<think>only this</think>", "<think>only this</think>"),
+      ("block containing <", plain, "<think>wrap it in <OUTPUT> tags</think> Tail.", "<think>wrap it in <OUTPUT> tags</think> Tail."),
+      ("stray closing tag after", plain, "<think>a</think> Tail </think> more", "<think>a</think> Tail </think> more"),
+    ]
+    for item in cases {
+      #expect(
+        OpenRouterLLMProvider.strippingLeadingThinkBlocks(from: item.output, input: item.input) == item.expected,
+        "\(item.name)"
+      )
     }
-    // Ambiguous: unclosed, not leading, nothing after it, nested, or a stray tag after.
-    for content in [
-      "<think>still drafting Hello.",
-      "Hello. <think>aside</think> there",
-      "<think>only this</think>",
-      "<think>outer <think>inner</think> outer continued</think> Tail.",
-      "<think>a</think> Tail </think> more",
-      "<think>a</think> Tail <think>b",
-    ] {
-      #expect(strip(content) == content)
-    }
-    #expect(strip("  <THINK>x</THINK>  Hello.") == "Hello.")
-    // Consecutive leading blocks all go.
-    #expect(strip("<think>a</think><think>b</think> Tail.") == "Tail.")
-    #expect(strip("<think>a</think>\n\n<think>b</think>\n<OUTPUT>Tail.</OUTPUT>") == "<OUTPUT>Tail.</OUTPUT>")
   }
 
   @Test func otherCallersKeepThinkBlocks() throws {

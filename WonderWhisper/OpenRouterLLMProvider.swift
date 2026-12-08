@@ -100,7 +100,8 @@ final class OpenRouterLLMProvider {
             )
             let elapsed = Date().timeIntervalSince(startTime)
             os_log("LLM request completed in %.2fs", log: OpenRouterLLMProvider.log, type: .debug, elapsed)
-            return try Self.decodeContent(from: aggregated, dictationInput: isDictationCleanup ? text : nil)
+            let sentText = isDictationCleanup ? text + "\n" + userPrompt : nil
+            return try Self.decodeContent(from: aggregated, dictationInput: sentText)
         } catch {
             let elapsed = Date().timeIntervalSince(startTime)
             os_log("LLM request failed after %.2fs: %{public}@", log: OpenRouterLLMProvider.log, type: .error, elapsed, error.localizedDescription)
@@ -179,27 +180,19 @@ final class OpenRouterLLMProvider {
         throw ProviderError.decodingFailed
     }
 
-    /// Drops consecutive leading, closed `<think>…</think>` blocks that a reasoning model put
-    /// before its answer (its drafting can mention `<OUTPUT>` and would be taken as the answer).
-    /// Anything ambiguous (nested, unclosed or stray tags, nothing after the blocks) or an input
-    /// that itself contains `<think` leaves the response untouched; no partial tag is returned.
+    /// Strips leading think blocks only when the sent text has no think tag, the answer starts
+    /// with one or more `<think>…</think>` blocks containing no "<", and what follows is
+    /// non-empty with no think tag; otherwise the answer is returned untouched.
     static func strippingLeadingThinkBlocks(from response: String, input: String) -> String {
-        if input.range(of: "<think", options: .caseInsensitive) != nil { return response }
-        var rest = Substring(response).drop { $0.isWhitespace }
-        var stripped = false
-        while let open = rest.range(of: "<think>", options: [.caseInsensitive, .anchored]) {
-            let body = rest[open.upperBound...]
-            guard let close = body.range(of: "</think>", options: .caseInsensitive),
-                  body[..<close.lowerBound].range(of: "<think", options: .caseInsensitive) == nil else {
-                return response
-            }
-            rest = body[close.upperBound...].drop { $0.isWhitespace }
-            stripped = true
+        let tags = ["<think", "</think"]
+        func hasTag(_ text: String) -> Bool {
+            tags.contains { text.range(of: $0, options: .caseInsensitive) != nil }
         }
-        let answer = rest.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard stripped, !answer.isEmpty,
-              answer.range(of: "think>", options: .caseInsensitive) == nil else { return response }
-        return answer
+        guard !hasTag(input),
+              let blocks = response.range(of: #"^\s*(<think>[^<]*</think>\s*)+"#, options: .regularExpression)
+        else { return response }
+        let answer = response[blocks.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return answer.isEmpty || hasTag(answer) ? response : answer
     }
 
     private static func extractFormattedText(from rawResponse: String, dictationInput: String?) -> String {
