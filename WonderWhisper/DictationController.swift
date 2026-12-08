@@ -959,8 +959,8 @@ actor DictationController {
 
     /// Waits out the release tail while still recording. False when the session was cancelled
     /// (or replaced) during the tail, in which case the caller must do nothing more.
-    /// With the default tail and a recorder that reports frame levels, the tail adapts
-    /// (`DictationReleaseTail`: 40-600 ms around the 200 ms default); otherwise it is fixed.
+    /// With the default tail and a recorder that reports frame levels, the tail can extend
+    /// (`DictationReleaseTail`: 200 ms, up to 600 ms while speech continues); otherwise it is fixed.
     private func recordReleaseTail() async -> Bool {
         let epoch = sessionEpoch
         if releaseTail > 0 {

@@ -121,12 +121,16 @@ final class DictationViewModel: ObservableObject {
     }
 
     /// The mic stopped delivering and capture could not restart: end the dictation as if the
-    /// user had stopped it, so the audio recorded so far is still transcribed.
+    /// user had stopped it, so the audio recorded so far is still transcribed. While a toggle is
+    /// still in flight (a start finishing), its re-entry guard would drop the stop, so the loss
+    /// is remembered and replayed when that toggle completes.
     private func recorderLostCapture() {
         guard isRecording else { return }
         dictationError = "The microphone stopped responding, so the dictation ended early."
+        guard !toggleInFlight else { captureLostDuringToggle = true; return }
         toggle()
     }
+    private var captureLostDuringToggle = false
     @Published var audioLevel: Float = 0
     @Published var sonioxPreviewText: String = ""  // Live transcript preview for Soniox streaming
     /// Last user-facing dictation failure. The live preview overlay hides on stop, so without
@@ -1148,7 +1152,15 @@ final class DictationViewModel: ObservableObject {
                 AppLog.dictation.log("toggle() ignored: a toggle transition is already in flight")
                 return
             }
-            defer { Task { @MainActor in self.toggleInFlight = false } }
+            defer {
+                Task { @MainActor in
+                    self.toggleInFlight = false
+                    if self.captureLostDuringToggle {
+                        self.captureLostDuringToggle = false
+                        self.recorderLostCapture()
+                    }
+                }
+            }
 
             let currentState = await controller.currentState()
             if case .recording = currentState,
