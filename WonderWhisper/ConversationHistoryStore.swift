@@ -88,18 +88,6 @@ final class ConversationHistoryStore {
         return Array(all.suffix(count))
     }
 
-    /// Add a message to conversation history
-    func addMessage(to promptID: UUID, role: String, content: String) {
-        let message = PromptConversationMessage(role: role, content: content)
-        backgroundQueue.async { [weak self] in
-            guard let self = self else { return }
-            var messages = self.loadHistory(for: promptID)
-            messages.append(message)
-            self.saveMessages(messages, for: promptID)
-            self.updateMetadata(for: promptID)
-        }
-    }
-
     /// Add multiple messages atomically
     func addMessages(to promptID: UUID, messages: [PromptConversationMessage]) {
         backgroundQueue.async { [weak self] in
