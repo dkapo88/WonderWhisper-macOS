@@ -55,7 +55,8 @@ actor QwenASRRuntime {
   private let inference: QwenInferenceQueue
   private let modelDirectory: @Sendable () -> URL?
   private let canaryProvider: @Sendable () -> QwenCanary?
-  private let idleSeconds: TimeInterval
+  /// "Keep model in memory": idle seconds before unloading, or nil to never unload when idle.
+  private let idleSeconds: @Sendable () -> TimeInterval?
   private let unhealthyRetryCooldown: TimeInterval
 
   private var engine: EngineBox?
@@ -75,7 +76,7 @@ actor QwenASRRuntime {
     loader: QwenASREngineLoader = QwenASRRuntime.defaultLoader(),
     modelDirectory: @escaping @Sendable () -> URL? = { QwenASRManager.installedModelDirectory() },
     canary: @escaping @Sendable () -> QwenCanary? = { QwenASRRuntime.bundledCanary() },
-    idleSeconds: TimeInterval = 300,
+    idleSeconds: @escaping @Sendable () -> TimeInterval? = { ParakeetKeepInMemory.current().idleSeconds },
     unhealthyRetryCooldown: TimeInterval = 60,
     inference: QwenInferenceQueue = QwenInferenceQueue()
   ) {
@@ -329,12 +330,19 @@ actor QwenASRRuntime {
     idleToken += 1
   }
 
+  /// "Keep model in memory" changed: restart the idle clock under the new value.
+  func keepInMemoryDidChange() {
+    guard engine != nil else { return }
+    scheduleIdleUnloadIfIdle()
+  }
+
   private func scheduleIdleUnloadIfIdle() {
     guard inFlight == 0 else { return }
     idleUnloadTask?.cancel()
+    idleUnloadTask = nil
     idleToken += 1
     let token = idleToken
-    let delay = idleSeconds
+    guard let delay = idleSeconds() else { return }
     idleUnloadTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
       guard !Task.isCancelled else { return }

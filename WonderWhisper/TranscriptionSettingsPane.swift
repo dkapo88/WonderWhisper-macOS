@@ -101,7 +101,7 @@ struct TranscriptionSettingsPane: View {
         LocalModelStatusRow(model: model, status: vm.modelStatus, language: vm.transcriptionLanguage)
       }
 
-      if choice.parakeetModel != nil {
+      if choice.parakeetModel != nil || choice.localModel == .qwen {
         Picker(selection: $keepModelInMemory) {
           ForEach(ParakeetKeepInMemory.allCases) { option in
             Text(option.title).tag(option.rawValue)
@@ -109,7 +109,7 @@ struct TranscriptionSettingsPane: View {
         } label: {
           SettingsRowLabel(
             title: "Keep model in memory",
-            info: "Always is fastest; shorter times save memory (about 600 MB) between dictations."
+            info: "Always is fastest; shorter times save memory between dictations."
           )
         }
         .onChange(of: keepModelInMemory) { _, _ in vm.keepModelInMemoryDidChange() }

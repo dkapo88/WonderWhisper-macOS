@@ -1447,6 +1447,7 @@ final class DictationViewModel: ObservableObject {
 
     /// "Keep model in memory" changed: restart the idle clock under the new duration.
     func keepModelInMemoryDidChange() {
+        Task { await QwenASRRuntime.shared.keepInMemoryDidChange() }
         guard let provider = dictationParakeet else { return }
         Task { await provider.scheduleIdleUnload() }
     }
