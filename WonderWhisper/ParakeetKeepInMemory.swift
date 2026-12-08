@@ -2,9 +2,11 @@ import Foundation
 
 /// "Keep model in memory" (Settings → Transcription): how long the selected on-device model
 /// stays loaded after its last use. Stored as whole seconds; 0 means always. Unset (every
-/// existing install) reads as the 10-minute default.
+/// existing install) reads as the 10-minute default. Cases are in picker order.
 enum ParakeetKeepInMemory: Int, CaseIterable, Identifiable {
   case always = 0
+  case oneHour = 3600
+  case thirtyMinutes = 1800
   case tenMinutes = 600
   case twoMinutes = 120
 
@@ -16,6 +18,8 @@ enum ParakeetKeepInMemory: Int, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .always: return "Always"
+    case .oneHour: return "1 hour"
+    case .thirtyMinutes: return "30 minutes"
     case .tenMinutes: return "10 minutes"
     case .twoMinutes: return "2 minutes"
     }
