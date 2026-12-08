@@ -688,6 +688,8 @@ final class DictationViewModel: ObservableObject {
     private var idleSkipCounter: Int = 0
     private var timer: Timer?
     let history = HistoryStore()
+    /// iCloud sync of history and meetings (opt-in; inert unless turned on in Settings › General).
+    lazy var recordSync = RecordSyncService(history: history, meetings: meetingCoordinator)
     private let hermesSessionStore = HermesSessionStore()
     private let promptHotkeyManager = PromptHotkeyManager()
     private var controller: DictationController!

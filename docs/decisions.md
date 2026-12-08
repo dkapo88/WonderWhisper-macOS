@@ -3,6 +3,20 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: History and meetings sync one way (issue #83)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Each Mac publishes its own history entries and meetings into its own folder (`iCloud Drive/WonderWhisper/Records/<folder id>/`) and only reads the others' | One shared library every Mac edits (#84, #108) | A single writer per folder means no merge can overwrite or drop another Mac's records. #84 lost records on a first enable with different history limits; #108 is superseded. |
+| Other Macs' records are a cache kept apart from own records, never saved into History or Meetings and never counted by retention | Copy imported records into the local library | Retention and cleanup can only ever act on this Mac's own records, so a small limit on one Mac can't remove anything from another. |
+| A user's delete on any Mac (own or imported) writes a tombstone into that Mac's folder, journaled and flushed before anything is removed; tombstones are never removed and delete always wins; the owner moves its copy and audio to the Bin | Deletes stay local; or the owner unlinks | Deleting a dictation on one Mac and seeing it reappear from another is the worst outcome. The Bin keeps an accidental delete recoverable. Tombstones come only from an explicit delete, never from retention or a missing file. |
+| Imported meetings are read-only (no edits, resume, exports or webhooks); delete still works | Edit another Mac's meeting | An edit would need a second writer for the owner's file, which is exactly what the one-way design removes. |
+| History has no delete action yet, so history tombstones only come from a future delete action; meetings already have one | Add history delete in this change | Keeps this change to the sync itself. |
+| Turning the switch off removes imported copies from this Mac (they are a cache and rebuild on the next enable); own records are never touched; deletes made while off stay on this Mac | Keep stale copies while off | A Mac with sync off shouldn't keep showing another Mac's records that may since have been deleted. |
+| The folder id is random and stored with the Mac's hardware UUID; a Migration Assistant clone mints its own | Use the computer name or copy the id | Two Macs writing one folder would break the single-writer rule. |
+| A file that isn't downloaded or can't be read keeps its cached copy; only a readable listing without it drops a record. Envelopes carry `schema`; a newer schema is ignored and never rewritten | Treat unreadable as deleted | An evicted or half-synced file must never look like a delete. |
+| Text and metadata only | Sync audio and screenshots | Size and privacy; recordings stay on the Mac that made them. |
+
 ## 2026-12-08: Model selection stays on each Mac (issue #83)
 
 | Choice | Rejected | Why |
