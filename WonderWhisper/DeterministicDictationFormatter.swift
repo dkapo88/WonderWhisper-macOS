@@ -36,6 +36,8 @@ enum DeterministicDictationFormatter {
     (["colon"], .mark(":")), (["semicolon"], .mark(";"))
   ]
 
+  private static let commandFirstWords = Set(phrases.map { $0.words[0] })
+
   /// A command after one of these is a noun phrase or a quotation, so it stays a word.
   private static let literalBefore: Set<String> = [
     "a", "an", "the", "this", "that", "these", "those", "my", "your", "his", "her", "its", "our",
@@ -111,9 +113,11 @@ enum DeterministicDictationFormatter {
   private static func match(
     at index: Int, tokens: [String], cores: [String]
   ) -> (Int, Command)? {
+    guard commandFirstWords.contains(cores[index]) else { return nil }
     for phrase in phrases {
       let end = index + phrase.words.count
-      guard end <= cores.count, Array(cores[index..<end]) == phrase.words else { continue }
+      guard end <= cores.count,
+            phrase.words.indices.allSatisfy({ cores[index + $0] == phrase.words[$0] }) else { continue }
       let spoken = tokens[index..<end]
       if spoken.contains(where: { $0.first.map(quotes.contains) == true
         || $0.last.map(quotes.contains) == true }) { return nil }

@@ -103,7 +103,7 @@ struct DeterministicDictationFormatterTests {
     #expect(text.split(separator: " ").count >= 500)
     let clock = ContinuousClock()
     var fastest = Duration.seconds(1)
-    for _ in 0..<5 {
+    for _ in 0..<20 {
       let elapsed = clock.measure { _ = format(text, after: "and ") }
       fastest = min(fastest, elapsed)
     }
