@@ -5,6 +5,7 @@ import Foundation
 /// `SystemAudioController` drives it on its serial queue.
 final class OutputDuck {
   /// `userChanged`: the volume was set by someone else mid-ramp; the ramp stopped there.
+  /// `interrupted` also covers an output that refused every write, so its state is kept.
   enum RampResult: Equatable { case done, interrupted, failed, userChanged }
 
   static let lowerDuration: TimeInterval = 0.12
@@ -93,7 +94,8 @@ final class OutputDuck {
       let next = control.isStepped ? end : start + (end - start) * t * t * (3 - 2 * t)
       let values = originals.map { $0 * next }
       guard control.write(values) else {
-        _ = control.write(originals)
+        // If even the rollback fails, keep the originals so a later start, stop or quit retries.
+        guard control.write(originals) else { return .interrupted }
         factor = 1
         return .failed
       }

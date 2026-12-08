@@ -7,6 +7,7 @@ import Testing
 private final class FakeVolume: OutputVolumeControl {
   var values: [Float]
   var failReads = false
+  var failWrites = false
   /// Runs after each write, like a user pressing a volume key mid-fade.
   var afterWrite: ((FakeVolume) -> Void)?
   var isStepped = false
@@ -27,7 +28,7 @@ private final class FakeVolume: OutputVolumeControl {
 
   func write(_ newValues: [Float]) -> Bool {
     writes += 1
-    if writes == failOnWrite { return false }
+    if failWrites || writes == failOnWrite { return false }
     values = newValues
     afterWrite?(self)
     return true
@@ -182,6 +183,19 @@ struct OutputDuckTests {
     volume.afterWrite = { if $0.writes == 2 { $0.values = [0.9] } }
     #expect(duck.ramp(to: 0.1, over: OutputDuck.lowerDuration) { true } == .userChanged)
     #expect(volume.values == [0.9])
+  }
+
+  @Test func anOutputRefusingEveryWriteKeepsTheOriginalForALaterRetry() throws {
+    let volume = FakeVolume([0.5])
+    let clock = FakeClock()
+    let duck = try #require(makeDuck(volume, clock))
+    _ = duck.ramp(to: 0.1, over: OutputDuck.lowerDuration) { true }
+    volume.failWrites = true
+    #expect(duck.ramp(to: 1, over: OutputDuck.restoreDuration) { true } == .interrupted)
+    volume.failWrites = false
+    clock.time += 1
+    duck.restoreAtOnce()
+    #expect(volume.values == [0.5])
   }
 
   @Test func aFailedReadKeepsTheOriginalForRestoring() throws {
