@@ -202,6 +202,109 @@ struct RecordSyncTests {
     #expect(history.entries == own)
   }
 
+  @Test func onlyADownloadedValidTombstoneDeletesARecord() async throws {
+    let world = SyncWorld()
+    let a = world.mac("Mac A"), b = world.mac("Mac B")
+    let junk = a.create("junk tombstone"), wrongID = a.create("tombstone for another id")
+    let pending = a.create("tombstone not downloaded"), real = a.create("really deleted")
+    let area = RecordSyncEngine<FakeLocal>.tombstones
+    let tombstone = { (id: UUID) in try JSONEncoder().encode(RecordSyncTombstone(id: id)) }
+    world.put(Data("{}".utf8), b.folderID, area, junk)
+    world.put(try tombstone(UUID()), b.folderID, area, wrongID)
+    world.put(try tombstone(pending), b.folderID, area, pending)
+    world.put(try tombstone(real), b.folderID, area, real)
+    let name = "\(b.folderID)/\(area)/\(RecordSyncEngine<FakeLocal>.fileName(pending))"
+    a.cloud.configure { $0.pending.insert(name) }
+    _ = await a.engine.sync()
+    #expect(a.local.ids == [junk, wrongID, pending])
+    #expect(a.local.binned(real) == Note(text: "really deleted"))
+    #expect(world.file(b.folderID, area, junk) == Data("{}".utf8))
+  }
+
+  @Test func aDirectoryNamedLikeATombstoneIsNotListed() throws {
+    let root = SyncWorld.temporaryDirectory()
+    let folder = RecordSyncFolder(iCloudRoot: root)
+    let id = UUID()
+    try FileManager.default.createDirectory(
+      at: folder.root.appendingPathComponent("mac/tombstones/\(id.uuidString).json"),
+      withIntermediateDirectories: true
+    )
+    #expect(try folder.list("mac", "tombstones").isEmpty)
+  }
+
+  @Test func switchedOffJustBeforeTheBinMoveKeepsTheRecord() async {
+    let world = SyncWorld()
+    let a = world.mac("Mac A"), b = world.mac("Mac B")
+    let id = a.create("kept")
+    _ = await b.engine.sync()
+    #expect(b.userDelete(id))
+    _ = await b.engine.sync()
+    a.local.trashHook.with { $0 = { a.isOn.with { $0 = false } } }
+    _ = await a.engine.sync()
+    #expect(a.local.note(id) == Note(text: "kept"))
+    #expect(a.local.binned(id) == nil)
+  }
+
+  @Test func journalSkipsBadLinesAndNeverMergesIntoACutLine() throws {
+    let url = SyncWorld.temporaryDirectory().appendingPathComponent("deletes.log")
+    let first = UUID(), second = UUID()
+    var bytes = Data("\(first.uuidString)\n".utf8)
+    bytes.append(contentsOf: [0xFF, 0xFE, 0x0A])
+    bytes.append(Data("not-an-id\n12345678-cut".utf8))
+    try bytes.write(to: url)
+    #expect(RecordSyncJournal.append(second, to: url))
+    #expect(RecordSyncJournal.read(url) == [first, second])
+  }
+
+  @MainActor
+  @Test func syncOnMakesAnOwnDeleteGoToTheBinAndOffRemovesIt() async throws {
+    let base = SyncWorld.temporaryDirectory()
+    let suite = "RecordSyncTests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let history = HistoryStore()
+    let meetings = MeetingCoordinator(
+      store: MeetingSessionStore(rootDirectory: base.appendingPathComponent("Meetings"))
+    )
+    let service = RecordSyncService(
+      history: history, meetings: meetings, defaults: defaults,
+      iCloudRoot: base.appendingPathComponent("iCloud"),
+      stateDirectory: base.appendingPathComponent("Sync"), hardwareID: "hardware-1",
+      observesChanges: false
+    )
+    #expect(history.onUserDelete?(UUID()) == .remove)
+    await service.setEnabled(true)
+    let id = UUID()
+    #expect(meetings.onUserDelete?(id) == .moveToBin)
+    #expect(history.onUserDelete?(id) == .moveToBin)
+    #expect(RecordSyncJournal.read(base.appendingPathComponent("Sync/deletes.log")) == [id])
+  }
+
+  @MainActor
+  @Test func reprocessNeverRecreatesADeletedHistoryEntry() async throws {
+    let history = HistoryStore()
+    let id = UUID()
+    await history.replace(
+      id: id, with: HistoryEntry(id: id, date: Date(), transcript: "t", output: "o")
+    )
+    let file = history.historyDirectory.appendingPathComponent("entries/\(id.uuidString).json")
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+  }
+
+  @MainActor
+  @Test func anUnreadableMeetingManifestKeepsMeetingSyncFromTrustingTheList() async throws {
+    let root = SyncWorld.temporaryDirectory().appendingPathComponent("Meetings")
+    let broken = root.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: broken, withIntermediateDirectories: true)
+    try Data("not a manifest".utf8).write(to: broken.appendingPathComponent("manifest.json"))
+    let meetings = MeetingCoordinator(store: MeetingSessionStore(rootDirectory: root))
+    for _ in 0..<200 where meetings.isLoadingSessions {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(!meetings.isLoadingSessions)
+    #expect(meetings.syncSessionIDs == nil)
+  }
+
   @Test func offSignedOutOrSwitchedOffMidPassWritesNothing() async {
     let world = SyncWorld()
     let a = world.mac("Mac A")
@@ -511,8 +614,13 @@ private final class FakeLocal: RecordSyncLocal, @unchecked Sendable {
     return current.busy.contains(id) ? nil : current.records[id]?.note
   }
 
-  func trash(_ id: UUID) async -> Bool {
-    store.with { store in
+  /// Runs just before a Bin move, after the engine's own checks.
+  let trashHook = Locked<(@Sendable () -> Void)?>(nil)
+
+  func trash(_ id: UUID, if allowed: @escaping @Sendable () -> Bool) async -> Bool {
+    trashHook.get?()
+    guard allowed() else { return false }
+    return store.with { store in
       guard !store.busy.contains(id) else { return false }
       if let entry = store.records.removeValue(forKey: id) { store.bin[id] = entry.note }
       return true
@@ -566,10 +674,17 @@ private final class TestMac: @unchecked Sendable {
     local.store.with { $0.records[id] = FakeLocal.Entry(note: Note(text: text), date: date) }
   }
 
-  /// The app's delete: journaled first while sync is on, then removed if it's this Mac's own.
+  /// The app's delete: while sync is on, journaled first and an own record goes to the Bin;
+  /// while off, an own record is removed.
   func userDelete(_ id: UUID) -> Bool {
-    if isOn.get, !RecordSyncJournal.append(id, to: journalURL) { return false }
-    local.remove(id)
+    guard isOn.get else {
+      local.remove(id)
+      return true
+    }
+    guard RecordSyncJournal.append(id, to: journalURL) else { return false }
+    local.store.with {
+      if let entry = $0.records.removeValue(forKey: id) { $0.bin[id] = entry.note }
+    }
     return true
   }
 }

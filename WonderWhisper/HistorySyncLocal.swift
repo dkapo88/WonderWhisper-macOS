@@ -19,9 +19,12 @@ struct HistorySyncLocal: RecordSyncLocal {
     }
     var dates: [UUID: Date] = [:]
     for url in urls where url.pathExtension == "json" {
-      guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
-            let date = try? url.resourceValues(forKeys: [.contentModificationDateKey])
-              .contentModificationDate else { continue }
+      guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else {
+        continue
+      }
+      // An entry whose date can't be read makes the listing incomplete, not shorter.
+      guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+        .contentModificationDate else { return nil }
       dates[id] = date
     }
     return dates
@@ -37,10 +40,17 @@ struct HistorySyncLocal: RecordSyncLocal {
     return entry
   }
 
-  func trash(_ id: UUID) async -> Bool {
-    let entry = load(id)
-    guard (try? FileManager.default.trashItem(at: entryURL(id), resultingItemURL: nil)) != nil
-    else { return !FileManager.default.fileExists(atPath: entryURL(id).path) }
+  func trash(_ id: UUID, if allowed: @escaping @Sendable () -> Bool) async -> Bool {
+    allowed() && Self.moveToBin(id, in: historyDirectory)
+  }
+
+  /// The entry, then its audio and screenshot, go to the Bin (also a user's delete while sync
+  /// is on). False when the entry is still there.
+  static func moveToBin(_ id: UUID, in historyDirectory: URL) -> Bool {
+    let local = HistorySyncLocal(historyDirectory: historyDirectory)
+    let entry = local.load(id)
+    guard (try? FileManager.default.trashItem(at: local.entryURL(id), resultingItemURL: nil)) != nil
+    else { return !FileManager.default.fileExists(atPath: local.entryURL(id).path) }
     let media = [("audio", entry?.audioFilename), ("images", entry?.screenImageFilename)]
     for (folder, name) in media {
       guard let name else { continue }

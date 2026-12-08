@@ -172,18 +172,28 @@ actor MeetingSessionStore {
     try Data((notes ?? "").utf8).write(to: file, options: .atomic)
   }
 
+  /// True when the last `loadAll` couldn't list the folder or read a manifest, so its result
+  /// isn't the full set of meetings.
+  private(set) var lastLoadIncomplete = false
+
   func loadAll() -> [MeetingSession] {
+    lastLoadIncomplete = false
     guard let directories = try? fileManager.contentsOfDirectory(
       at: rootDirectory,
       includingPropertiesForKeys: nil,
       options: [.skipsHiddenFiles]
-    ) else { return [] }
+    ) else {
+      lastLoadIncomplete = fileManager.fileExists(atPath: rootDirectory.path)
+      return []
+    }
 
     var sessions: [MeetingSession] = []
     for directory in directories {
       let manifest = directory.appendingPathComponent("manifest.json")
       guard let data = try? Data(contentsOf: manifest),
             var session = try? decoder.decode(MeetingSession.self, from: data) else {
+        // A folder without a manifest isn't a meeting; one that can't be read is a gap.
+        if fileManager.fileExists(atPath: manifest.path) { lastLoadIncomplete = true }
         continue
       }
       let manualNotesFile = directory.appendingPathComponent("manual-notes.md")
@@ -232,8 +242,9 @@ actor MeetingSessionStore {
   }
 
   /// Moves a meeting's folder (manifest, notes and audio) to the Bin: a delete made on another Mac.
-  func trash(_ sessionID: UUID) throws {
+  func trash(_ sessionID: UUID, if allowed: () -> Bool = { true }) throws {
     let directory = rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true)
+    guard allowed() else { throw CocoaError(.userCancelled) }
     if fileManager.fileExists(atPath: directory.path) {
       try fileManager.trashItem(at: directory, resultingItemURL: nil)
     }

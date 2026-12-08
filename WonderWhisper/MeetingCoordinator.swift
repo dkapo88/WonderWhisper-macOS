@@ -161,7 +161,9 @@ final class MeetingCoordinator: ObservableObject {
   private(set) var importedOrigins: [UUID: String] = [:]
   /// Called before a user's delete removes anything; false means the delete couldn't be
   /// recorded for sync and must not happen yet.
-  var onUserDelete: ((UUID) -> Bool)?
+  var onUserDelete: ((UUID) -> RecordDeletePolicy)?
+  /// The initial load couldn't read every meeting, so sync must not take the list as complete.
+  private var sessionsLoadIncomplete = false
   @Published var selectedSessionID: UUID?
   @Published private(set) var activeSessionID: UUID?
   @Published private(set) var isLoadingSessions = true
@@ -470,6 +472,7 @@ final class MeetingCoordinator: ObservableObject {
     Task { [weak self] in
       guard let self else { return }
       let loaded = await store.loadAll()
+      sessionsLoadIncomplete = await store.lastLoadIncomplete
       let currentIDs = Set(sessions.map(\.id))
       sessions.append(contentsOf: loaded.filter { !currentIDs.contains($0.id) })
       sessions.sort { $0.startedAt > $1.startedAt }
@@ -558,6 +561,10 @@ final class MeetingCoordinator: ObservableObject {
       currentSession.audioFiles = retainedAudioFiles
       replace(currentSession)
       await persist(currentSession)
+    }
+    guard self.session(withID: session.id) != nil else {
+      lastError = "This meeting was deleted on another Mac."
+      return
     }
     await startMeeting(
       title: currentSession.title,
@@ -1500,7 +1507,8 @@ final class MeetingCoordinator: ObservableObject {
       }
     }
     // Recorded for iCloud sync before anything is removed, so a quit can't lose the delete.
-    guard onUserDelete?(session.id) ?? true else {
+    let policy = onUserDelete?(session.id) ?? .remove
+    guard policy != .refuse else {
       lastError = "Could not record the delete for iCloud sync. Try again."
       return
     }
@@ -1510,7 +1518,11 @@ final class MeetingCoordinator: ObservableObject {
       return
     }
     do {
-      try await store.delete(session)
+      if policy == .moveToBin {
+        try await store.trash(session.id)
+      } else {
+        try await store.delete(session)
+      }
       sessions.removeAll { $0.id == session.id }
       forcedFullRecoverySources.removeValue(forKey: session.id)
       generatedTitleEligibleSessionIDs.remove(session.id)
@@ -2909,7 +2921,7 @@ extension MeetingCoordinator {
   var meetingsDirectory: URL { store.rootDirectory }
 
   var syncSessionIDs: [UUID]? {
-    isLoadingSessions ? nil : sessions.map(\.id)
+    isLoadingSessions || sessionsLoadIncomplete ? nil : sessions.map(\.id)
   }
 
   /// A finished, idle meeting without its audio list and export path; nil while it is
@@ -2926,12 +2938,12 @@ extension MeetingCoordinator {
 
   /// A delete made on another Mac: the meeting goes to the Bin, once it is idle.
   /// It leaves the list before the move, so a resume can't pick it up while it goes.
-  func trashSyncedSession(_ id: UUID) async -> Bool {
+  func trashSyncedSession(_ id: UUID, if allowed: @escaping @Sendable () -> Bool) async -> Bool {
     guard syncableSession(id) != nil,
           let index = sessions.firstIndex(where: { $0.id == id }) else { return false }
     let session = sessions.remove(at: index)
     if selectedSessionID == id { selectedSessionID = sessions.first?.id }
-    guard (try? await store.trash(id)) != nil else {
+    guard (try? await store.trash(id, if: allowed)) != nil else {
       sessions.insert(session, at: min(index, sessions.count))
       return false
     }

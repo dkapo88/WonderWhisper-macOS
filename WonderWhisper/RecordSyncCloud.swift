@@ -47,7 +47,7 @@ struct RecordSyncFolder: RecordSyncCloud {
     let directory = url(folder, area)
     guard FileManager.default.fileExists(atPath: directory.path) else { return [:] }
     let keys: [URLResourceKey] = [
-      .ubiquitousItemDownloadingStatusKey, .contentModificationDateKey
+      .ubiquitousItemDownloadingStatusKey, .contentModificationDateKey, .isRegularFileKey
     ]
     let urls = try FileManager.default.contentsOfDirectory(
       at: directory, includingPropertiesForKeys: keys, options: []
@@ -61,6 +61,7 @@ struct RecordSyncFolder: RecordSyncCloud {
       }
       guard name.hasSuffix(".json"), !name.hasPrefix(".") else { continue }
       let values = try? file.resourceValues(forKeys: Set(keys))
+      if values?.isRegularFile == false { continue } // a directory is never a record
       if let values, values.ubiquitousItemDownloadingStatus != .notDownloaded,
          file.lastPathComponent == name {
         files[name] = .ready(values.contentModificationDate ?? .distantPast)

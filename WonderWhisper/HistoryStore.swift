@@ -11,7 +11,7 @@ final class HistoryStore: ObservableObject {
     private(set) var importedOrigins: [UUID: String] = [:]
     /// Called before a user's delete removes anything; false means it couldn't be recorded
     /// for sync and must not happen yet.
-    var onUserDelete: ((UUID) -> Bool)?
+    var onUserDelete: ((UUID) -> RecordDeletePolicy)?
     @Published private(set) var hasMoreEntries: Bool = false
     @Published var isLoadingMore: Bool = false
     @Published var maxEntries: Int {
@@ -289,8 +289,9 @@ final class HistoryStore: ObservableObject {
     }
 
     func replace(id: UUID, with updated: HistoryEntry) async {
-        // Persist to disk
+        // Persist to disk, unless the entry was deleted meanwhile (here or from another Mac).
         let path = entriesDir.appendingPathComponent("\(id).json")
+        guard FileManager.default.fileExists(atPath: path.path) else { return }
         do {
             let data = try encoder.encode(updated)
             try data.write(to: path, options: .atomic)
@@ -345,10 +346,17 @@ final class HistoryStore: ObservableObject {
     }
 
     func delete(entry: HistoryEntry) {
-        guard onUserDelete?(entry.id) ?? true else { return }
+        let policy = onUserDelete?(entry.id) ?? .remove
+        guard policy != .refuse else { return }
         if isImported(entry) {
             importedEntries.removeAll { $0.id == entry.id }
             importedOrigins.removeValue(forKey: entry.id)
+            return
+        }
+        if policy == .moveToBin {
+            if HistorySyncLocal.moveToBin(entry.id, in: baseDir) {
+                entries.removeAll { $0.id == entry.id }
+            }
             return
         }
         let fm = FileManager.default

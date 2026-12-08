@@ -2,6 +2,12 @@ import Foundation
 import OSLog
 import SystemConfiguration
 
+/// What a user's delete does: refused (it couldn't be journaled), moved to the Bin (sync on:
+/// the delete reaches every Mac) or removed as before (sync off).
+enum RecordDeletePolicy {
+  case refuse, moveToBin, remove
+}
+
 /// History and meetings from every Mac with this on, text and metadata only. Off, signed out,
 /// offline or out of space it writes nothing and says nothing, and it is never on the
 /// dictation path.
@@ -64,8 +70,8 @@ final class RecordSyncService: ObservableObject {
       stateURL: stateDirectory.appendingPathComponent("meetings-state.json"),
       journalURL: journalURL, isOn: isOn
     )
-    history.onUserDelete = { [weak self] id in self?.recordUserDelete(id) ?? true }
-    meetings.onUserDelete = { [weak self] id in self?.recordUserDelete(id) ?? true }
+    history.onUserDelete = { [weak self] id in self?.recordUserDelete(id) ?? .remove }
+    meetings.onUserDelete = { [weak self] id in self?.recordUserDelete(id) ?? .remove }
   }
 
   /// Tests and QA builds get a stand-in folder so they never touch the real iCloud Drive.
@@ -126,24 +132,24 @@ final class RecordSyncService: ObservableObject {
   private func runPass() async {
     let historyResult = await historyEngine.sync()
     if historyResult.trashed > 0 { history.refresh() }
-    guard isEnabled, !Task.isCancelled else { return }
+    guard isEnabled, cloud.isAvailable, !Task.isCancelled else { return }
     history.setImported(await historyEngine.importedRecords)
     let meetingResult = await meetingEngine.sync()
-    guard isEnabled, !Task.isCancelled else { return }
+    guard isEnabled, cloud.isAvailable, !Task.isCancelled else { return }
     meetings.setImportedSessions(await meetingEngine.importedRecords)
     let text = "history \(historyResult), meetings \(meetingResult)"
     Self.log.info("Record sync: \(text, privacy: .public)")
   }
 
   /// Journaled and flushed before anything is removed, so a quit can't lose the delete.
-  private func recordUserDelete(_ id: UUID) -> Bool {
-    guard isEnabled else { return true }
+  private func recordUserDelete(_ id: UUID) -> RecordDeletePolicy {
+    guard isEnabled else { return .remove }
     guard RecordSyncJournal.append(id, to: journalURL) else {
       Self.log.error("Could not journal a delete for record sync")
-      return false
+      return .refuse
     }
     if observesChanges { Task { await syncNow() } }
-    return true
+    return .moveToBin
   }
 
   private func updateTimer() {

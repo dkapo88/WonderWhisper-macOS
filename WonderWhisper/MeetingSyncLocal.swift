@@ -11,10 +11,13 @@ struct MeetingSyncLocal: RecordSyncLocal {
     var dates: [UUID: Date] = [:]
     for id in ids {
       let directory = meetingsDirectory.appendingPathComponent(id.uuidString)
-      dates[id] = ["manifest.json", "manual-notes.md"].compactMap {
-        try? directory.appendingPathComponent($0)
+      let date = { (name: String) in
+        try? directory.appendingPathComponent(name)
           .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-      }.max() ?? .distantPast
+      }
+      // A manifest that can't be read makes the listing incomplete: skip this pass.
+      guard let manifest = date("manifest.json") else { return nil }
+      dates[id] = max(manifest, date("manual-notes.md") ?? manifest)
     }
     return dates
   }
@@ -23,8 +26,8 @@ struct MeetingSyncLocal: RecordSyncLocal {
     await MainActor.run { coordinator()?.syncableSession(id) }
   }
 
-  func trash(_ id: UUID) async -> Bool {
+  func trash(_ id: UUID, if allowed: @escaping @Sendable () -> Bool) async -> Bool {
     guard let coordinator = await MainActor.run(body: { coordinator() }) else { return false }
-    return await coordinator.trashSyncedSession(id)
+    return await coordinator.trashSyncedSession(id, if: allowed)
   }
 }

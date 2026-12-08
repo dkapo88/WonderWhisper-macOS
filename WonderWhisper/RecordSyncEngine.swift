@@ -18,15 +18,16 @@ protocol RecordSyncLocal: Sendable {
   func list() async -> [UUID: Date]?
   /// Nil when unreadable or busy (recording, processing).
   func read(_ id: UUID) async -> Record?
-  /// False when the record is busy and must wait for a later pass.
-  func trash(_ id: UUID) async -> Bool
+  /// False when the record is busy and must wait for a later pass. `allowed` is checked again
+  /// right before the move, so a switch-off or sign-out meanwhile stops it.
+  func trash(_ id: UUID, if allowed: @escaping @Sendable () -> Bool) async -> Bool
 }
 
 /// One pass of one-way sync for one kind (history or meetings).
 ///
 /// Each Mac is the only writer of its own folder (`<root>/<folder id>/<kind>/`), so no two Macs
 /// can overwrite each other. Other Macs' records are a rebuildable cache (`state.imported`).
-/// A user's delete anywhere is an empty `<folder id>/tombstones/<id>.json`, never removed, so
+/// A user's delete anywhere is a `<folder id>/tombstones/<id>.json` tombstone, never removed, so
 /// delete always wins; nothing else ever removes a local record.
 actor RecordSyncEngine<Local: RecordSyncLocal> {
   typealias Record = Local.Record
@@ -42,7 +43,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     /// Own records: the local modification date last published.
     var published: [UUID: Date] = [:]
     var imported: [UUID: Imported] = [:]
-    /// Every tombstone seen, so a folder that can't be listed later can't bring a record back.
+    /// Every valid tombstone seen, so a folder that can't be listed later can't bring a record
+    /// back. Only checked tombstone files get in.
     var tombstones: Set<UUID> = []
   }
 
@@ -99,18 +101,28 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     let folders = try? cloud.folders()
 
     // 1. Deletes from every Mac. The journal counts at once, even before its tombstone lands.
-    var deleted = journal.union(state.tombstones)
+    // Only a downloaded file that decodes as this record's tombstone counts; anything else is
+    // ignored and left in place.
     var mine: Set<UUID>?
     for folder in Set((folders ?? []) + [folderID]).sorted() {
       guard let files = try? cloud.list(folder, Self.tombstones) else { continue }
-      let ids = Set(files.keys.compactMap(Self.id(fromFileName:)))
-      deleted.formUnion(ids)
+      var ids = Set<UUID>()
+      for (name, file) in files {
+        guard file != .pending, let id = Self.id(fromFileName: name) else { continue }
+        if state.tombstones.contains(id) || Self.isTombstone(
+          try? cloud.read(folder, Self.tombstones, name), for: id
+        ) { ids.insert(id) }
+      }
+      state.tombstones.formUnion(ids)
       if folder == folderID { mine = ids }
     }
-    state.tombstones = deleted
+    let deleted = journal.union(state.tombstones)
     for id in journal.subtracting(mine ?? journal).sorted(by: Self.order) {
       guard allowed() else { return summary }
-      do { try cloud.write(Data(), to: folderID, Self.tombstones, Self.fileName(id)) } catch {
+      do {
+        let data = try JSONEncoder().encode(RecordSyncTombstone(id: id))
+        try cloud.write(data, to: folderID, Self.tombstones, Self.fileName(id))
+      } catch {
         summary.failures += 1
       }
     }
@@ -120,7 +132,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     if var own {
       for id in own.keys.filter(deleted.contains).sorted(by: Self.order) {
         guard allowed() else { return summary }
-        if await local.trash(id) {
+        let isOn = isOn, cloud = cloud
+        if await local.trash(id, if: { isOn() && cloud.isAvailable }) {
           summary.trashed += 1
           own.removeValue(forKey: id)
         }
@@ -187,7 +200,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
         }
       }
     }
-    guard isOn() else { return summary }
+    guard isOn(), cloud.isAvailable else { return summary }
     state.imported = next.filter { !deleted.contains($0.key) && own?[$0.key] == nil }
     return summary
   }
@@ -224,12 +237,27 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     return try encoder.encode(envelope)
   }
 
+  static func isTombstone(_ data: Data?, for id: UUID) -> Bool {
+    guard let data, let tombstone = try? JSONDecoder().decode(RecordSyncTombstone.self, from: data)
+    else { return false }
+    return tombstone.kind == "tombstone" && tombstone.id == id
+      && tombstone.schema <= RecordSyncTombstone.currentSchema
+  }
+
   /// Nil for a newer schema: it is ignored, and never rewritten since only its owner writes it.
   static func decode(_ data: Data) -> Envelope? {
     guard let header = try? JSONDecoder().decode(RecordSyncSchemaHeader.self, from: data),
           header.schema <= Envelope.currentSchema else { return nil }
     return try? JSONDecoder().decode(Envelope.self, from: data)
   }
+}
+
+/// The contents of `tombstones/<id>.json`: a user deleted record `id` on that Mac.
+struct RecordSyncTombstone: Codable {
+  static let currentSchema = 1
+  var schema = RecordSyncTombstone.currentSchema
+  var kind = "tombstone"
+  var id: UUID
 }
 
 private struct RecordSyncSchemaHeader: Decodable {
@@ -246,10 +274,16 @@ enum RecordSyncJournal {
         at: url.deletingLastPathComponent(), withIntermediateDirectories: true
       )
       if !manager.fileExists(atPath: url.path) { try Data().write(to: url) }
-      let handle = try FileHandle(forWritingTo: url)
+      let handle = try FileHandle(forUpdating: url)
       defer { try? handle.close() }
-      try handle.seekToEnd()
-      try handle.write(contentsOf: Data("\(id.uuidString)\n".utf8))
+      let end = try handle.seekToEnd()
+      var line = Data("\(id.uuidString)\n".utf8)
+      if end > 0 {
+        // A line cut short by a crash must not swallow this id.
+        try handle.seek(toOffset: end - 1)
+        if try handle.read(upToCount: 1) != Data("\n".utf8) { line.insert(10, at: 0) }
+      }
+      try handle.write(contentsOf: line)
       try handle.synchronize()
       return true
     } catch {
@@ -258,7 +292,8 @@ enum RecordSyncJournal {
   }
 
   static func read(_ url: URL) -> Set<UUID> {
-    let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    // Bad bytes or lines are skipped; the valid ids around them still count.
+    let text = (try? Data(contentsOf: url)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     return Set(text.split(whereSeparator: \.isNewline).compactMap { UUID(uuidString: String($0)) })
   }
 }

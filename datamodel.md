@@ -908,7 +908,7 @@ folder in iCloud Drive and shows the other Macs' as imported copies:
 └── <folder id>/              # one per installation; only that Mac writes here
     ├── history/<uuid>.json   # envelope around a HistoryEntry (no audio or screenshot fields)
     ├── meetings/<uuid>.json  # envelope around a finished MeetingSession (no audio files or export path)
-    └── tombstones/<uuid>.json # empty: a user deleted this record on this Mac; never removed
+    └── tombstones/<uuid>.json # {"schema":1,"kind":"tombstone","id":"<uuid>"}: a user deleted it; never removed
 ```
 
 Envelope (`RecordSyncEnvelope`, JSON, sorted keys):
@@ -925,11 +925,17 @@ Local state, never synced, under `Application Support/HermesWhisper/Sync/`:
   published) and `imported` (other Macs' copies with their folder and file date). Imported copies
   are a cache: never written into `History/` or `Meetings/`, never counted by the history limit
   (at most `history.maxEntries` of the newest are shown), cleared when the switch is turned off.
-- `deletes.log`: one record id per line, appended and flushed before a user's delete removes
-  anything while sync is on, then published as a tombstone. Append-only.
+  `tombstones`: ids of valid tombstones already seen, kept so an unlistable folder can't bring a
+  deleted record back.
+- `deletes.log`: one record id per line, appended (on a new line) and flushed before a user's
+  delete removes anything while sync is on, then published as a tombstone. Append-only; lines
+  that aren't an id are skipped.
 
-A tombstone from any Mac hides the record everywhere; the owner moves its own copy (with audio
-and screenshots) to the Bin and removes its published file. Retention, cleanup or a missing file
+Only a regular, downloaded tombstone file whose contents decode with the matching id counts;
+anything else is ignored and left in place. A tombstone from any Mac hides the record
+everywhere; the owner moves its own copy (with audio and screenshots) to the Bin and removes its
+published file. A user's delete of an own record while sync is on also moves it to the Bin. If
+the History or Meetings folder can't be fully listed or read, that kind is skipped for the pass. Retention, cleanup or a missing file
 never creates a tombstone. Off, signed out (no iCloud Drive folder), offline or out of space,
 nothing is written and nothing is shown.
 
