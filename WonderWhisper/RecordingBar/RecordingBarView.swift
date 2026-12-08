@@ -232,7 +232,7 @@ final class RecordingBarView: NSView {
     let pill = barLayer.pillFrame
     let local = CGPoint(x: point.x - pill.minX, y: point.y - pill.minY)
     for control in [RecordingBarControl.cancel, .finish]
-    where model.controlRect(control).insetBy(dx: -2, dy: -2).contains(local) {
+    where model.hitRect(control).contains(local) {
       return control
     }
     return nil

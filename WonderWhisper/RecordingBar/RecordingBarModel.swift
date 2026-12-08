@@ -186,7 +186,20 @@ final class RecordingBarModel {
     }
   }
 
-  var controlsAreReachable: Bool { state == .recording }
+  /// Where a click counts for a control: the button plus 2 pt, never past the middle, so the
+  /// two never overlap.
+  func hitRect(_ control: RecordingBarControl) -> CGRect {
+    let rect = controlRect(control).insetBy(dx: -2, dy: -2)
+    let mid = currentWidth / 2
+    let minX = control == .cancel ? rect.minX : max(rect.minX, mid)
+    let maxX = control == .cancel ? min(rect.maxX, mid) : rect.maxX
+    return CGRect(x: minX, y: rect.minY, width: max(0, maxX - minX), height: rect.height)
+  }
+
+  /// Recording, and the entry has settled: no clicks land on controls still unfurling.
+  var controlsAreReachable: Bool {
+    state == .recording && presence.isSettled(tolerance: 0.01) && width.isSettled(tolerance: 0.5)
+  }
 
   var currentWidth: Double { max(20, width.value) }
 

@@ -14,6 +14,11 @@ struct RecordingBarStateMapper {
   /// The status when the session began, so an error left over from the previous session
   /// is not shown again. Cleared once the session reaches a live stage.
   private var statusAtStart = ""
+  /// Whether this session's history entry has text, once it has been saved. Idle alone cannot
+  /// tell a pasted dictation from an empty one, and only a paste earns the tick.
+  private var savedWithText: Bool?
+  /// The status reached Idle before the history entry was saved.
+  private(set) var isWaitingForSave = false
 
   private static let liveStatuses: Set<String> = [
     "Recording", "Transcribing", "Processing", "Inserting"
@@ -26,6 +31,8 @@ struct RecordingBarStateMapper {
       if state != .recording {
         sawLiveStatus = false
         statusAtStart = status
+        savedWithText = nil
+        isWaitingForSave = false
       }
       if Self.liveStatuses.contains(status) { reachedLiveStage() }
       state = .recording
@@ -37,9 +44,27 @@ struct RecordingBarStateMapper {
     } else if status.hasPrefix("Error"), status != statusAtStart {
       state = .error(message: Self.shortReason(for: status))
       statusAtStart = status
+    } else if status == "Idle", isLive {
+      isWaitingForSave = sawLiveStatus && savedWithText == nil
+      state = isWaitingForSave ? .processing : savedWithText == true ? .done : .hidden
     } else if isLive {
+      // An agent hand-off ("Waiting for Hermes" and the like): dictation's part is done.
       state = sawLiveStatus ? .done : .hidden
     }
+    return state
+  }
+
+  /// A history entry was saved; `hasText` is false for an empty or silent dictation.
+  mutating func dictationSaved(hasText: Bool) -> RecordingBarState {
+    guard state == .processing else { return state }
+    savedWithText = hasText
+    if isWaitingForSave { state = hasText ? .done : .hidden }
+    return state
+  }
+
+  /// No history entry arrived after Idle: dismiss without claiming success.
+  mutating func saveTimedOut() -> RecordingBarState {
+    if isWaitingForSave, state == .processing { state = .hidden }
     return state
   }
 

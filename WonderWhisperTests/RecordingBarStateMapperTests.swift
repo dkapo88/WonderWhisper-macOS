@@ -10,15 +10,48 @@ struct RecordingBarStateMapperTests {
   }
 
   @Test func dictationRunsFromRecordingThroughTranscribingToDone() {
-    let states = run([
+    var mapper = RecordingBarStateMapper()
+    let states = [
       (true, "Idle"), (true, "Recording"),
       // The stop clears isRecording before the next status poll.
       (false, "Recording"), (false, "Transcribing"), (false, "Processing"), (false, "Inserting"),
+      // Idle alone waits for the saved history entry.
       (false, "Idle")
-    ])
+    ].map { mapper.update(isRecording: $0.0, status: $0.1) }
     #expect(states == [
-      .recording, .recording, .processing, .processing, .processing, .processing, .done
+      .recording, .recording, .processing, .processing, .processing, .processing, .processing
     ])
+    #expect(mapper.dictationSaved(hasText: true) == .done)
+  }
+
+  @Test func anEmptyDictationDismissesWithoutATick() {
+    var mapper = RecordingBarStateMapper()
+    _ = mapper.update(isRecording: true, status: "Recording")
+    _ = mapper.update(isRecording: false, status: "Transcribing")
+    // The entry can land before or after the Idle poll.
+    #expect(mapper.dictationSaved(hasText: false) == .processing)
+    #expect(mapper.update(isRecording: false, status: "Idle") == .hidden)
+
+    var late = RecordingBarStateMapper()
+    _ = late.update(isRecording: true, status: "Recording")
+    #expect(late.update(isRecording: false, status: "Idle") == .processing)
+    #expect(late.dictationSaved(hasText: false) == .hidden)
+  }
+
+  @Test func aSavedDictationBeforeIdleStillEndsOnTheTick() {
+    var mapper = RecordingBarStateMapper()
+    _ = mapper.update(isRecording: true, status: "Recording")
+    _ = mapper.update(isRecording: false, status: "Inserting")
+    _ = mapper.dictationSaved(hasText: true)
+    #expect(mapper.update(isRecording: false, status: "Idle") == .done)
+  }
+
+  @Test func noHistoryEntryAfterIdleDismissesPlainly() {
+    var mapper = RecordingBarStateMapper()
+    _ = mapper.update(isRecording: true, status: "Recording")
+    _ = mapper.update(isRecording: false, status: "Idle")
+    #expect(mapper.isWaitingForSave)
+    #expect(mapper.saveTimedOut() == .hidden)
   }
 
   @Test func agentHandOffCountsAsDone() {
@@ -60,9 +93,9 @@ struct RecordingBarStateMapperTests {
     let states = run([
       (true, "Recording"), (false, "Error: Unexpected response 500"),
       // Next session starts while the status still holds the old error.
-      (true, "Error: Unexpected response 500"), (true, "Recording"), (false, "Idle")
+      (true, "Error: Unexpected response 500"), (true, "Recording"), (false, "Transcribing")
     ])
-    #expect(states == [.recording, .error(message: nil), .recording, .recording, .done])
+    #expect(states == [.recording, .error(message: nil), .recording, .recording, .processing])
   }
 
   @Test func theSameErrorTwiceInARowIsShownBothTimes() {
@@ -77,6 +110,26 @@ struct RecordingBarStateMapperTests {
   @Test func aStopThatNeverReachedALiveStageDismissesWithoutATick() {
     let states = run([(true, "Idle"), (false, "Idle")])
     #expect(states == [.recording, .hidden])
+  }
+
+  /// The QA sequence for a failed start: the bar hides on (false, Idle), then the error status
+  /// arrives once the panel has ordered out.
+  @MainActor @Test func aLateErrorAfterTheBarHidShowsThePanelAgain() {
+    var shows = 0
+    let controller = RecordingBarOverlayController(orderFront: { _ in shows += 1 })
+    let model = controller.barView.model
+    controller.update(isRecording: false, status: "Idle")
+    controller.update(isRecording: true, status: "Idle")
+    controller.update(isRecording: false, status: "Idle")
+    for _ in 0..<200 { model.advance(by: 0.01) }
+    #expect(model.isFullyHidden)
+
+    shows = 0
+    controller.update(isRecording: false, status: "Error: Recording start failed: busy")
+    for _ in 0..<50 { model.advance(by: 0.01) }
+    #expect(shows == 1)
+    #expect(model.state == .error(message: "Microphone unavailable"))
+    #expect(model.makeFrame().alpha > 0.9)
   }
 
   @Test func idleStatusesOutsideASessionLeaveTheBarAlone() {

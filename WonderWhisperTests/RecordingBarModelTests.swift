@@ -169,6 +169,29 @@ struct RecordingBarModelTests {
     }
   }
 
+  @Test func controlsTakeClicksOnlyOnceTheEntryHasSettled() {
+    let model = RecordingBarModel()
+    model.setState(.recording)
+    run(model, seconds: 0.04)
+    #expect(!model.controlsAreReachable)
+    run(model, seconds: 1.5)
+    #expect(model.controlsAreReachable)
+  }
+
+  @Test func cancelAndFinishHitAreasNeverOverlap() {
+    let model = RecordingBarModel()
+    model.setState(.recording)
+    // While the dot unfurls the pill is narrower than both buttons side by side.
+    for seconds in [0.02, 0.1, 0.3, 1.5] {
+      run(model, seconds: seconds)
+      let cancel = model.hitRect(.cancel)
+      let finish = model.hitRect(.finish)
+      #expect(cancel.maxX <= model.currentWidth / 2 + 0.001)
+      #expect(finish.minX >= model.currentWidth / 2 - 0.001)
+      #expect(!cancel.intersects(finish))
+    }
+  }
+
   @Test func turningOnReduceMotionMidStrokeStillLetsTheBarSleep() {
     let model = RecordingBarModel()
     model.setState(.recording)
