@@ -5,6 +5,11 @@ import SwiftUI
 struct ModelsSettingsPane: View {
   @ObservedObject var vm: DictationViewModel
   @State private var showModelBrowser = false
+  @State private var localURL = AppConfig.defaults.string(forKey: LocalLLMServer.baseURLKey)
+    ?? LocalLLMServer.defaultBaseURL
+  @State private var localModels: [String] = []
+  @State private var localError: String?
+  @State private var isFindingLocalModels = false
 
   var body: some View {
     SettingsPage {
@@ -20,6 +25,7 @@ struct ModelsSettingsPane: View {
 
       favoritesSection
       gatewaysSection
+      localServerSection
       openRouterOptionsSection
     }
     .sheet(isPresented: $showModelBrowser) {
@@ -95,6 +101,75 @@ struct ModelsSettingsPane: View {
         info: "Each favorite routes through the gateway it was added from, so you can mix both "
           + "catalogs. Save a key for every gateway you use."
       )
+    }
+  }
+
+  private var localServerSection: some View {
+    Section {
+      SettingsRow("Server URL") {
+        HStack(spacing: DesignTokens.Spacing.xSmall) {
+          TextField("Server URL", text: $localURL, prompt: Text(LocalLLMServer.defaultBaseURL))
+            .labelsHidden()
+            .monospaced()
+            .frame(width: 240)
+            .onSubmit { Task { await findLocalModels() } }
+          Menu {
+            ForEach(LocalLLMServer.suggestions, id: \.url) { suggestion in
+              Button(suggestion.name) {
+                localURL = suggestion.url
+                Task { await findLocalModels() }
+              }
+            }
+          } label: {
+            Image(systemName: "ellipsis.circle")
+          }
+          .menuStyle(.borderlessButton)
+          .fixedSize()
+          .accessibilityLabel("Server presets")
+        }
+      }
+      if let localError {
+        StatusBadge(.error, localError)
+      }
+      ForEach(localModels, id: \.self) { model in
+        let id = LocalLLMServer.modelPrefix + model
+        SettingsRow(model) {
+          if vm.favoriteOpenRouterModels.contains(where: { $0.id == id }) {
+            StatusBadge(.ok, "Added")
+          } else {
+            Button("Add") { vm.addFavoriteOpenRouterModel(id: id, name: model) }
+              .accessibilityLabel("Add \(model)")
+          }
+        }
+      }
+    } header: {
+      SettingsSectionTitle(
+        "Local server",
+        info: "Use a model running on this Mac in Ollama or LM Studio. No key is needed. Plain "
+          + "http works only for this Mac (localhost); any other host needs https. If the "
+          + "server is not running, the raw transcript is inserted."
+      ) {
+        Button("Find Models") { Task { await findLocalModels() } }
+          .disabled(isFindingLocalModels)
+      }
+    }
+  }
+
+  /// Saves the URL once it is valid, then lists the server's models. Runs only on request.
+  private func findLocalModels() async {
+    guard let base = LocalLLMServer.validatedBase(localURL) else {
+      localError = "Use http only with localhost, 127.0.0.1 or ::1; other hosts need https."
+      return
+    }
+    AppConfig.defaults.set(base.absoluteString, forKey: LocalLLMServer.baseURLKey)
+    isFindingLocalModels = true
+    defer { isFindingLocalModels = false }
+    do {
+      localModels = try await LocalLLMServer.fetchModels(base: base)
+      localError = localModels.isEmpty ? "The server has no models yet." : nil
+    } catch {
+      localModels = []
+      localError = error.localizedDescription
     }
   }
 

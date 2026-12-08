@@ -40,10 +40,12 @@ final class OpenRouterLLMProvider {
     ) async throws -> String {
         let startTime = Date()
         let hasImage = imageAttachment != nil
-        // The gateway travels with the model: a `vercel:` prefix routes to the Vercel AI
-        // Gateway (prefix stripped on the wire), anything else uses `settings.endpoint`.
+        // The gateway travels with the model: a `vercel:` or `local:` prefix routes to the
+        // Vercel AI Gateway or the local server (prefix stripped on the wire), anything else
+        // uses `settings.endpoint`.
         let route = AppConfig.llmRoute(for: settings.model)
-        let endpoint = settings.model.hasPrefix(AppConfig.vercelModelPrefix)
+        let isLocal = settings.model.hasPrefix(LocalLLMServer.modelPrefix)
+        let endpoint = settings.model.hasPrefix(AppConfig.vercelModelPrefix) || isLocal
             ? route.endpoint
             : settings.endpoint
         var typed: [OpenRouterHTTPClient.ChatRequest.Message] = []
@@ -104,8 +106,11 @@ final class OpenRouterLLMProvider {
             return try Self.decodeContent(from: aggregated, dictationInput: sentText)
         } catch {
             let elapsed = Date().timeIntervalSince(startTime)
-            os_log("LLM request failed after %.2fs: %{public}@", log: OpenRouterLLMProvider.log, type: .error, elapsed, error.localizedDescription)
-            throw error
+            let reported = isLocal
+                ? LocalLLMServer.readable(error, base: LocalLLMServer.baseURL())
+                : error
+            os_log("LLM request failed after %.2fs: %{public}@", log: OpenRouterLLMProvider.log, type: .error, elapsed, reported.localizedDescription)
+            throw reported
         }
     }
 
@@ -138,7 +143,7 @@ final class OpenRouterLLMProvider {
     /// The gateway-dependent request fields, as one pure decision so it is testable.
     /// Vercel AI Gateway speaks the same OpenAI-compatible protocol with the same
     /// `provider/model` IDs, but OpenRouter's `provider.sort` routing and `reasoning`
-    /// objects are not part of its schema, so both are omitted there.
+    /// objects are not part of its schema, so both are omitted there, and for a local server.
     /// Routing: "auto" (default) sends no provider preference on OpenRouter either.
     static func gatewayRequestOptions(
         endpoint: URL,
@@ -146,7 +151,8 @@ final class OpenRouterLLMProvider {
         reasoningMode: OpenRouterReasoningMode
     ) -> (provider: OpenRouterHTTPClient.ChatRequest.ProviderOptions?,
           reasoning: OpenRouterHTTPClient.ChatRequest.ReasoningOptions?) {
-        guard endpoint.host != "ai-gateway.vercel.sh" else { return (nil, nil) }
+        guard endpoint.host != "ai-gateway.vercel.sh",
+              !LocalLLMServer.isLocalServer(endpoint) else { return (nil, nil) }
         let provider: OpenRouterHTTPClient.ChatRequest.ProviderOptions?
         switch routingPref.lowercased() {
         case "throughput", "latency":

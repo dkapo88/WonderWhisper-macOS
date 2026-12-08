@@ -31,6 +31,14 @@ struct OpenRouterHTTPClient {
         return "Bearer \(key)"
     }
 
+    /// Key and app headers; a local model server gets neither.
+    private func setGatewayHeaders(on req: inout URLRequest, for url: URL) throws {
+        guard !LocalLLMServer.isLocalServer(url) else { return }
+        req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
+        req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
+        req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
+    }
+
     // Fetch full model information from OpenRouter
     func fetchModels() async throws -> [OpenRouterModel] {
         var req = URLRequest(url: AppConfig.openrouterModels, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
@@ -245,9 +253,7 @@ struct OpenRouterHTTPClient {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
-        req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
-        req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
+        try setGatewayHeaders(on: &req, for: url)
         req.httpBody = body
         let (data, resp) = try await (customSession ?? Self.session).data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -298,9 +304,7 @@ struct OpenRouterHTTPClient {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        req.setValue(try authHeader(), forHTTPHeaderField: "Authorization")
-        req.setValue(AppConfig.openrouterTitle, forHTTPHeaderField: "X-Title")
-        req.setValue(AppConfig.openrouterReferer, forHTTPHeaderField: "Referer")
+        try setGatewayHeaders(on: &req, for: url)
         req.httpBody = body
         let (bytes, resp) = try await (customSession ?? Self.session).bytes(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {

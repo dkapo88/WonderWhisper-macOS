@@ -168,6 +168,11 @@ struct AppConfig {
     /// Endpoint, Keychain alias, and the on-the-wire model ID for one stored model string.
     static func llmRoute(for model: String)
         -> (endpoint: URL, keyAlias: String, requestModel: String) {
+        if model.hasPrefix(LocalLLMServer.modelPrefix) {
+            return (LocalLLMServer.chatCompletions(),
+                    LocalLLMServer.keyAlias,
+                    String(model.dropFirst(LocalLLMServer.modelPrefix.count)))
+        }
         if model.hasPrefix(vercelModelPrefix) {
             return (vercelGatewayChatCompletions,
                     vercelGatewayAPIKeyAlias,
