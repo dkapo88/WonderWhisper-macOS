@@ -32,7 +32,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--routes all|offline,soniox-dictation,groq,xai-batch,xai-streaming,openrouter,parakeet-local,qwen-local,meeting-soniox,meeting-grok,meeting-parakeet,meeting-soniox-async] [--runs N] [--out DIR] [--no-models]"
+      echo "Usage: $0 [--routes all|offline,soniox-dictation,groq,xai-batch,xai-streaming,openrouter,parakeet-local,qwen-local,cohere-nano-local,meeting-soniox,meeting-grok,meeting-parakeet,meeting-soniox-async] [--runs N] [--out DIR] [--no-models]"
       exit 0
       ;;
     *)

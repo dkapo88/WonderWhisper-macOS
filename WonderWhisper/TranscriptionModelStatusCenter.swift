@@ -27,6 +27,7 @@ final class TranscriptionModelStatusCenter: ObservableObject {
   @Published private(set) var downloadFailures: [LocalTranscriptionModel: String] = [:]
   @Published private(set) var parakeetRuntime = ParakeetRuntimeSnapshot()
   @Published private(set) var qwenRuntime = QwenRuntimeSnapshot()
+  @Published private(set) var cohereNanoRuntime = CohereNanoRuntimeSnapshot()
   /// Bumped when files may have changed on disk, so views re-read presence.
   @Published private(set) var diskRevision = 0
 
@@ -62,7 +63,8 @@ final class TranscriptionModelStatusCenter: ObservableObject {
       download: downloads[model],
       downloadFailure: downloadFailures[model],
       runtime: visibleRuntime(for: model),
-      qwen: visibleQwenRuntime
+      qwen: visibleQwenRuntime,
+      cohereNano: cohereNanoRuntime
     )
   }
 
@@ -118,6 +120,13 @@ final class TranscriptionModelStatusCenter: ObservableObject {
     if snapshot.loaded || loadedSinceFailure { downloadFailures[.qwen] = nil }
   }
 
+  /// What the shared Cohere Nano provider reports (read while Settings shows it).
+  func apply(_ snapshot: CohereNanoRuntimeSnapshot) {
+    guard snapshot != cohereNanoRuntime else { return }
+    cohereNanoRuntime = snapshot
+    if snapshot.loaded { downloadFailures[.cohereNano] = nil }
+  }
+
   func refreshDisk() { diskRevision += 1 }
 
   // MARK: - Downloads
@@ -170,6 +179,7 @@ final class TranscriptionModelStatusCenter: ObservableObject {
     switch model {
     case .parakeet(let kind): failureMaskedThrough[kind] = parakeetRuntime.sequence
     case .qwen: qwenFailureMaskedThrough = qwenRuntime.loadsStarted
+    case .cohereNano: cohereNanoRuntime.failure = nil
     }
     onDownloadFinished?(model)
   }
@@ -180,6 +190,7 @@ final class TranscriptionModelStatusCenter: ObservableObject {
     switch model {
     case .parakeet: return ParakeetManager.isLinked
     case .qwen: return QwenASRManager.isLinked
+    case .cohereNano: return CohereNanoTranscriptionProvider.isLinked
     }
   }
 
@@ -192,6 +203,7 @@ final class TranscriptionModelStatusCenter: ObservableObject {
     switch model {
     case .parakeet(let kind): return ParakeetManager.modelsPresent(for: kind)
     case .qwen: return QwenASRManager.modelsPresent()
+    case .cohereNano: return CohereNanoTranscriptionProvider.modelsPresent()
     }
   }
 
@@ -224,6 +236,12 @@ final class TranscriptionModelStatusCenter: ObservableObject {
       #else
       throw QwenASRError.frameworkMissing
       #endif
+    case .cohereNano:
+      if force, FileManager.default.fileExists(atPath: CohereNanoTranscriptionProvider.modelDirectory.path) {
+        // Files that are present but fail to load: move them to the Bin and fetch again.
+        try FileManager.default.trashItem(at: CohereNanoTranscriptionProvider.modelDirectory, resultingItemURL: nil)
+      }
+      try await CohereNanoTranscriptionProvider.download(progress: progress)
     }
   }
 

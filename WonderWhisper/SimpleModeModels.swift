@@ -105,6 +105,7 @@ enum CodexHotkey {
 enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
   case parakeetLocal
   case qwenLocal
+  case cohereNanoLocal
   case groqStreaming
   case sonioxStreaming
   case openRouterTranscription
@@ -117,6 +118,7 @@ enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
     switch self {
     case .parakeetLocal: return "Parakeet (On-device)"
     case .qwenLocal: return "Qwen3-ASR 0.6B (On-device)"
+    case .cohereNanoLocal: return "Cohere Transcribe 2 Nano (On-device)"
     case .groqStreaming: return "Groq Whisper Turbo (Cloud)"
     case .sonioxStreaming: return "Soniox V6 (Real-time Cloud)"
     case .openRouterTranscription: return "OpenRouter Voice (Cloud)"
@@ -131,6 +133,9 @@ enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
       return "Runs fully on your Mac for the lowest latency and maximum privacy."
     case .qwenLocal:
       return "On-device Qwen3-ASR 0.6B via MLX. Offline file transcription after you stop; no live stream."
+    case .cohereNanoLocal:
+      return "On-device Cohere Transcribe 2 Nano (450M) on the Neural Engine. 14 languages with "
+        + "auto-detect. Offline after you stop; no live preview or vocabulary boosting."
     case .groqStreaming:
       return "Uploads finalized audio to Groq Whisper Large V3 Turbo for reliable cloud transcription."
     case .sonioxStreaming:
@@ -148,6 +153,7 @@ enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
     switch self {
     case .parakeetLocal: return "parakeet-local"
     case .qwenLocal: return "qwen-local"
+    case .cohereNanoLocal: return CohereNanoTranscriptionProvider.transcriptionModel
     case .groqStreaming: return "groq-streaming"
     case .sonioxStreaming: return "soniox-streaming"
     case .openRouterTranscription: return "openrouter-transcription"
@@ -167,6 +173,7 @@ enum SimpleVoiceEngine: String, CaseIterable, Identifiable, Codable {
   var isAvailable: Bool {
     switch self {
     case .qwenLocal: return QwenASRManager.isRuntimeAvailable
+    case .cohereNanoLocal: return CohereNanoTranscriptionProvider.isLinked
     default: return true
     }
   }

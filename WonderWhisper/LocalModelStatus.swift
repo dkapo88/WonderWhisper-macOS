@@ -4,11 +4,13 @@ import Foundation
 enum LocalTranscriptionModel: Hashable, Sendable {
   case parakeet(ParakeetModelKind)
   case qwen
+  case cohereNano
 
   var displayName: String {
     switch self {
     case .parakeet(let kind): return kind.shortName
     case .qwen: return "Qwen3-ASR"
+    case .cohereNano: return "Cohere Nano"
     }
   }
 }
@@ -78,7 +80,8 @@ enum LocalModelStatus: Equatable {
     download: TranscriptionModelStatusCenter.DownloadOperation?,
     downloadFailure: String?,
     runtime: ParakeetRuntimeSnapshot,
-    qwen: QwenRuntimeSnapshot = QwenRuntimeSnapshot()
+    qwen: QwenRuntimeSnapshot = QwenRuntimeSnapshot(),
+    cohereNano: CohereNanoRuntimeSnapshot = CohereNanoRuntimeSnapshot()
   ) -> LocalModelStatus {
     guard isLinked else { return .frameworkMissing }
     if let unsupportedReason { return .unsupported(unsupportedReason) }
@@ -96,6 +99,12 @@ enum LocalModelStatus: Equatable {
       if qwen.loaded { return .ready }
       if let downloadFailure { return .downloadFailed(downloadFailure) }
       if case .unhealthy(let reason) = qwen.health { return .loadFailed(reason) }
+    case .cohereNano:
+      // Loads on the shared Nano provider when you dictate and unloads when idle.
+      if cohereNano.loading { return .loading }
+      if cohereNano.loaded { return .ready }
+      if let downloadFailure { return .downloadFailed(downloadFailure) }
+      if let failure = cohereNano.failure, filesPresent { return .loadFailed(failure) }
     }
     return filesPresent ? .downloaded : .notDownloaded
   }
