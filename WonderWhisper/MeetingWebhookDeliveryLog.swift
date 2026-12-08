@@ -21,12 +21,7 @@ actor MeetingWebhookDeliveryLog {
   /// Loads the log. Records left `sending` or `retrying` by a previous run are marked
   /// `failed` (and saved that way) so nothing hangs silently.
   func load(now: Date = Date()) -> [MeetingWebhookDeliveryRecord] {
-    guard let data = try? Data(contentsOf: fileURL) else { return [] }
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
-    guard let stored = try? decoder.decode([MeetingWebhookDeliveryRecord].self, from: data) else {
-      return []
-    }
+    guard let stored = Self.readRecords(at: fileURL) else { return [] }
     let recovered = Self.markingInterrupted(stored, now: now)
     let capped = Array(recovered.prefix(Self.maximumRecords))
     if capped != stored {
@@ -39,11 +34,15 @@ actor MeetingWebhookDeliveryLog {
   /// ordering counter before any send is enqueued. Nil when there is no readable log or no
   /// record carries one.
   nonisolated func highestPersistedSendOrder() -> Double? {
-    guard let data = try? Data(contentsOf: fileURL) else { return nil }
+    Self.readRecords(at: fileURL)?.compactMap(\.sendOrder).max()
+  }
+
+  /// The records saved at `url`, nil when the file is missing or unreadable.
+  private static func readRecords(at url: URL) -> [MeetingWebhookDeliveryRecord]? {
+    guard let data = try? Data(contentsOf: url) else { return nil }
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
-    let records = try? decoder.decode([MeetingWebhookDeliveryRecord].self, from: data)
-    return records?.compactMap(\.sendOrder).max()
+    return try? decoder.decode([MeetingWebhookDeliveryRecord].self, from: data)
   }
 
   /// Saves a snapshot. Snapshots are numbered by the caller so a stale one that arrives late
