@@ -8,8 +8,9 @@ in [spec.md](spec.md).
 | Choice | Rejected | Why |
 |---|---|---|
 | Restart only the ScreenCaptureKit stream on a stop that is not the user's or a permission's, 5 tries over about 9 s | Stop the meeting on any stream error | Device and route changes can end the stream while the meeting goes on; the tap, writers and timeline keep running. |
-| Backoff resets only after a stream ran 8 s | Reset on every successful restart | A broken microphone that starts then fails at once cannot loop fast. |
-| One restart per microphone stall (6 s without buffers), never stopping the meeting | No stall check, or treat a stall like an error | Buffers flow even in silence or mute, so a stall is real; but it is unverified on hardware, so it must not end a meeting. |
+| The restart budget resets only when the installed stream delivers a microphone buffer | Reset after a successful start, or after some uptime | A stream that starts but never delivers cannot renew its own budget. |
+| One run token, changed by start and stop; recovery, wakes, replacement starts, stream errors, stall checks and buffers act only while their token is current and only for the installed stream | Per-case flags for stale recoveries and streams | Three rounds of review found stale-run cases one at a time; one rule covers them all. |
+| A microphone stall (6 s without buffers) is recovered like a stream error, and running out of attempts ends the meeting with what was recorded saved | No stall check, or retry forever | Buffers flow even in silence or mute, so five failed restarts mean the microphone is not recording; saying so beats recording nothing. |
 
 ## 2026-12-08: Meeting call audio survives output changes (issue #97)
 
