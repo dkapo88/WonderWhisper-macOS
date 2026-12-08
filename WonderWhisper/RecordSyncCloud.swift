@@ -6,10 +6,13 @@ import Foundation
 protocol RecordSyncCloud: Sendable {
   /// False when iCloud Drive is off or signed out; the sync pass then does nothing.
   var isAvailable: Bool { get }
-  /// Every record file that is on this Mac, with its modification date. Files iCloud has not
-  /// downloaded yet are requested and left out until a later pass.
+  /// Every record file, with its modification date. A file iCloud has not downloaded yet is
+  /// requested and listed with `.distantPast`: it exists, but can't be read this pass.
   func list() throws -> [String: Date]
-  func read(_ name: String) throws -> Data
+  /// The current file first, then any unresolved iCloud conflict versions of it.
+  func read(_ name: String) throws -> [Data]
+  /// Drops the conflict versions, once the merged winner is the current file.
+  func resolveConflicts(_ name: String)
   /// Returns the written file's modification date, so the next pass doesn't read it back.
   func write(_ data: Data, to name: String) throws -> Date
   func remove(_ name: String) throws
@@ -40,6 +43,7 @@ struct RecordSyncFolder: RecordSyncCloud {
       if name.hasPrefix("."), name.hasSuffix(".icloud") {
         let real = String(name.dropFirst().dropLast(".icloud".count))
         try? fileManager.startDownloadingUbiquitousItem(at: directory.appendingPathComponent(real))
+        if real.hasSuffix(".\(Self.fileExtension)") { files[real] = .distantPast }
         continue
       }
       guard url.pathExtension == Self.fileExtension else { continue }
@@ -49,7 +53,7 @@ struct RecordSyncFolder: RecordSyncCloud {
     return files
   }
 
-  func read(_ name: String) throws -> Data {
+  func read(_ name: String) throws -> [Data] {
     let url = directory.appendingPathComponent(name)
     var data: Data?
     var failure: Error?
@@ -57,14 +61,17 @@ struct RecordSyncFolder: RecordSyncCloud {
     NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordination) { url in
       do { data = try Data(contentsOf: url) } catch { failure = error }
     }
-    // Two Macs writing one record at once leaves conflict versions. The pass is last-writer-wins
-    // on content, so a losing Mac simply writes again; drop the versions so they don't pile up.
-    if let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: url), !versions.isEmpty {
-      versions.forEach { $0.isResolved = true }
-      try? NSFileVersion.removeOtherVersionsOfItem(at: url)
-    }
     if let error = coordination ?? failure { throw error }
-    return data ?? Data()
+    // Two Macs writing one record at once leave conflict versions; the engine merges them.
+    let conflicts = (NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? [])
+      .compactMap { try? Data(contentsOf: $0.url) }
+    return [data ?? Data()] + conflicts
+  }
+
+  func resolveConflicts(_ name: String) {
+    let url = directory.appendingPathComponent(name)
+    NSFileVersion.unresolvedConflictVersionsOfItem(at: url)?.forEach { $0.isResolved = true }
+    try? NSFileVersion.removeOtherVersionsOfItem(at: url)
   }
 
   func write(_ data: Data, to name: String) throws -> Date {

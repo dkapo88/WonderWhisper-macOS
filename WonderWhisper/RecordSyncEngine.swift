@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// This Mac's copy of one synced kind (history entries or meetings). Dates are the local
 /// modification dates the engine compares against the cloud (last writer wins).
@@ -11,8 +12,9 @@ protocol RecordSyncLocal: Sendable {
   /// The record as it should travel (text only), or nil when it can't sync right now.
   func read(_ id: UUID) async -> Record?
   /// Applies a record from another Mac, leaving its local modification date at `modifiedAt`.
-  /// Returns false when the record is busy here; it is retried next pass.
-  func write(_ record: Record, id: UUID, modifiedAt: Date) async -> Bool
+  /// Returns false, to be retried next pass, when the record is busy here or no longer has the
+  /// local date `expected` (nil: absent) the decision was made on.
+  func write(_ record: Record, id: UUID, modifiedAt: Date, expected: Date?) async -> Bool
   /// Removes a record another Mac deleted. Returns false when busy.
   func remove(_ id: UUID) async -> Bool
 }
@@ -92,9 +94,10 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       return summary
     }
     defer { saveState() }
-    var fetched = try refreshCloud()
+    var (fetched, downloading) = try refreshCloud()
 
     for (key, deletedAt) in state.pendingDeletes {
+      if Task.isCancelled { break }
       guard let id = UUID(uuidString: key) else { continue }
       if state.cloud[key]?.deleted != true {
         let tombstone = RecordSyncEnvelope<Local.Record>(
@@ -114,7 +117,9 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
 
     let inWindow = await window(localDates)
     let ids = Set(localDates.keys).union(state.cloud.keys.compactMap(UUID.init(uuidString:)))
-    for id in ids {
+    for id in ids where !downloading.contains(id) {
+      // Turned off mid-pass: stop here; every step so far is already consistent.
+      if Task.isCancelled { break }
       let key = id.uuidString
       let localDate = localDates[id]
       let cloudEntry = state.cloud[key]
@@ -139,7 +144,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
         if localDate.timeIntervalSince(cloudEntry.modifiedAt) > Self.tolerance {
           await upload(id, modifiedAt: localDate, summary: &summary)
         } else if cloudEntry.modifiedAt.timeIntervalSince(localDate) > Self.tolerance {
-          await download(id, entry: cloudEntry, fetched: &fetched, summary: &summary)
+          await download(id, entry: cloudEntry, expected: localDate, fetched: &fetched,
+                         summary: &summary)
         } else {
           state.known[key] = cloudEntry.modifiedAt
         }
@@ -151,7 +157,8 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
         await upload(id, modifiedAt: localDate, summary: &summary)
       case let (nil, cloudEntry?):
         if state.known[key] == nil {
-          await download(id, entry: cloudEntry, fetched: &fetched, summary: &summary)
+          await download(id, entry: cloudEntry, expected: nil, fetched: &fetched,
+                         summary: &summary)
         }
       case (nil, nil):
         state.known.removeValue(forKey: key)
@@ -166,27 +173,50 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     return summary
   }
 
-  /// Re-reads cloud files whose modification date changed since the last pass.
-  private func refreshCloud() throws -> [UUID: RecordSyncEnvelope<Local.Record>] {
+  /// Re-reads cloud files whose modification date changed since the last pass, merging any
+  /// iCloud conflict versions. Also returns the ids whose file iCloud hasn't downloaded yet:
+  /// they keep their cached state and are left alone until it arrives.
+  private func refreshCloud() throws -> ([UUID: RecordSyncEnvelope<Local.Record>], Set<UUID>) {
     let files = try cloud.list()
     var fetched: [UUID: RecordSyncEnvelope<Local.Record>] = [:]
+    var downloading: Set<UUID> = []
     var present: Set<String> = []
     for (name, fileDate) in files {
       guard let id = Self.id(fromFileName: name) else { continue }
       let key = id.uuidString
       present.insert(key)
-      if state.cloud[key]?.fileDate == fileDate { continue }
-      guard let data = try? cloud.read(name),
-            let envelope = try? Self.decode(data), envelope.id == id else { continue }
-      fetched[id] = envelope
-      state.cloud[key] = .init(
-        fileDate: fileDate, modifiedAt: envelope.modifiedAt, deleted: envelope.deleted
-      )
+      if fileDate == .distantPast { downloading.insert(id) }
+      if fileDate == .distantPast || state.cloud[key]?.fileDate == fileDate { continue }
+      let versions = ((try? cloud.read(name)) ?? []).compactMap { try? Self.decode($0) }
+        .filter { $0.id == id }
+      guard let winner = Self.winner(versions) else {
+        Logger(subsystem: AppConfig.bundleIdentifier, category: "RecordSync")
+          .error("Skipped unreadable cloud record \(name, privacy: .public)")
+        continue
+      }
+      var date = fileDate
+      if versions.count > 1 {
+        // Make the winner the current file before dropping the losing versions.
+        if winner.modifiedAt != versions[0].modifiedAt || winner.deleted != versions[0].deleted {
+          guard let written = try? cloud.write(Self.encode(winner), to: name) else { continue }
+          date = written
+        }
+        cloud.resolveConflicts(name)
+      }
+      fetched[id] = winner
+      state.cloud[key] = .init(fileDate: date, modifiedAt: winner.modifiedAt, deleted: winner.deleted)
     }
     for key in state.cloud.keys where !present.contains(key) {
       state.cloud.removeValue(forKey: key)
     }
-    return fetched
+    return (fetched, downloading)
+  }
+
+  /// A tombstone beats any edit, whatever the clocks say; otherwise the newest edit wins.
+  static func winner(
+    _ versions: [RecordSyncEnvelope<Local.Record>]
+  ) -> RecordSyncEnvelope<Local.Record>? {
+    versions.first(where: \.deleted) ?? versions.max { $0.modifiedAt < $1.modifiedAt }
   }
 
   private func window(_ localDates: [UUID: Date]) async -> Set<UUID> {
@@ -218,14 +248,16 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
   private func download(
     _ id: UUID,
     entry: RecordSyncState.CloudEntry,
+    expected: Date?,
     fetched: inout [UUID: RecordSyncEnvelope<Local.Record>],
     summary: inout RecordSyncSummary
   ) async {
     if fetched[id] == nil {
-      fetched[id] = (try? cloud.read(Self.fileName(id))).flatMap { try? Self.decode($0) }
+      fetched[id] = (try? cloud.read(Self.fileName(id)))?.first.flatMap { try? Self.decode($0) }
     }
     guard let record = fetched[id]?.record else { return }
-    guard await local.write(record, id: id, modifiedAt: entry.modifiedAt) else { return }
+    guard await local.write(record, id: id, modifiedAt: entry.modifiedAt, expected: expected)
+    else { return }
     state.known[id.uuidString] = entry.modifiedAt
     summary.downloaded += 1
   }

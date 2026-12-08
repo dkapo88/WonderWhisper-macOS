@@ -80,6 +80,7 @@ struct SettingsSyncSection: View {
     } header: {
       Text("iCloud")
     }
+    .onAppear { records.refreshAvailability() }
     .alert(
       "iCloud already has WonderWhisper settings",
       isPresented: choiceBinding

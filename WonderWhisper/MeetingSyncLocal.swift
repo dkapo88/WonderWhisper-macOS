@@ -12,14 +12,17 @@ struct MeetingSyncLocal: RecordSyncLocal {
     guard let ids = await coordinator.syncSessionIDs else { return nil }
     var dates: [UUID: Date] = [:]
     for id in ids {
-      let folder = meetingsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
-      let modified = ["manifest.json", "manual-notes.md"].compactMap {
-        try? folder.appendingPathComponent($0)
-          .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-      }
-      if let date = modified.max() { dates[id] = date }
+      if let date = localDate(id) { dates[id] = date }
     }
     return dates
+  }
+
+  private func localDate(_ id: UUID) -> Date? {
+    let folder = meetingsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+    return ["manifest.json", "manual-notes.md"].compactMap {
+      try? folder.appendingPathComponent($0)
+        .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }.max()
   }
 
   func windowLimit() async -> Int? { nil }
@@ -31,8 +34,10 @@ struct MeetingSyncLocal: RecordSyncLocal {
     return session
   }
 
-  func write(_ record: MeetingSession, id: UUID, modifiedAt: Date) async -> Bool {
-    guard record.id == id else { return false }
+  func write(
+    _ record: MeetingSession, id: UUID, modifiedAt: Date, expected: Date?
+  ) async -> Bool {
+    guard record.id == id, HistorySyncLocal.matches(localDate(id), expected) else { return false }
     return await coordinator.applySyncedSession(record, modifiedAt: modifiedAt)
   }
 

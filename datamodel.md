@@ -920,7 +920,12 @@ modification date of the writer (history: `entries/<uuid>.json`; meetings: the l
 `manifest.json` and `manual-notes.md`). Applying a received record keeps this Mac's own audio
 fields and sets the local files' modification date to `modifiedAt`.
 
-Rules: newer `modifiedAt` wins per record; a tombstone always wins. History syncs only the newest
+Rules: newer `modifiedAt` wins per record; a tombstone always wins, also against unresolved
+iCloud conflict versions of a file (the winner is written as the current file before the other
+versions are resolved). A file iCloud has not downloaded yet (`.<uuid>.lzfse.icloud`) is left
+alone, cached state included, until it arrives. A download is skipped and retried when the local
+file changed during the pass. A meeting with a transcript but no local audio (recorded on another
+Mac) can't be resumed on this Mac. History syncs only the newest
 `history.maxEntries` records over local and cloud together; cloud files outside that window are
 removed, and a record this Mac once had but removed without a user delete (retention) is never
 downloaded again; a record removed from the cloud (trimmed by another Mac) is not uploaded again

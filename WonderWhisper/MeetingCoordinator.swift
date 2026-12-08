@@ -523,6 +523,7 @@ final class MeetingCoordinator: ObservableObject {
 
   func canResumeMeeting(_ session: MeetingSession) -> Bool {
     MeetingResumePlan.canResume(session)
+      && !Self.audioIsOnAnotherMac(session)
       && session.pendingDiscard == nil
       && activeSessionID == nil
       && !isLoadingSessions
@@ -2964,6 +2965,12 @@ extension MeetingCoordinator {
 // MARK: - iCloud history and meeting sync
 
 extension MeetingCoordinator {
+  /// A transcript without local audio: synced from the Mac that recorded it. Resuming here would
+  /// recover only the new audio and replace the transcript with it.
+  nonisolated static func audioIsOnAnotherMac(_ session: MeetingSession) -> Bool {
+    session.audioFiles.isEmpty && !session.transcriptTokens.isEmpty
+  }
+
   /// Every meeting id, or nil until the saved meetings have loaded.
   var syncSessionIDs: [UUID]? {
     isLoadingSessions ? nil : sessions.map(\.id)

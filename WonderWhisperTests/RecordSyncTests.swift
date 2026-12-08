@@ -17,20 +17,45 @@ struct RecordSyncTests {
     private var tick = 0.0
     var available = true
     var writesBeforeFailure: Int?
+    /// Files iCloud hasn't downloaded to this Mac: listed, but unreadable.
+    var evicted: Set<String> = []
+    /// Unresolved conflict versions per file.
+    var conflicts: [String: [Data]] = [:]
 
     var isAvailable: Bool { lock.withLock { available } }
     var names: Set<String> { lock.withLock { Set(files.keys) } }
 
     func list() throws -> [String: Date] {
-      lock.withLock { files.mapValues(\.date) }
-    }
-
-    func read(_ name: String) throws -> Data {
-      try lock.withLock {
-        guard let file = files[name] else { throw CocoaError(.fileNoSuchFile) }
-        return file.data
+      lock.withLock {
+        var listed = files.mapValues(\.date)
+        for name in evicted where listed[name] != nil { listed[name] = .distantPast }
+        return listed
       }
     }
+
+    func read(_ name: String) throws -> [Data] {
+      try lock.withLock {
+        guard let file = files[name], !evicted.contains(name) else {
+          throw CocoaError(.fileNoSuchFile)
+        }
+        return [file.data] + (conflicts[name] ?? [])
+      }
+    }
+
+    func resolveConflicts(_ name: String) {
+      lock.withLock { _ = conflicts.removeValue(forKey: name) }
+    }
+
+    /// Stands in for iCloud keeping both of two simultaneous writes.
+    func addConflict(_ name: String, _ data: Data) {
+      lock.withLock {
+        conflicts[name, default: []].append(data)
+        tick += 1
+        files[name]?.date = Date(timeIntervalSince1970: tick)
+      }
+    }
+
+    func current(_ name: String) -> Data? { lock.withLock { files[name]?.data } }
 
     func write(_ data: Data, to name: String) throws -> Date {
       try lock.withLock {
@@ -56,6 +81,8 @@ struct RecordSyncTests {
     private var records: [UUID: (note: Note, date: Date)] = [:]
     var busy: Set<UUID> = []
     var limit: Int?
+    /// Runs inside `write` before its check, standing in for a local edit landing mid-pass.
+    var beforeWrite: (() -> Void)?
 
     var notes: [UUID: String] { lock.withLock { records.mapValues(\.note.text) } }
 
@@ -71,9 +98,10 @@ struct RecordSyncTests {
     func windowLimit() async -> Int? { lock.withLock { limit } }
     func read(_ id: UUID) async -> Note? { lock.withLock { records[id]?.note } }
 
-    func write(_ record: Note, id: UUID, modifiedAt: Date) async -> Bool {
-      lock.withLock {
-        guard !busy.contains(id) else { return false }
+    func write(_ record: Note, id: UUID, modifiedAt: Date, expected: Date?) async -> Bool {
+      beforeWrite?()
+      return lock.withLock {
+        guard !busy.contains(id), records[id]?.date == expected else { return false }
         records[id] = (record, modifiedAt)
         return true
       }
@@ -281,6 +309,125 @@ struct RecordSyncTests {
     #expect(macB.notes[id] == "from A")
   }
 
+  private func envelope(_ id: UUID, _ text: String?, at seconds: TimeInterval) throws -> Data {
+    try RecordSyncEngine<FakeMac>.encode(RecordSyncEnvelope(
+      id: id, modifiedAt: Date(timeIntervalSince1970: seconds), deleted: text == nil,
+      record: text.map(Note.init)
+    ))
+  }
+
+  @Test func conflictVersionsMergeWithTombstonesWinning() async throws {
+    let cloud = FakeCloud()
+    let macA = FakeMac(), macB = FakeMac()
+    let edited = UUID(), deleted = UUID()
+    macA.put(edited, "first", at: 100)
+    macA.put(deleted, "doomed", at: 100)
+    let syncA = engine(macA, cloud), syncB = engine(macB, cloud)
+    _ = try await syncA.sync()
+    _ = try await syncB.sync()
+
+    // iCloud kept both of two simultaneous writes: the newer edit sits in a conflict version,
+    // and a delete loses the race for the current file to a later edit.
+    let editedName = RecordSyncEngine<FakeMac>.fileName(edited)
+    let deletedName = RecordSyncEngine<FakeMac>.fileName(deleted)
+    cloud.addConflict(editedName, try envelope(edited, "newer edit", at: 300))
+    _ = try cloud.write(try envelope(deleted, "edited after", at: 400), to: deletedName)
+    cloud.addConflict(deletedName, try envelope(deleted, nil, at: 200))
+
+    _ = try await syncA.sync()
+    _ = try await syncB.sync()
+    #expect(macA.notes == [edited: "newer edit"])
+    #expect(macB.notes == [edited: "newer edit"])
+    #expect(cloud.conflicts.isEmpty)
+    // The tombstone is now the current file, so a new Mac never sees the record.
+    let fresh = FakeMac()
+    _ = try await engine(fresh, cloud).sync()
+    #expect(fresh.notes == [edited: "newer edit"])
+  }
+
+  @Test func skewedClocksCanOnlyReorderEdits() async throws {
+    // Mac A's clock runs ten minutes ahead.
+    let cloud = FakeCloud()
+    let macA = FakeMac(), macB = FakeMac()
+    let shared = UUID(), deleted = UUID()
+    macA.put(shared, "original", at: 1_000)
+    macA.put(deleted, "to delete", at: 1_000)
+    let syncA = engine(macA, cloud), syncB = engine(macB, cloud)
+    _ = try await syncA.sync()
+    _ = try await syncB.sync()
+
+    macA.put(shared, "earlier edit on A (fast clock)", at: 1_000 + 600 + 10)
+    macB.put(shared, "later edit on B", at: 1_000 + 60)
+    macA.put(deleted, "late edit on A (fast clock)", at: 1_000 + 600 + 20)
+    macB.drop(deleted)
+    await syncB.noteDeleted(deleted, at: Date(timeIntervalSince1970: 1_000 + 30))
+    for _ in 0..<2 {
+      _ = try await syncB.sync()
+      _ = try await syncA.sync()
+    }
+    // Worst case: one edit loses to another. Nothing vanishes and the delete holds.
+    #expect(macA.notes == [shared: "earlier edit on A (fast clock)"])
+    #expect(macB.notes == macA.notes)
+  }
+
+  @Test func evictedCloudFilesAreNeverTreatedAsDeleted() async throws {
+    let cloud = FakeCloud()
+    let macA = FakeMac(), macB = FakeMac()
+    let id = UUID()
+    macA.put(id, "shared", at: 100)
+    let syncA = engine(macA, cloud), syncB = engine(macB, cloud)
+    _ = try await syncA.sync()
+    _ = try await syncB.sync()
+
+    macB.drop(id)
+    await syncB.noteDeleted(id, at: Date(timeIntervalSince1970: 150))
+    _ = try await syncB.sync()
+    // A has an offline edit, and its copy of the cloud file is still downloading.
+    let name = RecordSyncEngine<FakeMac>.fileName(id)
+    cloud.evicted = [name]
+    macA.put(id, "offline edit", at: 200)
+    let waiting = try await syncA.sync()
+    #expect(waiting.uploaded == 0)
+    cloud.evicted = []
+    _ = try await syncA.sync()
+    #expect(macA.notes.isEmpty)
+    _ = try await syncB.sync()
+    #expect(macB.notes.isEmpty)
+  }
+
+  @Test func aLocalEditDuringThePassIsNotOverwritten() async throws {
+    let cloud = FakeCloud()
+    let macA = FakeMac(), macB = FakeMac()
+    let id = UUID()
+    macA.put(id, "original", at: 100)
+    let syncA = engine(macA, cloud), syncB = engine(macB, cloud)
+    _ = try await syncA.sync()
+    _ = try await syncB.sync()
+    macB.put(id, "cloud edit", at: 150)
+    _ = try await syncB.sync()
+
+    macA.beforeWrite = { macA.put(id, "local edit mid-pass", at: 200) }
+    #expect(try await syncA.sync().downloaded == 0) // skipped, not marked synced
+    macA.beforeWrite = nil
+    _ = try await syncA.sync()
+    _ = try await syncB.sync()
+    #expect(macA.notes[id] == "local edit mid-pass")
+    #expect(macB.notes[id] == "local edit mid-pass")
+  }
+
+  @Test func aCancelledPassWritesNothing() async throws {
+    let cloud = FakeCloud()
+    let mac = FakeMac()
+    mac.put(UUID(), "private", at: 100)
+    let sync = engine(mac, cloud)
+    let task = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try await sync.sync()
+    }
+    _ = try await task.value
+    #expect(cloud.names.isEmpty)
+  }
+
   // MARK: - File adapters
 
   private func temporaryDirectory() throws -> URL {
@@ -344,7 +491,9 @@ struct RecordSyncTests {
     // An edit made on B comes back to A, which keeps its own audio.
     var edited = received
     edited.output = "edited on B"
-    _ = await macB.write(edited, id: id, modifiedAt: Date().addingTimeInterval(60))
+    let before = try #require(await macB.list())[id]
+    #expect(await macB.write(edited, id: id, modifiedAt: Date().addingTimeInterval(60),
+                             expected: before))
     _ = try await syncB.sync()
     _ = try await syncA.sync()
     let rawA = try JSONDecoder().decode(HistoryEntry.self, from: Data(contentsOf: macA
@@ -369,10 +518,12 @@ struct RecordSyncTests {
     _ = try folder.write(Data("x".utf8), to: "A.lzfse")
     try Data().write(to: folder.directory.appendingPathComponent(".B.lzfse.icloud"))
     try Data().write(to: folder.directory.appendingPathComponent("notes.txt"))
-    #expect(Set(try folder.list().keys) == ["A.lzfse"])
-    #expect(try folder.read("A.lzfse") == Data("x".utf8))
+    let listed = try folder.list()
+    #expect(Set(listed.keys) == ["A.lzfse", "B.lzfse"])
+    #expect(listed["B.lzfse"] == .distantPast) // still downloading, not deleted
+    #expect(try folder.read("A.lzfse") == [Data("x".utf8)])
     try folder.remove("A.lzfse")
-    #expect(try folder.list().isEmpty)
+    #expect(Set(try folder.list().keys) == ["B.lzfse"])
     let signedOut = RecordSyncFolder(
       directory: root.appendingPathComponent("missing/History"),
       iCloudRoot: root.appendingPathComponent("missing")
@@ -430,6 +581,11 @@ struct RecordSyncTests {
     #expect(received.manualNotesMarkdown == "made-up notes")
     #expect(received.transcriptTokens.map(\.text) == ["made-up words"])
     #expect(received.audioFiles.isEmpty)
+    // Its audio is on A: resuming here would replace the transcript, so it can't be resumed.
+    #expect(MeetingCoordinator.audioIsOnAnotherMac(received))
+    #expect(!coordinatorB.canResumeMeeting(received))
+    let local = try #require(coordinatorA.sessions.first { $0.id == meeting.id })
+    #expect(!MeetingCoordinator.audioIsOnAnotherMac(local))
     // After a relaunch B still has it, notes included.
     let reloaded = await MeetingSessionStore(rootDirectory: dirB).loadAll()
     #expect(reloaded.first?.manualNotesMarkdown == "made-up notes")
@@ -467,5 +623,24 @@ struct RecordSyncTests {
     let contents = try FileManager.default.contentsOfDirectory(atPath: iCloud.path)
     #expect(contents.isEmpty)
     #expect(service.lastSyncedAt == nil)
+  }
+
+  @MainActor
+  @Test func availabilityRefreshesWhenICloudDriveComesOn() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let iCloud = root.appendingPathComponent("iCloud", isDirectory: true)
+    let service = RecordSyncService(
+      history: HistoryStore(),
+      meetings: try await loadedCoordinator(root.appendingPathComponent("Meetings")),
+      iCloudRoot: iCloud,
+      stateDirectory: root.appendingPathComponent("Sync"),
+      meetingsDirectory: root.appendingPathComponent("Meetings"),
+      observesChanges: false
+    )
+    #expect(!service.isICloudAvailable)
+    try FileManager.default.createDirectory(at: iCloud, withIntermediateDirectories: true)
+    service.refreshAvailability()
+    #expect(service.isICloudAvailable)
   }
 }

@@ -710,6 +710,11 @@ private struct MeetingDetailView: View {
         .iconOnlyLabel(iconOnly)
         .disabled(!canResume)
         .help("Continue recording into this meeting and regenerate its summary when done")
+        if MeetingCoordinator.audioIsOnAnotherMac(session) {
+          Text("Recorded on another Mac")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
       }
 
       Button(action: onExport) {

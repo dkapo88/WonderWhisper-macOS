@@ -17,7 +17,10 @@ struct HistorySyncLocal: RecordSyncLocal {
     guard let urls = try? FileManager.default.contentsOfDirectory(
       at: entriesDirectory, includingPropertiesForKeys: [.contentModificationDateKey],
       options: [.skipsHiddenFiles]
-    ) else { return [:] }
+    ) else {
+      // No folder yet means no entries; a folder that can't be listed means "not ready".
+      return FileManager.default.fileExists(atPath: entriesDirectory.path) ? nil : [:]
+    }
     var dates: [UUID: Date] = [:]
     for url in urls where url.pathExtension == "json" {
       guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
@@ -42,7 +45,10 @@ struct HistorySyncLocal: RecordSyncLocal {
     return entry
   }
 
-  func write(_ record: HistoryEntry, id: UUID, modifiedAt: Date) async -> Bool {
+  func write(_ record: HistoryEntry, id: UUID, modifiedAt: Date, expected: Date?) async -> Bool {
+    let current = try? entryURL(id).resourceValues(forKeys: [.contentModificationDateKey])
+      .contentModificationDate
+    guard Self.matches(current, expected) else { return false } // changed here mid-pass
     var entry = record
     if let existing = load(id) {
       entry.audioFilename = existing.audioFilename
@@ -76,6 +82,12 @@ struct HistorySyncLocal: RecordSyncLocal {
     }
     try? fileManager.removeItem(at: entryURL(id))
     return !fileManager.fileExists(atPath: entryURL(id).path)
+  }
+
+  /// Both absent, or the same date within the engine's tolerance.
+  static func matches(_ current: Date?, _ expected: Date?) -> Bool {
+    guard let current, let expected else { return current == nil && expected == nil }
+    return abs(current.timeIntervalSince(expected)) <= 0.01
   }
 
   private func load(_ id: UUID) -> HistoryEntry? {

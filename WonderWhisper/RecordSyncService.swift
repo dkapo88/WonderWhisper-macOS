@@ -23,6 +23,7 @@ final class RecordSyncService: ObservableObject {
   private let iCloudRoot: URL
   private let observesChanges: Bool
   private var timer: Timer?
+  private var passTask: Task<Void, Never>?
 
   init(
     history: HistoryStore,
@@ -83,7 +84,15 @@ final class RecordSyncService: ObservableObject {
     isEnabled = enabled
     defaults.set(enabled, forKey: Self.enabledKey)
     updateTimer()
-    if enabled { Task { await syncNow() } }
+    if enabled {
+      Task { await syncNow() }
+    } else {
+      passTask?.cancel() // nothing more is read or written once it is off
+    }
+  }
+
+  func refreshAvailability() {
+    isICloudAvailable = SettingsSyncFileStore.isICloudDriveAvailable(root: iCloudRoot)
   }
 
   func syncNow() async {
@@ -91,18 +100,34 @@ final class RecordSyncService: ObservableObject {
     guard isEnabled, isICloudAvailable, !isSyncing else { return }
     isSyncing = true
     defer { isSyncing = false }
+    let task = Task { await runPass() }
+    passTask = task
+    await task.value
+    passTask = nil
+  }
+
+  private func runPass() async {
+    // The two kinds are independent: a failure in one never holds up the other.
+    var clean = true
     do {
-      let historyResult = try await historyEngine.sync()
-      if historyResult.changedLocally { history.refresh() }
-      let meetingResult = try await meetingEngine.sync()
-      Self.log.info("""
-        history up \(historyResult.uploaded) down \(historyResult.downloaded) \
-        meetings up \(meetingResult.uploaded) down \(meetingResult.downloaded)
-        """)
-      if historyResult.failures + meetingResult.failures == 0 { lastSyncedAt = Date() }
+      let result = try await historyEngine.sync()
+      if result.changedLocally { history.refresh() }
+      clean = clean && result.failures == 0
+      Self.log.info("History sync: up \(result.uploaded) down \(result.downloaded)")
     } catch {
-      Self.log.error("Record sync skipped: \(error.localizedDescription)")
+      clean = false
+      Self.log.error("History sync skipped: \(error.localizedDescription)")
     }
+    guard isEnabled, !Task.isCancelled else { return }
+    do {
+      let result = try await meetingEngine.sync()
+      clean = clean && result.failures == 0
+      Self.log.info("Meeting sync: up \(result.uploaded) down \(result.downloaded)")
+    } catch {
+      clean = false
+      Self.log.error("Meeting sync skipped: \(error.localizedDescription)")
+    }
+    if clean, !Task.isCancelled { lastSyncedAt = Date() }
   }
 
   private func noteDeleted(_ id: UUID, meeting: Bool) {
