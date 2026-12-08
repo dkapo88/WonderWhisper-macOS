@@ -64,9 +64,7 @@ struct ModelComparisonView: View {
           }
         }
       } header: {
-        HStack {
-          Text("Models")
-          Spacer()
+        SettingsSectionTitle("Models") {
           Button(selectedModelIDs.count == vm.favoriteOpenRouterModels.count
             ? "Clear Selection"
             : "Select All"
