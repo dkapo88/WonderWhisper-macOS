@@ -10,6 +10,7 @@ struct MeetingDetailPage: View {
   let backTitle: String
   var onBack: () -> Void
   @State private var sessionPendingDeletion: MeetingSession?
+  @State private var deleteError: String?
 
   /// This Mac's meeting, or a read-only one from another Mac.
   private var session: MeetingSession? {
@@ -41,15 +42,30 @@ struct MeetingDetailPage: View {
       presenting: sessionPendingDeletion
     ) { session in
       Button("Delete", role: .destructive) {
-        Task { await coordinator.delete(session) }
         sessionPendingDeletion = nil
-        onBack()
+        Task {
+          await coordinator.delete(session)
+          // A refused or failed delete keeps the meeting: stay and say why.
+          if self.session == nil {
+            onBack()
+          } else {
+            deleteError = coordinator.lastError ?? "The meeting could not be deleted."
+          }
+        }
       }
       Button("Cancel", role: .cancel) {
         sessionPendingDeletion = nil
       }
     } message: { session in
       Text("This removes \(session.title), its transcript, and its locally stored audio.")
+    }
+    .alert(
+      "Couldn’t delete the meeting",
+      isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })
+    ) {
+      Button("OK", role: .cancel) { deleteError = nil }
+    } message: {
+      Text(deleteError ?? "")
     }
   }
 
@@ -745,7 +761,8 @@ private struct MeetingDetailView: View {
 }
 
 /// Meeting notes as Paper draws them: headings in small capitals, then bullets and paragraphs
-/// at reading size with inline Markdown. Notes with a table use the full Markdown view.
+/// at reading size with inline Markdown. Notes with a table or fenced code use the full
+/// Markdown view, which keeps code verbatim.
 struct MeetingNotesText: View {
   let markdown: String
 
@@ -755,8 +772,12 @@ struct MeetingNotesText: View {
     case paragraph(String)
   }
 
+  static func needsFullMarkdown(_ markdown: String) -> Bool {
+    markdown.contains("```") || HermesMarkdownContent.containsTable(markdown)
+  }
+
   var body: some View {
-    if HermesMarkdownContent.containsTable(markdown) {
+    if Self.needsFullMarkdown(markdown) {
       HermesMarkdownView(text: markdown)
     } else {
       VStack(alignment: .leading, spacing: 6) {

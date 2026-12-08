@@ -22,6 +22,12 @@ struct MeetingNotesTextTests {
     ])
   }
 
+  @Test func fencedCodeAndTablesKeepTheFullMarkdownView() {
+    #expect(MeetingNotesText.needsFullMarkdown("Run this:\n```sh\n# Keep Case\n  echo hi\n```"))
+    #expect(MeetingNotesText.needsFullMarkdown("| A | B |\n|---|---|\n| 1 | 2 |"))
+    #expect(!MeetingNotesText.needsFullMarkdown("## Decisions\n- Ship the sidebar first."))
+  }
+
   @Test func blankNotesMakeNoBlocks() {
     #expect(MeetingNotesText.blocks("\n  \n").isEmpty)
   }
