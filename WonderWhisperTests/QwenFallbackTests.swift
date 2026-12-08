@@ -80,7 +80,7 @@ struct QwenFallbackTests {
   @Test func englishOnlyCapabilityIsKindAgnostic() {
     #expect(ParakeetModelKind.unified.isEnglishOnly)
     #expect(ParakeetModelKind.barkClean.isEnglishOnly)
-    #expect(ParakeetModelKind.allCases.filter(\.isEnglishOnly) == [.barkClean, .unified])
+    #expect(ParakeetModelKind.allCases.filter(\.isEnglishOnly) == [.barkClean, .unified, .unifiedLive])
     #expect(ParakeetModelKind.barkClean.qwenFallbackLanguages == ["en"])
     #expect(!multilingual.qwenFallbackSupports(language: "ja"))
     #expect(!ParakeetModelKind.unified.qwenFallbackSupports(language: "ja"))

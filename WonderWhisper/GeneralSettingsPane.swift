@@ -8,7 +8,7 @@ struct GeneralSettingsPane: View {
 
   var body: some View {
     SettingsPage {
-      SettingsSyncSection(sync: SettingsSyncService.shared)
+      SettingsSyncSection(sync: SettingsSyncService.shared, records: vm.recordSync)
 
       Section("Dictation") {
         SettingsToggleRow(
