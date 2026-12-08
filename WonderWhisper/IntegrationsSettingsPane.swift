@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings → Integrations: Codex, Beeper, the Hermes connection and the MCP server, one at a
+/// Settings → Integrations: Beeper, the Hermes connection and the MCP server, one at a
 /// time.
 struct IntegrationsSettingsPane: View {
   @ObservedObject var vm: DictationViewModel
@@ -19,7 +19,7 @@ struct IntegrationsSettingsPane: View {
       .padding(.top, DesignTokens.Spacing.medium)
       .accessibilityLabel("Integration")
 
-      // Codex, Beeper and Hermes are experimental, so the explanation is shown once above them.
+      // Beeper and Hermes are experimental, so the explanation is shown once above them.
       if router.selectedIntegration.isExperimental {
         Text(ExperimentalBadge.explanation)
           .settingsFootnote()
@@ -29,8 +29,6 @@ struct IntegrationsSettingsPane: View {
       }
 
       switch router.selectedIntegration {
-      case .codex:
-        CodexSettingsForm(vm: vm)
       case .beeper:
         BeeperSettingsForm(vm: vm)
       case .hermes:

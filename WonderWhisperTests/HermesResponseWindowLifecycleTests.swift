@@ -29,7 +29,7 @@ struct HermesResponseWindowLifecycleTests {
   @Test func responseSourcesUseExactLabelsAndSupportedDistinctGlyphs() {
     let sources = HermesResponseSource.allCases
 
-    #expect(sources.map(\.label) == ["Beeper", "Hermes", "Codex"])
+    #expect(sources.map(\.label) == ["Beeper", "Hermes"])
     #expect(Set(sources.map(\.symbolName)).count == sources.count)
     for source in sources {
       #expect(!source.label.isEmpty)
@@ -40,12 +40,11 @@ struct HermesResponseWindowLifecycleTests {
 
   @Test func responseSourceDoesNotDependOnTheWindowTitle() {
     let states = [
-      HermesResponseWindowState(source: .beeper, title: "Codex", text: "One"),
-      HermesResponseWindowState(source: .hermes, title: "", text: "Two"),
-      HermesResponseWindowState(source: .codex, title: "Beeper - Sam", text: "Three")
+      HermesResponseWindowState(source: .beeper, title: "Hermes", text: "One"),
+      HermesResponseWindowState(source: .hermes, title: "Beeper - Sam", text: "Two")
     ]
 
-    #expect(states.map { $0.source.label } == ["Beeper", "Hermes", "Codex"])
+    #expect(states.map { $0.source.label } == ["Beeper", "Hermes"])
     #expect(states.map { $0.source.symbolName } == HermesResponseSource.allCases.map(\.symbolName))
   }
 
@@ -64,14 +63,14 @@ struct HermesResponseWindowLifecycleTests {
   }
 
   @Test func lifecycleTransformsPreserveExplicitSourceIdentity() {
-    let target = HermesResponseWindowState(source: .beeper, title: "Codex", text: "Target")
-    let other = HermesResponseWindowState(source: .codex, title: "Hermes", text: "Other")
+    let target = HermesResponseWindowState(source: .beeper, title: "Hermes", text: "Target")
+    let other = HermesResponseWindowState(source: .hermes, title: "Beeper", text: "Other")
 
     let recording = HermesResponseWindowLifecycle.replyRecordingStarted(
       [target, other], sessionID: target.id
     )
     #expect(recording[0].source == .beeper)
-    #expect(recording[1].source == .codex)
+    #expect(recording[1].source == .hermes)
     #expect(
       HermesResponseWindowLifecycle.replyRecordingCancelled(recording[0])?.source == .beeper
     )
@@ -81,7 +80,7 @@ struct HermesResponseWindowLifecycleTests {
     )
     #expect(
       HermesResponseWindowLifecycle.replyRecordingFinished(recording, sessionID: target.id)[0]
-        .source == .codex
+        .source == .hermes
     )
 
     let sending = HermesResponseWindowLifecycle.replySendStarted(

@@ -56,7 +56,7 @@ extension DictationViewModel {
       update(\.vocabSpelling, defaults.string(forKey: "vocab.spelling") ?? "")
     }
 
-    // Prompts, templates, favorites, custom models and the Hermes/Beeper/Codex
+    // Prompts, templates, favorites, custom models and the Hermes/Beeper
     // hotkeys use loaders private to DictationViewModel.swift.
     reloadFileScopedSyncedSettings(changedKeys: keys)
 
@@ -175,22 +175,6 @@ extension DictationViewModel {
     }
     if has("hermes.postProcessing.enabled") {
       update(\.hermesPostProcessingEnabled, bool("hermes.postProcessing.enabled", true))
-    }
-    if has("codex.pinNewTasks") { update(\.codexPinNewTasks, bool("codex.pinNewTasks", true)) }
-    if has("codex.monitorProjectlessTasks") {
-      update(\.codexMonitorProjectlessTasks, bool("codex.monitorProjectlessTasks", true))
-    }
-    if has("codex.postProcessing.enabled") {
-      update(\.codexPostProcessingEnabled, bool("codex.postProcessing.enabled", true))
-    }
-    if has("codex.context.clipboard.enabled") {
-      update(\.codexClipboardContextEnabled, bool("codex.context.clipboard.enabled", true))
-    }
-    if has("codex.context.clipboard.timeoutSeconds") {
-      update(
-        \.codexClipboardTimeoutSeconds,
-        clipboardWindow("codex.context.clipboard.timeoutSeconds")
-      )
     }
 
     meetingCoordinator.applySyncedSettings(changedKeys: keys)

@@ -205,23 +205,6 @@ latest message. Deleting a session permanently removes only the local WonderWhis
 record; it does not delete remote Hermes VPS context unless the API later adds a
 separate remote delete operation.
 
-### 3a. Codex Task Integration
-
-`CodexAppServerClient` launches the Codex desktop app's bundled `codex app-server` process and uses
-JSONL requests to start, list, read, monitor, and send the initial turn to Codex tasks. New voice
-tasks are non-ephemeral and use a prompt-derived working directory under
-`~/Documents/Codex/YYYY-MM-DD/<prompt-slug>/`. WonderWhisper persists only the task IDs it creates;
-the conversation remains owned by Codex and is available in the Codex desktop app.
-
-Each response window maps its UUID-shaped Codex task ID back to that exact task. Voice and typed
-replies use `CodexDesktopIPCClient` to start the turn through the running desktop app, then tail the
-task rollout until completion. This keeps follow-up user and agent messages in the desktop task's
-live state. The ambient monitor polls projectless task IDs from
-`~/.codex/.codex-global-state.json`, unions them with WonderWhisper-created task IDs, and surfaces
-newly completed agent messages without importing a full local chat history. Automatic pinning opens
-the task's `codex://threads/<id>` deep link and invokes the Codex Pin Task shortcut, which requires
-macOS Accessibility permission.
-
 ### 3b. Beeper Monitoring State
 
 `BeeperChatEntry` stores each monitored chat's opaque ID, display alias, enabled state, and optional
@@ -557,7 +540,7 @@ erDiagram
     }
     
     SimpleSidebarItem {
-        String value "codex, hermes, beeper, meetings, history, comparison, dictation, command, vocabulary, microphone, permissions, settings"
+        String value "hermes, meetings, history, comparison, dictation, command, vocabulary, microphone, permissions, settings"
     }
     
     SimpleVoiceEngine {
@@ -610,10 +593,6 @@ erDiagram
         String llmModel
         Bool screenContextEnabled
         ScreenContextCaptureMode screenContextCaptureMode
-        Bool codexEnabled
-        String codexRootFolder
-        Bool codexPinNewTasks
-        Bool codexMonitorProjectlessTasks
         Bool hermesAgentEnabled
         Bool beeperEnabled
         String beeperChatID
@@ -805,15 +784,7 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `hermes.postProcessing.enabled` | Bool | Clean Hermes dictations through the OpenRouter post-processing flow before sending |
 | `hermes.chat.maxMessages` | Int | Maximum persisted Hermes chat messages to retain; default 50 |
 | `hermes.sessions.maxSessions` | Int | Maximum persisted Hermes sessions to retain; default 25 |
-| `codex.enabled` | Bool | Enable Codex voice tasks and the dedicated hotkey |
-| `codex.rootFolder` | String | Root folder for new dated Codex task directories; defaults to `~/Documents/Codex` |
-| `codex.shortcut.selection` | String | Optional dedicated Codex activation key |
-| `codex.pinNewTasks` | Bool | Automatically open and pin newly created Codex tasks; defaults to true |
-| `codex.monitorProjectlessTasks` | Bool | Monitor completed responses from projectless Codex tasks; defaults to true |
-| `codex.postProcessing.enabled` | Bool | Clean Codex voice transcripts through the Dictation post-processing flow before sending |
-| `codex.context.clipboard.enabled` | Bool | Include recently copied text with Codex voice turns |
-| `codex.context.clipboard.timeoutSeconds` | Double | Codex copied-text freshness timeout; defaults to the shared clipboard retention window |
-| `codex.ownedThreadIDs` | Array<String> | Codex task IDs created by WonderWhisper and retained for ambient monitoring |
+| `codex.*` (9 keys) | — | Retired with the Codex integration (December 2026). Stored values stay on disk unread and are not synced; an older build's entries in the settings sync file are kept as they are |
 | `beeper.enabled` | Bool | Enable the dedicated Beeper voice-send hotkey |
 | `beeper.api.baseURL` | String | Beeper Desktop API base URL; defaults to `http://localhost:23373`, root and `/v1` URLs are both accepted |
 | `beeper.chat.id` | String | Target Beeper chat ID for send-only voice messages |
@@ -1056,6 +1027,8 @@ struct AppConfig {
 
 ### Changelog
 
+- **v1.36 (December 8, 2026)**: Retired the Codex integration. Its `codex.*` defaults are no longer
+  read, written or synced and stay on disk untouched; the response window has no Codex source.
 - **v1.35 (December 8, 2026)**: Added Parakeet Unified Live (issue #93), a new `parakeet.version`
   value `unified-live` that streams dictation on device. No new keys and no schema change; an
   older version reads the value as `unified`.
@@ -1250,26 +1223,6 @@ sequenceDiagram
     DictationViewModel->>HermesSessionStore: mark session interrupted and keep it replyable
     User->>DictationViewModel: Archive, restore, or delete a local session record
     DictationViewModel->>HermesSessionStore: persist active/archive lifecycle changes
-```
-
-### Codex Voice Flow
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant WonderWhisper
-    participant AppServer as Codex App Server
-    participant Desktop as Codex Desktop
-
-    User->>WonderWhisper: Trigger Codex hotkey
-    WonderWhisper->>WonderWhisper: Target frontmost Codex response window or create dated task folder
-    WonderWhisper->>AppServer: Create task and send its initial turn
-    WonderWhisper->>Desktop: Send existing-task replies through local IPC
-    Desktop-->>WonderWhisper: Persist task turn and completion
-    WonderWhisper->>Desktop: Open deep link and pin new task
-    WonderWhisper-->>User: Show task-specific response window
-    User->>Desktop: Continue the same task directly in Codex
-    WonderWhisper->>AppServer: Poll projectless tasks and surface later completed responses
 ```
 
 ---

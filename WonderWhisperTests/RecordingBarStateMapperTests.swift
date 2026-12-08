@@ -141,7 +141,7 @@ struct RecordingBarStateMapperTests {
   }
 
   @Test func idleStatusesOutsideASessionLeaveTheBarAlone() {
-    let states = run([(false, "Idle"), (false, "Transcribing"), (false, "Waiting for Codex")])
+    let states = run([(false, "Idle"), (false, "Transcribing"), (false, "Waiting for Beeper response")])
     #expect(states == [.hidden, .hidden, .hidden])
   }
 }

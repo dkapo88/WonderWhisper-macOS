@@ -417,90 +417,6 @@ final class DictationViewModel: ObservableObject {
     @Published var selectedHermesSessionID: UUID? {
         didSet { updateHermesChatProjection() }
     }
-    @Published var codexEnabled: Bool =
-        AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexEnabled) as? Bool ?? false {
-        didSet {
-            AppConfig.defaults.set(codexEnabled, forKey: SimpleDefaultsKey.codexEnabled)
-            refreshPromptHotkeys()
-            updateClipboardMonitorEnabled()
-            refreshCodexMonitor()
-        }
-    }
-    @Published var codexRootFolder: String =
-        AppConfig.defaults.string(forKey: SimpleDefaultsKey.codexRootFolder)
-        ?? CodexTaskDirectory.defaultRoot {
-        didSet {
-            AppConfig.defaults.set(codexRootFolder, forKey: SimpleDefaultsKey.codexRootFolder)
-        }
-    }
-    @Published var codexSelection: HotkeyManager.Selection? =
-        DictationViewModel.loadCodexSelection() {
-        didSet {
-            persistCodexSelection()
-            refreshPromptHotkeys()
-        }
-    }
-    @Published var codexPinNewTasks: Bool =
-        AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexPinNewTasks) as? Bool ?? true {
-        didSet {
-            AppConfig.defaults.set(codexPinNewTasks, forKey: SimpleDefaultsKey.codexPinNewTasks)
-        }
-    }
-    @Published var codexMonitorProjectlessTasks: Bool =
-        AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexMonitorProjectlessTasks)
-        as? Bool ?? true {
-        didSet {
-            AppConfig.defaults.set(
-                codexMonitorProjectlessTasks,
-                forKey: SimpleDefaultsKey.codexMonitorProjectlessTasks
-            )
-            refreshCodexMonitor()
-        }
-    }
-    @Published var codexPostProcessingEnabled: Bool =
-        AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexPostProcessingEnabled)
-        as? Bool ?? true {
-        didSet {
-            AppConfig.defaults.set(
-                codexPostProcessingEnabled,
-                forKey: SimpleDefaultsKey.codexPostProcessingEnabled
-            )
-        }
-    }
-    @Published var codexClipboardContextEnabled: Bool =
-        AppConfig.defaults.object(forKey: SimpleDefaultsKey.codexClipboardContextEnabled)
-        as? Bool ?? true {
-        didSet {
-            AppConfig.defaults.set(
-                codexClipboardContextEnabled,
-                forKey: SimpleDefaultsKey.codexClipboardContextEnabled
-            )
-            updateClipboardMonitorEnabled()
-        }
-    }
-    @Published var codexClipboardTimeoutSeconds: Double = {
-        let value = AppConfig.defaults.object(
-            forKey: SimpleDefaultsKey.codexClipboardTimeoutSeconds
-        ) as? Double ?? HermesClipboardContextPolicy.defaultRetentionWindow
-        return HermesClipboardContextPolicy.clampedRetentionWindow(value)
-    }() {
-        didSet {
-            let clamped = HermesClipboardContextPolicy.clampedRetentionWindow(
-                codexClipboardTimeoutSeconds
-            )
-            if clamped != codexClipboardTimeoutSeconds {
-                codexClipboardTimeoutSeconds = clamped
-                return
-            }
-            AppConfig.defaults.set(
-                clamped,
-                forKey: SimpleDefaultsKey.codexClipboardTimeoutSeconds
-            )
-        }
-    }
-    @Published var codexConnectionStatus: String?
-    @Published var codexConnectionSucceeded: Bool?
-    @Published var codexIsSending: Bool = false
     @Published var beeperEnabled: Bool = AppConfig.defaults.object(forKey: "beeper.enabled") as? Bool ?? false {
         didSet {
             AppConfig.defaults.set(beeperEnabled, forKey: "beeper.enabled")
@@ -703,16 +619,10 @@ final class DictationViewModel: ObservableObject {
         apiKeyProvider: { KeychainService().getSecret(forKey: AppConfig.hermesAPIKeyAlias) }
     )
     private let beeperClient: BeeperAPIClient
-    private let codexClient = CodexAppServerClient()
-    private let codexDesktopClient = CodexDesktopIPCClient()
     private var activeHermesPromptID: UUID?
     private var activeHermesRecordingSessionID: UUID?
     private var activeBeeperPromptID: UUID?
-    private var activeCodexPromptID: UUID?
-    private var activeCodexThreadID: String?
-    private var activeCodexResponseWindowID: UUID?
     private var beeperResponseMonitorTasks: [Task<Void, Never>] = []
-    private var codexMonitorTask: Task<Void, Never>?
     private var focusedHermesResponseSessionID: UUID?
     private var hermesInFlightSessionIDs: Set<UUID> = []
     private var hermesActiveRequestIDs: [UUID: UUID] = [:]
@@ -720,12 +630,6 @@ final class DictationViewModel: ObservableObject {
     private var hermesScreenshotTask: Task<ScreenCaptureSnapshot?, Never>?
     private var hermesClipboardTask: Task<String?, Never>?
     private var beeperClipboardTask: Task<String?, Never>?
-    private var codexClipboardTask: Task<String?, Never>?
-    private var codexResponseWindowTargets: [UUID: String] = [:]
-    private var codexSeenAgentMessageIDs: Set<String> = []
-    private var codexKnownThreadUpdates: [String: Date] = [:]
-    private var codexInFlightThreadIDs: Set<String> = []
-    private var codexOwnedThreadIDs: Set<String> = DictationViewModel.loadCodexOwnedThreadIDs()
     private struct BeeperReplyTarget {
         let chatID: String
         let messageID: String
@@ -1013,7 +917,6 @@ final class DictationViewModel: ObservableObject {
         }
         refreshPromptHotkeys()
         refreshBeeperResponseMonitor()
-        refreshCodexMonitor()
 
         configureSimpleModeState()
         let loadedHermesSessions = hermesSessionStore.loadSessions()
@@ -1040,7 +943,6 @@ final class DictationViewModel: ObservableObject {
                     || self.hermesIsSending
                     || self.beeperIsSending
                     || self.beeperIsAwaitingResponse
-                    || self.codexIsSending
                 if !isActive {
                     self.idleSkipCounter = (self.idleSkipCounter + 1) % 5 // ~1 Hz when idle
                     if self.idleSkipCounter != 0 { return }
@@ -1060,10 +962,6 @@ final class DictationViewModel: ObservableObject {
                     if self.status != "Waiting for Beeper response" {
                         self.status = "Waiting for Beeper response"
                     }
-                    return
-                }
-                if self.codexIsSending, s != "Recording", s != "Transcribing" {
-                    if self.status != "Waiting for Codex" { self.status = "Waiting for Codex" }
                     return
                 }
                 if self.status != s { self.status = s }
@@ -1118,12 +1016,6 @@ final class DictationViewModel: ObservableObject {
         beeperResponseMonitorTasks = []
         beeperClipboardTask?.cancel()
         beeperClipboardTask = nil
-        codexClipboardTask?.cancel()
-        codexClipboardTask = nil
-        codexMonitorTask?.cancel()
-        codexMonitorTask = nil
-        let client = codexClient
-        Task { await client.stop() }
         // Provider cache will be cleaned up automatically when object is deallocated
     }
 
@@ -1178,11 +1070,6 @@ final class DictationViewModel: ObservableObject {
                 await finishBeeperRecording(promptID: beeperPromptID, trigger: trigger)
                 return
             }
-            if case .recording = currentState,
-               let codexPromptID = activeCodexPromptID {
-                await finishCodexRecording(promptID: codexPromptID, trigger: trigger)
-                return
-            }
 
             if dictationSessions.isActive {
                 await stopDictationSession(trigger: trigger)
@@ -1216,7 +1103,7 @@ final class DictationViewModel: ObservableObject {
         let trigger = DictationTriggerTimes()
         Task {
             if dictationSessions.isActive, activeHermesPromptID == nil,
-               activeBeeperPromptID == nil, activeCodexPromptID == nil {
+               activeBeeperPromptID == nil {
                 await stopDictationSession(trigger: trigger)
                 return
             }
@@ -1227,10 +1114,6 @@ final class DictationViewModel: ObservableObject {
             }
             if let beeperPromptID = activeBeeperPromptID {
                 await finishBeeperRecording(promptID: beeperPromptID)
-                return
-            }
-            if let codexPromptID = activeCodexPromptID {
-                await finishCodexRecording(promptID: codexPromptID)
                 return
             }
 
@@ -1277,7 +1160,6 @@ final class DictationViewModel: ObservableObject {
                 self.recordingStartInProgress = false
                 self.clearActiveHermesRecording(cancelContext: true)
                 self.clearActiveBeeperRecording(cancelContext: true)
-                self.clearActiveCodexRecording(cancelContext: true)
             }
             await controller.cancel()
             disarmEscapeAfterTail()
@@ -1399,7 +1281,7 @@ final class DictationViewModel: ObservableObject {
         dictationSessions.finished(session: session)
     }
 
-    /// Hermes, Beeper and Codex stops: a repeated stop while one is finishing is dropped before
+    /// Hermes and Beeper stops: a repeated stop while one is finishing is dropped before
     /// it touches the UI or the Escape monitor, so it cannot disarm Escape during the first
     /// stop's release tail.
     private func beginIntegrationStop() -> Bool {
@@ -2348,10 +2230,6 @@ final class DictationViewModel: ObservableObject {
             let selection = Self.loadBeeperSelection()
             if beeperSelection != selection { beeperSelection = selection }
         }
-        if keys.contains(SimpleDefaultsKey.codexSelection) {
-            let selection = Self.loadCodexSelection()
-            if codexSelection != selection { codexSelection = selection }
-        }
     }
 
     func restoreSimpleHeader(for kind: SimplePromptKind) {
@@ -2786,8 +2664,7 @@ final class DictationViewModel: ObservableObject {
         for prompt in prompts {
             if let selection = prompt.selection {
                 guard !(beeperEnabled && beeperSelection == selection),
-                      !(hermesAgentEnabled && hermesSelection == selection),
-                      !(codexEnabled && codexSelection == selection) else { continue }
+                      !(hermesAgentEnabled && hermesSelection == selection) else { continue }
                 promptHotkeyManager.register(selection: selection, for: prompt.id)
             } else if let shortcut = prompt.shortcut {
                 promptHotkeyManager.register(shortcut: shortcut, for: prompt.id)
@@ -2795,17 +2672,11 @@ final class DictationViewModel: ObservableObject {
         }
         if hermesAgentEnabled,
            let hermesSelection,
-           !(beeperEnabled && beeperSelection == hermesSelection),
-           !(codexEnabled && codexSelection == hermesSelection) {
+           !(beeperEnabled && beeperSelection == hermesSelection) {
             promptHotkeyManager.register(selection: hermesSelection, for: HermesAgentHotkey.promptID)
         }
-        if beeperEnabled,
-           let beeperSelection,
-           !(codexEnabled && codexSelection == beeperSelection) {
+        if beeperEnabled, let beeperSelection {
             promptHotkeyManager.register(selection: beeperSelection, for: BeeperHotkey.promptID)
-        }
-        if codexEnabled, let codexSelection {
-            promptHotkeyManager.register(selection: codexSelection, for: CodexHotkey.promptID)
         }
     }
 
@@ -2840,10 +2711,6 @@ final class DictationViewModel: ObservableObject {
     }
 
     func startResponseWindowVoiceReply(to sessionID: UUID) {
-        if codexResponseWindowTargets[sessionID] != nil {
-            startCodexReply(to: sessionID)
-            return
-        }
         startHermesReply(to: sessionID)
     }
 
@@ -2927,16 +2794,9 @@ final class DictationViewModel: ObservableObject {
             }
             return
         }
-        if let threadID = codexResponseWindowTargets[sessionID] {
-            removeHermesResponseWindow(for: sessionID)
-            Task {
-                await submitCodexTextTurn(text, threadID: threadID)
-            }
-            return
-        }
         // Discarded deliberately, and this is the only site that discards it. Propagating it would
-        // produce a Bool that is truthful on this branch and hardcoded-success on the Beeper and
-        // Codex branches above, which fire their Tasks unconditionally — a worse defect than the
+        // produce a Bool that is truthful on this branch and hardcoded-success on the Beeper
+        // branch above, which fires its Task unconditionally — a worse defect than the
         // one it would report, and one no test would catch. The panel does not need it either: its
         // composer stays open regardless of outcome and the failure arrives via `replyFailure`.
         _ = sendHermesTextReply(text, to: sessionID, dismissResponseWindow: true)
@@ -3126,74 +2986,13 @@ final class DictationViewModel: ObservableObject {
         if let selection,
            selection == simpleDictationSettings.selection
             || selection == simpleCommandSettings.selection
-            || selection == beeperSelection
-            || selection == codexSelection {
+            || selection == beeperSelection {
             hermesConnectionStatus = "That shortcut is already assigned to another voice flow."
             hermesConnectionSucceeded = false
             return
         }
         guard hermesSelection != selection else { return }
         hermesSelection = selection
-    }
-
-    var isCodexRecording: Bool {
-        activeCodexPromptID != nil
-    }
-
-    func startCodexRecording() {
-        Task {
-            let state = await controller.currentState()
-            if case .recording = state, let promptID = activeCodexPromptID {
-                await finishCodexRecording(promptID: promptID)
-                return
-            }
-            guard isIdleOrError(state) else { return }
-            await beginCodexRecording(promptID: SimplePromptKind.command.promptID)
-        }
-    }
-
-    private func startCodexReply(to responseWindowID: UUID) {
-        Task {
-            let state = await controller.currentState()
-            if case .recording = state, let promptID = activeCodexPromptID {
-                await finishCodexRecording(promptID: promptID)
-                return
-            }
-            guard isIdleOrError(state),
-                  codexResponseWindowTargets[responseWindowID] != nil else { return }
-            await beginCodexRecording(
-                promptID: SimplePromptKind.command.promptID,
-                responseWindowID: responseWindowID
-            )
-        }
-    }
-
-    func setCodexSelection(_ selection: HotkeyManager.Selection?) {
-        if let selection,
-           selection == simpleDictationSettings.selection
-            || selection == simpleCommandSettings.selection
-            || selection == hermesSelection
-            || selection == beeperSelection {
-            codexConnectionStatus = "That shortcut is already assigned to another voice flow."
-            codexConnectionSucceeded = false
-            return
-        }
-        guard codexSelection != selection else { return }
-        codexSelection = selection
-    }
-
-    func testCodexConnection() async {
-        codexConnectionStatus = "Testing Codex App Server..."
-        codexConnectionSucceeded = nil
-        do {
-            try await codexClient.checkConnection()
-            codexConnectionStatus = "Codex App Server is ready."
-            codexConnectionSucceeded = true
-        } catch {
-            codexConnectionStatus = "Codex connection failed: \(error.localizedDescription)"
-            codexConnectionSucceeded = false
-        }
-        settingsNotice = codexConnectionStatus
     }
 
     var isBeeperRecording: Bool {
@@ -3246,8 +3045,7 @@ final class DictationViewModel: ObservableObject {
         if let selection,
            selection == simpleDictationSettings.selection
             || selection == simpleCommandSettings.selection
-            || selection == hermesSelection
-            || selection == codexSelection {
+            || selection == hermesSelection {
             beeperConnectionStatus = "That shortcut is already assigned to another voice flow."
             beeperConnectionSucceeded = false
             return
@@ -3541,12 +3339,6 @@ final class DictationViewModel: ObservableObject {
         return id
     }
 
-    private func focusedCodexResponseWindowID() -> UUID? {
-        guard let id = focusedHermesResponseSessionID,
-              codexResponseWindowTargets[id] != nil else { return nil }
-        return id
-    }
-
     private func handleHermesPromptHotkey(id: UUID,
                                           phase: PromptHotkeyManager.TriggerPhase,
                                           currentState: DictationController.State,
@@ -3612,33 +3404,6 @@ final class DictationViewModel: ObservableObject {
             let state = await controller.currentState()
             if case .recording = state, activeBeeperPromptID != nil {
                 await finishBeeperRecording(promptID: activeBeeperPromptID ?? id, trigger: trigger)
-            }
-        }
-    }
-
-    private func handleCodexPromptHotkey(id: UUID,
-                                         phase: PromptHotkeyManager.TriggerPhase,
-                                         currentState: DictationController.State,
-                                         trigger: DictationTriggerTimes? = nil) async {
-        switch phase {
-        case .down:
-            promptPressTimes[id] = Date()
-            if let codexPromptID = activeCodexPromptID {
-                await finishCodexRecording(promptID: codexPromptID, trigger: trigger)
-                return
-            }
-            switch currentState {
-            case .idle, .error:
-                await beginCodexRecording(promptID: id, trigger: trigger)
-            default:
-                break
-            }
-        case .up:
-            guard let start = promptPressTimes.removeValue(forKey: id) else { return }
-            guard Date().timeIntervalSince(start) >= promptPressThreshold else { return }
-            let state = await controller.currentState()
-            if case .recording = state, activeCodexPromptID != nil {
-                await finishCodexRecording(promptID: activeCodexPromptID ?? id, trigger: trigger)
             }
         }
     }
@@ -3763,263 +3528,6 @@ final class DictationViewModel: ObservableObject {
             }
             await restoreOriginalPromptIfNeeded()
         }
-    }
-
-    private func beginCodexRecording(promptID: UUID,
-                                     responseWindowID explicitResponseWindowID: UUID? = nil,
-                                     trigger: DictationTriggerTimes? = nil) async {
-        guard codexEnabled else { return }
-        let responseWindowID = explicitResponseWindowID ?? focusedCodexResponseWindowID()
-        let threadID = responseWindowID.flatMap { codexResponseWindowTargets[$0] }
-        prepareCodexContextCapture()
-
-        await MainActor.run {
-            if let responseWindowID {
-                self.hermesResponseWindowStates = HermesResponseWindowLifecycle
-                    .replyRecordingStarted(
-                        self.hermesResponseWindowStates,
-                        sessionID: responseWindowID
-                    )
-            }
-            self.isRecording = true
-            self.recordingStartTimestamp = Date()
-            self.recordingStartInProgress = true
-            self.recordingStopInProgress = false
-            self.activeCodexPromptID = promptID
-            self.activeCodexThreadID = threadID
-            self.activeCodexResponseWindowID = responseWindowID
-        }
-
-        await MainActor.run {
-            if self.selectedPromptID != promptID {
-                self.suppressSimpleSidebarSync = true
-                self.selectedPromptID = promptID
-            }
-        }
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        await MainActor.run {
-            self.suppressSimpleSidebarSync = false
-            self.updateProvidersImmediately()
-        }
-        await waitForLatestProviderUpdate()
-        await controller.updateLLMEnabled(false)
-        await controller.updateScreenContextEnabled(false)
-        await controller.updateClipboardContextEnabled(false)
-
-        let activePrompt = await MainActor.run {
-            self.prompts.first(where: { $0.id == promptID })
-        }
-        await controller.toggle(userPrompt: "", activePrompt: activePrompt, trigger: trigger)
-        let state = await controller.currentState()
-        await MainActor.run {
-            self.recordingStartInProgress = false
-            if case .error = state {
-                self.clearActiveCodexRecording(cancelContext: true)
-                self.isRecording = false
-            }
-        }
-    }
-
-    private func finishCodexRecording(promptID: UUID, trigger: DictationTriggerTimes? = nil) async {
-        guard beginIntegrationStop() else { return }
-        let threadID = activeCodexThreadID
-        let responseWindowID = activeCodexResponseWindowID
-        await MainActor.run {
-            if let responseWindowID {
-                self.hermesResponseWindowStates = HermesResponseWindowLifecycle
-                    .replyRecordingFinished(
-                        self.hermesResponseWindowStates,
-                        sessionID: responseWindowID
-                    )
-            }
-            self.recordingStopInProgress = true
-            // Escape keeps cancelling through the release tail.
-            self.escapeArmedForStop = true
-            self.isRecording = false
-            self.recordingStartTimestamp = nil
-            self.recordingStartInProgress = false
-        }
-
-        let activePrompt = await MainActor.run {
-            self.prompts.first(where: { $0.id == promptID })
-        }
-        do {
-            guard let result = try await finishIntegrationTranscription(
-                activePrompt: activePrompt,
-                trigger: trigger
-            ) else {
-                await MainActor.run {
-                    self.clearActiveCodexRecording(cancelContext: true)
-                }
-                return
-            }
-            await MainActor.run {
-                self.activeCodexPromptID = nil
-                self.activeCodexThreadID = nil
-                self.activeCodexResponseWindowID = nil
-            }
-            await restoreOriginalPromptIfNeeded()
-            await submitCodexTurn(
-                result,
-                threadID: threadID,
-                responseWindowID: responseWindowID
-            )
-        } catch {
-            await MainActor.run {
-                self.clearActiveCodexRecording(cancelContext: true)
-                self.codexConnectionStatus = "Codex transcription failed: \(error.localizedDescription)"
-                self.codexConnectionSucceeded = false
-                self.settingsNotice = self.codexConnectionStatus
-            }
-            await restoreOriginalPromptIfNeeded()
-        }
-    }
-
-    private func submitCodexTurn(_ turn: DictationController.TranscriptionOnlyResult,
-                                 threadID: String?,
-                                 responseWindowID: UUID?) async {
-        let rawTranscript = turn.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawTranscript.isEmpty else {
-            clearCodexContextCapture(cancel: true)
-            codexConnectionStatus = "No speech was detected for Codex."
-            codexConnectionSucceeded = false
-            return
-        }
-
-        codexIsSending = true
-        codexConnectionStatus = "Sending to Codex..."
-        codexConnectionSucceeded = nil
-        defer { codexIsSending = false }
-
-        do {
-            let clipboardText = await consumeCodexClipboardContext()
-            let transcript = await postProcessCodexTranscriptIfNeeded(rawTranscript, turn: turn)
-            let outboundText = HermesAgentAPIClient.enrichedInputText(
-                input: transcript,
-                imageAttachment: nil,
-                clipboardText: clipboardText
-            )
-
-            let target: CodexThreadSummary
-            var shouldPin = false
-            if let threadID {
-                target = try await codexClient.readThread(threadID).thread
-            } else {
-                let directory = try CodexTaskDirectory.create(
-                    root: codexRootFolder,
-                    prompt: transcript
-                )
-                target = try await codexClient.startThread(
-                    cwd: directory,
-                    title: HermesSessionNaming.title(for: transcript)
-                )
-                codexOwnedThreadIDs.insert(target.id)
-                Self.saveCodexOwnedThreadIDs(codexOwnedThreadIDs)
-                shouldPin = codexPinNewTasks
-            }
-
-            codexInFlightThreadIDs.insert(target.id)
-            defer { codexInFlightThreadIDs.remove(target.id) }
-            if threadID != nil, let responseWindowID {
-                removeHermesResponseWindow(for: responseWindowID)
-            }
-
-            let start = Date()
-            let result: CodexTurnResult
-            if threadID == nil {
-                result = try await codexClient.send(text: outboundText, to: target.id)
-            } else {
-                result = try await codexDesktopClient.send(text: outboundText, to: target.id)
-            }
-            let codexSeconds = Date().timeIntervalSince(start)
-            if shouldPin {
-                let pinned = await CodexTaskPinner.pin(threadID: target.id)
-                if !pinned {
-                    codexConnectionStatus =
-                        "Codex replied, but automatic pinning needs Accessibility permission."
-                }
-            }
-            codexSeenAgentMessageIDs.insert(result.message.id)
-            if threadID == nil, let responseWindowID {
-                removeHermesResponseWindow(for: responseWindowID)
-            }
-            showCodexResponse(
-                threadID: target.id,
-                title: target.displayTitle,
-                text: result.message.text
-            )
-            codexConnectionStatus = "Codex response received."
-            codexConnectionSucceeded = true
-            settingsNotice = codexConnectionStatus
-
-            await history.append(
-                fileURL: turn.fileURL,
-                appName: turn.appName,
-                bundleID: turn.bundleID,
-                transcript: transcript,
-                output: "",
-                screenContext: nil,
-                screenContextMethod: nil,
-                screenImage: nil,
-                selectedText: turn.selectedText,
-                activeTextField: turn.activeTextField,
-                llmSystemMessage: nil,
-                llmUserMessage: outboundText,
-                transcriptionModel: turn.transcriptionModel,
-                llmModel: "Codex App Server",
-                transcriptionSeconds: turn.transcriptionSeconds,
-                llmSeconds: codexSeconds,
-                totalSeconds: turn.totalSeconds + codexSeconds
-            )
-        } catch {
-            codexConnectionStatus = "Codex task failed: \(error.localizedDescription)"
-            codexConnectionSucceeded = false
-            settingsNotice = codexConnectionStatus
-            let errorID = responseWindowID ?? UUID()
-            upsertHermesResponseWindow(
-                sessionID: errorID,
-                source: .codex,
-                title: "Codex Error",
-                text: error.localizedDescription,
-                isError: true,
-                supportsReply: threadID != nil
-            )
-            if let threadID {
-                codexResponseWindowTargets[errorID] = threadID
-            }
-        }
-    }
-
-    private func submitCodexTextTurn(_ text: String, threadID: String) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        codexIsSending = true
-        defer { codexIsSending = false }
-
-        do {
-            let snapshot = try await codexClient.readThread(threadID)
-            codexInFlightThreadIDs.insert(threadID)
-            defer { codexInFlightThreadIDs.remove(threadID) }
-            let result = try await codexDesktopClient.send(text: trimmed, to: threadID)
-            codexSeenAgentMessageIDs.insert(result.message.id)
-            showCodexResponse(
-                threadID: threadID,
-                title: snapshot.thread.displayTitle,
-                text: result.message.text
-            )
-            codexConnectionStatus = "Codex response received."
-            codexConnectionSucceeded = true
-        } catch {
-            codexConnectionStatus = "Codex reply failed: \(error.localizedDescription)"
-            codexConnectionSucceeded = false
-            showCodexResponse(
-                threadID: threadID,
-                title: "Codex Error",
-                text: error.localizedDescription,
-                isError: true
-            )
-        }
-        settingsNotice = codexConnectionStatus
     }
 
     /// Claims the focused Beeper panel as the reply target for the recording that is starting, and
@@ -4345,8 +3853,8 @@ final class DictationViewModel: ObservableObject {
     /// place. If Dane dismissed it mid-flight the state is gone, and the snapshot is the only thing
     /// that can rebuild it — `BeeperReplyTarget` is two IDs, with no title, body or `isHTML`.
     ///
-    /// Restoring the target is not bookkeeping. Without it, Retry finds no Beeper target, no Codex
-    /// target, and falls through to `sendHermesTextReply`, which creates a fresh Hermes session and
+    /// Restoring the target is not bookkeeping. Without it, Retry finds no Beeper target and falls
+    /// through to `sendHermesTextReply`, which creates a fresh Hermes session and
     /// sends Dane's private reply to Sam into it as a prompt — no visible trace, triggered by the
     /// recovery gesture. Same operation as the append, always.
     ///
@@ -4624,96 +4132,6 @@ final class DictationViewModel: ObservableObject {
         )
     }
 
-    private func refreshCodexMonitor() {
-        codexMonitorTask?.cancel()
-        codexMonitorTask = nil
-        codexSeenAgentMessageIDs.removeAll()
-        codexKnownThreadUpdates.removeAll()
-        guard codexEnabled, codexMonitorProjectlessTasks else { return }
-        // Long-lived: started without iCloud-sync remote-apply provenance.
-        codexMonitorTask = SettingsSyncProvenance.withoutRemoteApply {
-            Task { [weak self] in
-                await self?.monitorCodexProjectlessTasks()
-            }
-        }
-    }
-
-    private func monitorCodexProjectlessTasks() async {
-        var isBaseline = true
-        var cycle = 0
-        while !Task.isCancelled {
-            do {
-                let monitoredIDs = CodexDesktopState.projectlessThreadIDs()
-                    .union(codexOwnedThreadIDs)
-                let threads = try await codexClient.listThreads()
-                    .filter { monitoredIDs.contains($0.id) }
-                if codexConnectionSucceeded != true {
-                    AppLog.dictation.log(
-                        "Codex monitor connected projectlessThreads=\(threads.count, privacy: .public)"
-                    )
-                    codexConnectionStatus = "Codex monitoring is active."
-                    codexConnectionSucceeded = true
-                }
-                let fullSweep = cycle % 10 == 0
-
-                for thread in threads {
-                    let lastUpdate = codexKnownThreadUpdates[thread.id]
-                    guard isBaseline || fullSweep || lastUpdate != thread.updatedAt else {
-                        continue
-                    }
-                    let snapshot = try await codexClient.readThread(thread.id)
-                    let messages = snapshot.agentMessages
-                    if isBaseline {
-                        codexSeenAgentMessageIDs.formUnion(messages.map(\.id))
-                    } else {
-                        let newMessages = messages.filter {
-                            !codexSeenAgentMessageIDs.contains($0.id)
-                        }
-                        codexSeenAgentMessageIDs.formUnion(messages.map(\.id))
-                        if !codexInFlightThreadIDs.contains(thread.id),
-                           let message = newMessages.last(where: {
-                            $0.phase == nil || $0.phase == "final_answer"
-                           }) {
-                            showCodexResponse(
-                                threadID: thread.id,
-                                title: snapshot.thread.displayTitle,
-                                text: message.text
-                            )
-                        }
-                    }
-                    codexKnownThreadUpdates[thread.id] = thread.updatedAt
-                }
-                isBaseline = false
-                cycle += 1
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-            } catch {
-                AppLog.dictation.error(
-                    "Codex monitoring failed: \(error.localizedDescription, privacy: .public)"
-                )
-                codexConnectionStatus = "Codex monitoring paused: \(error.localizedDescription)"
-                codexConnectionSucceeded = false
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-            }
-        }
-    }
-
-    private func showCodexResponse(threadID: String,
-                                   title: String,
-                                   text: String,
-                                   isError: Bool = false) {
-        let windowID = codexResponseWindowTargets.first {
-            $0.value == threadID
-        }?.key ?? UUID(uuidString: threadID) ?? UUID()
-        codexResponseWindowTargets[windowID] = threadID
-        upsertHermesResponseWindow(
-            sessionID: windowID,
-            source: .codex,
-            title: title,
-            text: text,
-            isError: isError
-        )
-    }
-
     private func submitHermesTurn(_ turn: DictationController.TranscriptionOnlyResult,
                                   sessionID: UUID) async {
         let rawTranscript = turn.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4980,22 +4398,6 @@ final class DictationViewModel: ObservableObject {
             screenContextTerms: nil,
             clipboardText: nil,
             label: "Beeper"
-        )
-    }
-
-    private func postProcessCodexTranscriptIfNeeded(
-        _ rawTranscript: String,
-        turn: DictationController.TranscriptionOnlyResult
-    ) async -> String {
-        await postProcessTranscriptIfNeeded(
-            rawTranscript,
-            enabled: codexPostProcessingEnabled,
-            appName: "Codex",
-            selectedText: turn.selectedText,
-            activeTextField: turn.activeTextField,
-            screenContextTerms: nil,
-            clipboardText: nil,
-            label: "Codex"
         )
     }
 
@@ -5322,7 +4724,6 @@ final class DictationViewModel: ObservableObject {
         hermesResponseWindowStates.removeAll { $0.id == sessionID }
         beeperResponseWindowTargets[sessionID] = nil
         responseWindowDraftSessionIDs.remove(sessionID)
-        codexResponseWindowTargets[sessionID] = nil
         if beeperResponseWindowIDForActiveRecording == sessionID {
             beeperResponseWindowIDForActiveRecording = nil
         }
@@ -5362,49 +4763,16 @@ final class DictationViewModel: ObservableObject {
         return labels
     }
 
-    /// An enabled integration (Hermes, Beeper, Codex) takes clipboard context, so the pasteboard
+    /// An enabled integration (Hermes, Beeper) takes clipboard context, so the pasteboard
     /// is watched; otherwise nothing polls it.
     private var integrationClipboardContextNeeded: Bool {
         (hermesAgentEnabled && hermesClipboardContextEnabled)
             || (beeperEnabled && beeperClipboardContextEnabled)
-            || (codexEnabled && codexClipboardContextEnabled)
     }
 
     private func updateClipboardMonitorEnabled() {
         let enabled = integrationClipboardContextNeeded
         Task { await hermesClipboardMonitor.setMonitoringEnabled(enabled) }
-    }
-
-    private func prepareCodexContextCapture() {
-        clearCodexContextCapture(cancel: true)
-        guard codexClipboardContextEnabled else { return }
-        let recordingStartedAt = Date()
-        let clipboardMonitor = hermesClipboardMonitor
-        let pasteboardChangeCount = Self.currentPasteboardChangeCount()
-        let retentionWindow = HermesClipboardContextPolicy.clampedRetentionWindow(
-            codexClipboardTimeoutSeconds
-        )
-        codexClipboardTask = Task.detached(priority: .userInitiated) {
-            await DictationViewModel.captureHermesClipboardContext(
-                recordingStartedAt: recordingStartedAt,
-                pasteboardChangeCount: pasteboardChangeCount,
-                retentionWindow: retentionWindow,
-                clipboardMonitor: clipboardMonitor
-            )
-        }
-    }
-
-    private func consumeCodexClipboardContext() async -> String? {
-        let task = codexClipboardTask
-        codexClipboardTask = nil
-        return await task?.value
-    }
-
-    private func clearCodexContextCapture(cancel: Bool) {
-        if cancel {
-            codexClipboardTask?.cancel()
-        }
-        codexClipboardTask = nil
     }
 
     private func prepareBeeperContextCapture() {
@@ -5526,22 +4894,6 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    private func clearActiveCodexRecording(cancelContext: Bool = false) {
-        activeCodexPromptID = nil
-        activeCodexThreadID = nil
-        if let responseWindowID = activeCodexResponseWindowID {
-            hermesResponseWindowStates = HermesResponseWindowLifecycle
-                .replyRecordingCancelled(
-                    hermesResponseWindowStates,
-                    sessionID: responseWindowID
-                )
-        }
-        activeCodexResponseWindowID = nil
-        if cancelContext {
-            clearCodexContextCapture(cancel: true)
-        }
-    }
-
     private func clearHermesScreenshotCapture(cancel: Bool) {
         if cancel {
             hermesScreenshotTask?.cancel()
@@ -5635,19 +4987,8 @@ final class DictationViewModel: ObservableObject {
             )
             return
         }
-        if id == CodexHotkey.promptID {
-            guard codexEnabled else { return }
-            await handleCodexPromptHotkey(
-                id: SimplePromptKind.command.promptID,
-                phase: phase,
-                currentState: state,
-                trigger: trigger
-            )
-            return
-        }
         if activeHermesPromptID != nil
-            || activeBeeperPromptID != nil
-            || activeCodexPromptID != nil {
+            || activeBeeperPromptID != nil {
             return
         }
 
@@ -6047,15 +5388,6 @@ enum SimpleDefaultsKey {
     static let hermesClipboardContextEnabled = "hermes.context.clipboard.enabled"
     static let hermesClipboardTimeoutSeconds = "hermes.context.clipboard.timeoutSeconds"
     static let hermesPostProcessingEnabled = "hermes.postProcessing.enabled"
-    static let codexEnabled = "codex.enabled"
-    static let codexRootFolder = "codex.rootFolder"
-    static let codexSelection = "codex.shortcut.selection"
-    static let codexPinNewTasks = "codex.pinNewTasks"
-    static let codexMonitorProjectlessTasks = "codex.monitorProjectlessTasks"
-    static let codexPostProcessingEnabled = "codex.postProcessing.enabled"
-    static let codexClipboardContextEnabled = "codex.context.clipboard.enabled"
-    static let codexClipboardTimeoutSeconds = "codex.context.clipboard.timeoutSeconds"
-    static let codexOwnedThreadIDs = "codex.ownedThreadIDs"
     static let beeperSelection = "beeper.shortcut.selection"
     static let beeperPostProcessingEnabled = "beeper.postProcessing.enabled"
     static let beeperClipboardContextEnabled = "beeper.context.clipboard.enabled"
@@ -6237,29 +5569,6 @@ private extension DictationViewModel {
         } else {
             AppConfig.defaults.removeObject(forKey: SimpleDefaultsKey.beeperSelection)
         }
-    }
-
-    static func loadCodexSelection() -> HotkeyManager.Selection? {
-        guard let raw = AppConfig.defaults.string(forKey: SimpleDefaultsKey.codexSelection) else {
-            return nil
-        }
-        return HotkeyManager.Selection(rawValue: raw)
-    }
-
-    func persistCodexSelection() {
-        if let codexSelection {
-            AppConfig.defaults.set(codexSelection.rawValue, forKey: SimpleDefaultsKey.codexSelection)
-        } else {
-            AppConfig.defaults.removeObject(forKey: SimpleDefaultsKey.codexSelection)
-        }
-    }
-
-    static func loadCodexOwnedThreadIDs() -> Set<String> {
-        Set(AppConfig.defaults.stringArray(forKey: SimpleDefaultsKey.codexOwnedThreadIDs) ?? [])
-    }
-
-    static func saveCodexOwnedThreadIDs(_ threadIDs: Set<String>) {
-        AppConfig.defaults.set(threadIDs.sorted(), forKey: SimpleDefaultsKey.codexOwnedThreadIDs)
     }
 }
 

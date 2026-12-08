@@ -122,7 +122,7 @@ saved as `settings.backup-<milliseconds>-<uuid>.json`; backup failure aborts the
 Writes that view models make as a side effect of applying received settings
 (including deferred `Task` hops, however late they run) carry task-local provenance with no time
 window and are dropped by `AppConfig.defaults` (`SyncProvenanceUserDefaults`), so they never count
-as edits; long-lived workers a `didSet` starts (Beeper/Codex monitors) are created through
+as edits; long-lived workers a `didSet` starts (the Beeper monitor) are created through
 `SettingsSyncProvenance.withoutRemoteApply`. The logic lives
 in the pure `SettingsSyncEngine` and `SettingsSyncTransaction`, which `SettingsSyncSimulationTests`
 drives through thousands of seeded multi-Mac histories checked against an independent operation
@@ -178,7 +178,7 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   Modes (Dictation, Command), Agents (Hermes chat) and Tools (Vocabulary, Compare).
   Configuration lives in a native Settings window (Cmd+, / menu bar "Settings…") with a
   sidebar of pages (`SettingsTab.sidebarGroups`): General; Transcription, Models, Audio;
-  Meetings, Shortcuts; Integrations (Codex, Beeper,
+  Meetings, Shortcuts; Integrations (Beeper,
   Hermes connection, MCP server) and Permissions. Settings
   surfaces use `SettingsPage` (grouped `Form`) and the shared components (`SettingsRow`,
   `SettingsToggleRow`, `InfoButton`, `StatusBadge`, `APIKeyRow`, `NumberStepperRow`,
@@ -458,6 +458,10 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-08: Retired the Codex integration (issue #120): its Settings pane, Shortcuts row,
+  App Server and Desktop IPC clients, task monitor and the Codex response-window source are gone.
+  Stored `codex.*` defaults stay on disk unread; settings sync lists them as excluded, so an older
+  build's entries in the sync file are kept. A key that was bound to Codex is free for other flows.
 - 2026-12-08: Replaced the dictation overlay's equaliser with the handwriting recording bar
   (issue #68, `WonderWhisper/RecordingBar/`): a pen whose strokes follow the voice level, set
   into type while transcribing, then a tick, an error with a short reason, or a wipe on cancel.
