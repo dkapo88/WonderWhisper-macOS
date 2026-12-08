@@ -160,8 +160,12 @@ struct MCPPublicAccessTests {
     }
     #expect(launches == 1)
     #expect(slot.current === session)
-    #expect(slot.close() === session)
+    // A session taken out to be stopped is still handed back until its process has exited.
+    #expect(slot.take() === session)
     #expect(slot.current == nil)
+    #expect(slot.close().map(ObjectIdentifier.init) == [ObjectIdentifier(session)])
+    session.stopNow()
+    #expect(slot.close().isEmpty)
   }
 
   @Test func theWatchdogEndsTheProgramWhenItsPipeCloses() async throws {
@@ -596,6 +600,32 @@ struct MCPPublicAccessControllerTests {
     await waitUntil { controller.status == .running(port: port) }
     #expect(controller.status == .running(port: port))
     #expect(fake.process == nil)
+  }
+
+  @Test func aTurnOffStillEndingFunnelKeepsTheListenerBound() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await start(controller)
+    let port = controller.port
+    fake.stopDelay = 0.6
+    controller.turnOnPublicAccess()
+    await controller.waitForPublicAccessWork()
+    #expect(controller.publicAccess.isOn)
+
+    // Turn Off has taken the session and is waiting for Funnel to end when the server stops.
+    controller.turnOffPublicAccess()
+    try await Task.sleep(nanoseconds: 150_000_000)
+    #expect(fake.process != nil)
+    controller.setEnabled(false)
+    let early = MCPRawHTTP.occupy(port: port)
+    if let early { close(early) }
+    #expect(early == nil)
+
+    await controller.waitForRetiredListeners()
+    #expect(fake.process == nil)
+    await controller.waitForPublicAccessWork()
+    #expect(controller.publicAccess == .off)
   }
 
   @Test func turnOffRightAfterTurnOnEndsOff() async throws {

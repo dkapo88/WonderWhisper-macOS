@@ -435,14 +435,14 @@ final class MCPServerController: ObservableObject {
   /// it too, through the watchdog.)
   func endPublicAccessForQuit() {
     allowPublicRequests(false)
-    sessions.close()?.stopNow()
+    sessions.close().forEach { $0.stopNow() }
   }
 
   /// The listener has already gone (it failed): end Funnel at once and let no start under way
   /// launch it.
   private func endPublicAccessWithoutListener() {
     allowPublicRequests(false)
-    sessions.close()?.stopNow()
+    sessions.close().forEach { $0.stopNow() }
     turnOffPublicAccessIfOn()
   }
 
@@ -517,22 +517,23 @@ final class MCPServerController: ObservableObject {
     generation += 1
     startWhenRetired = false
     allowPublicRequests(false)
-    let session = sessions.close()
+    // Includes Funnels a Turn Off is still ending.
+    let ending = sessions.close()
     let old = server
     server = nil
     gate = nil
     status = .stopped
     guard let old else {
-      session?.stopNow()
+      ending.forEach { $0.stopNow() }
       return
     }
-    guard let session else {
+    guard !ending.isEmpty else {
       old.stop()
       return
     }
     retiringServers.append(old)
     Task.detached(priority: .userInitiated) { [weak self] in
-      await session.stop()
+      for session in ending { await session.stop() }
       await MainActor.run {
         old.stop()
         guard let self else { return }
@@ -581,13 +582,13 @@ final class MCPServerController: ObservableObject {
   }
 }
 
-/// The app's running Funnel, shared by queued Tailscale operations off the main thread.
+/// The app's running Funnel, shared by queued Tailscale operations off the main thread. A
+/// session taken out to be stopped stays tracked until its process has exited, so the
+/// listener is never released while a Funnel that forwards to it is still ending.
 final class MCPFunnelSessionSlot: @unchecked Sendable {
   private let lock = NSLock()
   private var session: MCPFunnelSession?
-
-  var current: MCPFunnelSession? { lock.withLock { session } }
-
+  private var stopping: [MCPFunnelSession] = []
   private var ticket = 0
   private var isOpen = false
 
@@ -598,6 +599,8 @@ final class MCPFunnelSessionSlot: @unchecked Sendable {
     case launched(MCPFunnelSession)
   }
 
+  var current: MCPFunnelSession? { lock.withLock { session } }
+
   /// Allows one more launch, for a Turn On. Earlier tickets stop working.
   func open() -> Int {
     lock.withLock {
@@ -607,13 +610,16 @@ final class MCPFunnelSessionSlot: @unchecked Sendable {
     }
   }
 
-  /// Refuses every launch until the next `open()`, and hands back the running session.
-  func close() -> MCPFunnelSession? {
+  /// Refuses every launch until the next `open()`. Returns every session still running: the
+  /// current one and any still being stopped.
+  func close() -> [MCPFunnelSession] {
     lock.withLock {
       ticket += 1
       isOpen = false
-      defer { session = nil }
-      return session
+      if let session { retire(session) }
+      session = nil
+      stopping.removeAll { !$0.isRunning }
+      return stopping
     }
   }
 
@@ -623,26 +629,37 @@ final class MCPFunnelSessionSlot: @unchecked Sendable {
     let (result, old): (Launch, MCPFunnelSession?) = lock.withLock {
       guard isOpen, ticket == self.ticket else { return (.closed, nil) }
       guard let started = make() else { return (.failed, nil) }
-      defer { session = started }
-      return (.launched(started), session)
+      let old = session
+      if let old { retire(old) }
+      session = started
+      return (.launched(started), old)
     }
     old?.stopNow()
     return result
   }
 
+  /// Takes the current session to stop it. It stays tracked until its process exits.
   func take() -> MCPFunnelSession? {
     lock.withLock {
       defer { session = nil }
+      if let session { retire(session) }
       return session
     }
   }
 
-  /// Clears the slot only if it still holds this session.
+  /// Takes this session to stop it, only if it is still the current one.
   func take(ifCurrent candidate: MCPFunnelSession) -> Bool {
     lock.withLock {
       guard session === candidate else { return false }
+      retire(candidate)
       session = nil
       return true
     }
+  }
+
+  /// Called with the lock held.
+  private func retire(_ ended: MCPFunnelSession) {
+    stopping.removeAll { !$0.isRunning || $0 === ended }
+    stopping.append(ended)
   }
 }
