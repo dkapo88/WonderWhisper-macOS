@@ -3,6 +3,26 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-08: Cleanup guardrails (issue #90)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Keep the raw `<INPUT><TRANSCRIPT>` envelope | JSON-escape the transcript | Every request, and so every existing prompt's results, would change; custom footers describe the raw form. |
+| No `max_tokens` on cleanup | A cap of about 1.15× the input | Reasoning tokens count against it on OpenRouter, list formatting runs longer than the input, and prompts that expand text would be cut silently. |
+| One do-not-answer line and a question example in the default dictation footer; an unedited saved default upgrades once, an edited footer never | A new rule for every prompt | Only users on the default prompt change; anyone who edited the footer keeps exactly what they wrote. |
+| In dictation cleanup only, strip leading think blocks under one closed rule: the sent text has no think tag, the answer starts with one or more `<think>…</think>` blocks containing no "<", and what follows is non-empty with no think tag | Parse tags case by case, or strip for every caller | Case-by-case parsing kept missing shapes; one check either holds or leaves the answer untouched. Command, meeting notes and Ask can legitimately show a think block, and text the user dictated is never removed. |
+
+## 2026-12-08: Cohere Transcribe 2 Nano on device (issue #82)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Nano through FluidAudio's `CoherePipeline` (Core ML, Neural Engine) | A GGUF runtime (CrispASR), an MLX port, or Python `mlx-audio` | A library route in the package that already runs Parakeet: no second native runtime, no port. Measured on an M4 Pro: about 150 ms per 5 s utterance warm and a 515 MB download. In the app process it adds about 650 MB of footprint while loaded, which the idle unload gives back. |
+| FluidAudio pinned to revision `5ce73147` (main, 7 Dec 2026) | Wait for a tagged release | Cohere support is merged but not released. **This pin is a revision on an unreleased Beta: move it to the first tagged FluidAudio release that contains `CoherePipeline` with `.transcribe2Nano`.** The other upstream changes since 0.18.5 are TTS work and a Phonon-2.5-only encoder placement change the app does not use; the Parakeet benchmark is unchanged. |
+| No full 2B model on device | Offer Transcribe 2 (2B) locally | FP16 only (INT8 breaks it): about 4 GB to download and 4.2 GB resident, against the app's lightness goal. The 2B model stays a cloud engine. |
+| Same idle unload as Parakeet ("Keep model in memory", busy check, key-down reload) | Keep Nano resident while selected | It must not sit in memory unused; reusing the existing setting adds no new preference. |
+| Verbatim transcript mode | `clean` | Matches what the other engines return; cleanup is the LLM step's job. |
+| Download from Settings; a dictation with no model fails with a clear message | Download on the first dictation | A 515 MB download inside a dictation would stall it for minutes. |
+
 ## 2026-12-07: Ask tab in the live meeting window (issue #33)
 
 | Choice | Rejected | Why |

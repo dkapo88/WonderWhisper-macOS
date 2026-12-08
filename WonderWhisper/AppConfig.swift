@@ -187,12 +187,18 @@ struct AppConfig {
     static let xaiSpeechToText = xaiBase.appendingPathComponent("stt")
     static let xaiSpeechToTextStreaming = URL(string: "wss://api.x.ai/v1/stt")!
 
+    // Cohere Transcribe batch endpoint (multipart upload, no streaming)
+    static let cohereAudioTranscriptions = URL(string: "https://api.cohere.com/v2/audio/transcriptions")!
+
     // Default model IDs (replace with the exact IDs you use in production)
     // NOTE: Confirm the exact Groq model IDs you intend to use.
     static let defaultTranscriptionModel = "whisper-large-v3-turbo"    // Groq Whisper v3 Turbo
     static let defaultOpenRouterTranscriptionModel = OpenRouterVoiceModel.gptTranscribe
     static let defaultXAITranscriptionModel = "xai-stt"
     static let defaultXAIStreamingTranscriptionModel = "xai-stt-streaming"
+    // Cohere Transcribe 2 model IDs, sent to the API as stored
+    static let cohereTranscribe2Model = "cohere-transcribe-2.0"
+    static let cohereTranscribe2NanoModel = "cohere-transcribe-2.0-nano"
     static let defaultLLMModel = "moonshotai/kimi-k2-instruct"          // Kimi K2 Instruct (per Android config)
 
     // Keychain alias for the Groq API key
@@ -205,6 +211,8 @@ struct AppConfig {
     static let xaiAPIKeyAlias = "XAI_API_KEY"
     // Keychain alias for the Soniox API key
     static let sonioxAPIKeyAlias = "SONIOX_API_KEY"
+    // Keychain alias for the Cohere API key
+    static let cohereAPIKeyAlias = "COHERE_API_KEY"
     // Keychain alias for the Hermes API server bearer token
     static let hermesAPIKeyAlias = "HERMES_API_SERVER_KEY"
     static let defaultHermesBaseURLString = ""

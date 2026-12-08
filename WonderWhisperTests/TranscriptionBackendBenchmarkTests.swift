@@ -179,6 +179,11 @@ struct TranscriptionBackendBenchmarkTests {
     if Self.shouldRun("xai-batch") {
       routes.append(await benchmarkXAIBatch(clips: speechClips, workDir: workDir))
     }
+    for (route, model) in [
+      ("cohere", AppConfig.cohereTranscribe2Model), ("cohere-nano", AppConfig.cohereTranscribe2NanoModel)
+    ] where Self.shouldRun(route) {
+      routes.append(await benchmarkCohere(route: route, model: model, clips: speechClips, workDir: workDir))
+    }
     if Self.shouldRun("xai-streaming") {
       routes.append(await benchmarkXAIStreaming(clips: speechClips))
     }
@@ -190,6 +195,9 @@ struct TranscriptionBackendBenchmarkTests {
     }
     if Self.shouldRun("qwen-local") {
       routes.append(await benchmarkQwenLocal(clips: speechClips))
+    }
+    if Self.shouldRun("cohere-nano-local") {
+      routes.append(await benchmarkCohereNanoLocal(clips: speechClips))
     }
     if Self.shouldRun("meeting-soniox") {
       routes.append(await benchmarkMeetingSoniox(meeting: meeting))
@@ -869,6 +877,67 @@ struct TranscriptionBackendBenchmarkTests {
     return summarizeRoute("xai-batch", samples: samples)
   }
 
+  private func benchmarkCohere(
+    route: String, model: String, clips: [GeneratedBenchmarkClip], workDir: URL
+  ) async -> RouteSummary {
+    guard let key = Self.apiKey(named: "COHERE_API_KEY") else {
+      return skipped(route, reason: "COHERE_API_KEY not set in environment")
+    }
+    let provider = CohereTranscriptionProvider(client: CohereHTTPClient(apiKeyProvider: { key }))
+    var samples: [RunSample] = []
+    for clip in clips {
+      for run in 0..<Self.runs {
+        let copyURL: URL
+        do {
+          copyURL = try TranscriptionBenchmarkCorpus.freshWAVCopy(of: clip.wavURL, in: workDir, runIndex: run)
+        } catch { continue }
+        defer { try? FileManager.default.removeItem(at: copyURL) }
+
+        let settings = TranscriptionSettings(
+          endpoint: AppConfig.cohereAudioTranscriptions,
+          model: model,
+          timeout: 60,
+          language: "en",
+          vocabularyTerms: clip.spec.vocabularyTerms,
+          context: "benchmark"
+        )
+        let cpu0 = BenchmarkMetrics.processCPUTimeMs()
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        do {
+          _ = DictationSilenceGate.analyze(fileURL: copyURL)
+          let asrStart = DispatchTime.now().uptimeNanoseconds
+          let transcript = try await provider.transcribe(fileURL: copyURL, settings: settings)
+          let asrEnd = DispatchTime.now().uptimeNanoseconds
+          let cpuMs = max(0, BenchmarkMetrics.processCPUTimeMs() - cpu0)
+          samples.append(RunSample(
+            clipID: clip.spec.id,
+            runIndex: run,
+            audioSeconds: clip.durationSeconds,
+            connectMs: nil,
+            ttfpMs: nil,
+            ttfaMs: Double(asrEnd - asrStart) / 1e6,
+            e2eMs: Double(asrEnd - t0) / 1e6,
+            werPct: BenchmarkMetrics.wordErrorRate(reference: clip.spec.reference, hypothesis: transcript),
+            bytesSent: clip.fileBytes + 512,
+            cpuMs: cpuMs,
+            rssMB: BenchmarkMetrics.residentMemoryMB(),
+            note: nil
+          ))
+        } catch {
+          samples.append(RunSample(
+            clipID: clip.spec.id, runIndex: run, audioSeconds: clip.durationSeconds,
+            connectMs: nil, ttfpMs: nil, ttfaMs: nil,
+            e2eMs: Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6,
+            werPct: 100, bytesSent: clip.fileBytes + 512, cpuMs: 0,
+            rssMB: BenchmarkMetrics.residentMemoryMB(),
+            note: "error: \(error.localizedDescription)"
+          ))
+        }
+      }
+    }
+    return summarizeRoute(route, samples: samples)
+  }
+
   private func benchmarkXAIStreaming(clips: [GeneratedBenchmarkClip]) async -> RouteSummary {
     guard let key = Self.apiKey(named: "XAI_API_KEY") else {
       return skipped("xai-streaming", reason: "XAI_API_KEY not set in environment")
@@ -1121,6 +1190,50 @@ struct TranscriptionBackendBenchmarkTests {
       }
     }
     return summarizeRoute("qwen-local", samples: samples)
+  }
+
+  /// On-device Cohere Nano through the app's provider. `WW_COHERE_NANO_DIR` points at a model
+  /// folder elsewhere (for example a scratch copy); otherwise the app's own model folder.
+  private func benchmarkCohereNanoLocal(clips: [GeneratedBenchmarkClip]) async -> RouteSummary {
+    guard AppConfig.runsModelTests else {
+      return skipped("cohere-nano-local", reason: "TEST_RUNNER_WW_RUN_MODEL_TESTS=1 not set")
+    }
+    let directory = Self.env["WW_COHERE_NANO_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+      ?? CohereNanoTranscriptionProvider.modelDirectory
+    guard CohereNanoTranscriptionProvider.modelsPresent(in: directory) else {
+      return skipped("cohere-nano-local", reason: "Model not downloaded (no auto-download during benchmark)")
+    }
+    let provider = CohereNanoTranscriptionProvider(directory: directory, keepResidentSeconds: { nil })
+    let settings = TranscriptionSettings(
+      endpoint: URL(string: "https://localhost")!,
+      model: CohereNanoTranscriptionProvider.transcriptionModel,
+      timeout: 120,
+      language: "en"
+    )
+    let coldStart = DispatchTime.now().uptimeNanoseconds
+    _ = try? await provider.transcribe(fileURL: clips[0].wavURL, settings: settings)
+    let coldLoadMs = Double(DispatchTime.now().uptimeNanoseconds - coldStart) / 1e6
+
+    var samples: [RunSample] = []
+    for clip in clips {
+      for run in 0..<Self.runs {
+        let cpu0 = BenchmarkMetrics.processCPUTimeMs()
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let transcript = (try? await provider.transcribe(fileURL: clip.wavURL, settings: settings)) ?? ""
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+        samples.append(RunSample(
+          clipID: clip.spec.id, runIndex: run, audioSeconds: clip.durationSeconds,
+          connectMs: run == 0 && clip.spec.id == clips[0].spec.id ? coldLoadMs : nil,
+          ttfpMs: nil, ttfaMs: elapsedMs, e2eMs: elapsedMs,
+          werPct: BenchmarkMetrics.wordErrorRate(reference: clip.spec.reference, hypothesis: transcript),
+          bytesSent: 0,
+          cpuMs: max(0, BenchmarkMetrics.processCPUTimeMs() - cpu0),
+          rssMB: BenchmarkMetrics.residentMemoryMB(),
+          note: transcript.isEmpty ? "empty transcript" : nil
+        ))
+      }
+    }
+    return summarizeRoute("cohere-nano-local", samples: samples)
   }
 
   // MARK: - Meeting routes

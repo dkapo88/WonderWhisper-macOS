@@ -814,6 +814,13 @@ final class DictationViewModel: ObservableObject {
                 language: transcriptionLanguage,
                 vocabularyTerms: initialVoiceVocabularyTerms
             )
+        } else if CohereNanoTranscriptionProvider.isCohereNanoModel(activeTranscriptionModel) {
+            transcriber = CohereNanoTranscriptionProvider.shared
+            transcriberSettings = TranscriptionSettings(
+                endpoint: URL(string: "https://localhost")!,
+                model: activeTranscriptionModel,
+                language: transcriptionLanguage
+            )
         } else if Self.isOpenRouterTranscriptionModel(activeTranscriptionModel) {
             transcriber = OpenRouterTranscriptionProvider(
                 client: OpenRouterHTTPClient(apiKeyProvider: {
@@ -848,6 +855,19 @@ final class DictationViewModel: ObservableObject {
             )
             transcriberSettings = TranscriptionSettings(
                 endpoint: AppConfig.xaiSpeechToText,
+                model: activeTranscriptionModel,
+                timeout: transcriptionTimeout,
+                language: transcriptionLanguage,
+                vocabularyTerms: initialVoiceVocabularyTerms
+            )
+        } else if CohereTranscriptionProvider.isCohereModel(activeTranscriptionModel) {
+            transcriber = CohereTranscriptionProvider(
+                client: CohereHTTPClient(apiKeyProvider: {
+                    KeychainService().getSecret(forKey: AppConfig.cohereAPIKeyAlias)
+                })
+            )
+            transcriberSettings = TranscriptionSettings(
+                endpoint: AppConfig.cohereAudioTranscriptions,
                 model: activeTranscriptionModel,
                 timeout: transcriptionTimeout,
                 language: transcriptionLanguage,
@@ -936,6 +956,7 @@ final class DictationViewModel: ObservableObject {
             }
         }
         if let initialParakeet { wireParakeetObservers(initialParakeet) }
+        wireLocalModelBusyChecks()
         modelStatus.onDownloadFinished = { [weak self] model in
             self?.modelFilesDidDownload(model)
         }
@@ -1422,6 +1443,29 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
+    /// Qwen and Cohere Nano follow the same idle unload rules as the dictation Parakeet model.
+    private func wireLocalModelBusyChecks() {
+        let check = Self.idleUnloadBusyCheck(
+            startupInProgress: { [weak self] in await self?.recordingStartInProgress ?? false },
+            controllerState: { [weak self] in
+                guard let controller = await self?.controller else { return .idle }
+                return await controller.currentState()
+            },
+            meetingActive: { [weak self] in await self?.isMeetingRunning ?? false }
+        )
+        Task { await QwenASRRuntime.shared.setBusyCheck(check) }
+        Task { await CohereNanoTranscriptionProvider.shared.setBusyCheck(check) }
+    }
+
+    /// Releases Cohere Nano as soon as no dictation engine or prompt override uses it.
+    private func refreshCohereNanoResidency() {
+        let isNano = CohereNanoTranscriptionProvider.isCohereNanoModel
+        if isNano(transcriptionModel) || prompts.contains(where: { isNano($0.voiceModelOverride ?? "") }) {
+            return
+        }
+        Task { await CohereNanoTranscriptionProvider.shared.unload(reason: "deselected") }
+    }
+
     /// The idle unload waits while a dictation is starting (before the controller records),
     /// while the controller itself is recording, transcribing, processing or inserting
     /// (including controller-only work such as History Reprocess), or while a meeting starts
@@ -1447,6 +1491,8 @@ final class DictationViewModel: ObservableObject {
 
     /// "Keep model in memory" changed: restart the idle clock under the new duration.
     func keepModelInMemoryDidChange() {
+        Task { await QwenASRRuntime.shared.keepInMemoryDidChange() }
+        Task { await CohereNanoTranscriptionProvider.shared.scheduleIdleUnload() }
         guard let provider = dictationParakeet else { return }
         Task { await provider.scheduleIdleUnload() }
     }
@@ -1490,6 +1536,11 @@ final class DictationViewModel: ObservableObject {
     /// A model finished downloading: re-read the files and, if it is the dictation model, load
     /// it in the background now rather than on the next dictation.
     private func modelFilesDidDownload(_ model: LocalTranscriptionModel) {
+        if model == .cohereNano {
+            guard simpleVoiceEngine == .cohereNanoLocal else { return }
+            Task { await CohereNanoTranscriptionProvider.shared.warmUp() }
+            return
+        }
         if model == .qwen {
             // Fresh Qwen weights: drop any unhealthy engine and verify them now if Qwen is chosen.
             guard simpleVoiceEngine == .qwenLocal else { return }
@@ -1571,6 +1622,7 @@ final class DictationViewModel: ObservableObject {
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
             Task { @MainActor in
+                await CohereNanoTranscriptionProvider.shared.unload(reason: "memory pressure")
                 guard let provider = self?.dictationParakeet else { return }
                 AppLog.dictation.log("Memory pressure warning; unloading Parakeet")
                 await provider.handleMemoryPressure()
@@ -1661,9 +1713,12 @@ final class DictationViewModel: ObservableObject {
                 userInfo: refcon
             ) else { return false }
 
+            guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+                CFMachPortInvalidate(tap)
+                return false
+            }
             eventTap = tap
-            runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-            guard let source = runLoopSource else { return false }
+            runLoopSource = source
 
             CFRunLoopAddSource(CFRunLoopGetMain(), source, CFRunLoopMode.commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
@@ -1744,6 +1799,19 @@ final class DictationViewModel: ObservableObject {
             transcriptionProviderCache.removeValue(forKey: AppConfig.defaultXAIStreamingTranscriptionModel)
         } catch {
             settingsNotice = "Could not save xAI API key: \(error.localizedDescription)"
+        }
+    }
+
+    func saveCohereApiKey(_ value: String) {
+        let kc = KeychainService()
+        do {
+            try kc.setSecret(value, forKey: AppConfig.cohereAPIKeyAlias)
+            settingsNotice = "Cohere API key saved."
+            for model in CohereTranscriptionProvider.models {
+                transcriptionProviderCache.removeValue(forKey: model)
+            }
+        } catch {
+            settingsNotice = "Could not save Cohere API key: \(error.localizedDescription)"
         }
     }
 
@@ -4936,7 +5004,8 @@ final class DictationViewModel: ObservableObject {
             var cleaned = try await provider.process(
                 text: userMessage,
                 userPrompt: prompt?.userPrompt ?? "",
-                settings: settings
+                settings: settings,
+                isDictationCleanup: true
             )
             let rules = vocabSpelling.trimmingCharacters(in: .whitespacesAndNewlines)
             if !rules.isEmpty {
@@ -5646,6 +5715,7 @@ final class DictationViewModel: ObservableObject {
     private func applyProviders(using prompt: PromptConfiguration?) -> Task<Void, Never> {
         let configuration = makeConfiguration(using: prompt)
         refreshParakeetResidency()
+        refreshCohereNanoResidency()
         return Task {
             // A superseded update never lands: applying is one controller step, all or nothing.
             guard !Task.isCancelled else { return }
@@ -5695,6 +5765,12 @@ final class DictationViewModel: ObservableObject {
                 language: voiceLanguage,
                 vocabularyTerms: voiceVocabularyTerms
             )
+        } else if CohereNanoTranscriptionProvider.isCohereNanoModel(voiceModel) {
+            tSettings = TranscriptionSettings(
+                endpoint: URL(string: "https://localhost")!,
+                model: voiceModel,
+                language: voiceLanguage
+            )
         } else if voiceModel == "groq-streaming" {
             let actualModel = AppConfig.defaultTranscriptionModel
             tSettings = TranscriptionSettings(
@@ -5723,6 +5799,14 @@ final class DictationViewModel: ObservableObject {
         } else if voiceModel == AppConfig.defaultXAITranscriptionModel {
             tSettings = TranscriptionSettings(
                 endpoint: AppConfig.xaiSpeechToText,
+                model: voiceModel,
+                timeout: max(5, min(120, transcriptionTimeoutSeconds)),
+                language: voiceLanguage,
+                vocabularyTerms: voiceVocabularyTerms
+            )
+        } else if CohereTranscriptionProvider.isCohereModel(voiceModel) {
+            tSettings = TranscriptionSettings(
+                endpoint: AppConfig.cohereAudioTranscriptions,
                 model: voiceModel,
                 timeout: max(5, min(120, transcriptionTimeoutSeconds)),
                 language: voiceLanguage,
@@ -5830,6 +5914,8 @@ final class DictationViewModel: ObservableObject {
             provider = dictationParakeetProvider()
         } else if QwenASRManager.isQwenModel(model) {
             provider = QwenASRTranscriptionProvider()
+        } else if CohereNanoTranscriptionProvider.isCohereNanoModel(model) {
+            provider = CohereNanoTranscriptionProvider.shared
         } else if model == "groq-streaming" {
             // Keep the existing engine identifier for settings compatibility, but use
             // Groq's stable file upload path. Soniox is the real-time streaming engine.
@@ -5872,6 +5958,12 @@ final class DictationViewModel: ObservableObject {
             provider = XAITranscriptionProvider(
                 client: XAIHTTPClient(apiKeyProvider: {
                     KeychainService().getSecret(forKey: AppConfig.xaiAPIKeyAlias)
+                })
+            )
+        } else if CohereTranscriptionProvider.isCohereModel(model) {
+            provider = CohereTranscriptionProvider(
+                client: CohereHTTPClient(apiKeyProvider: {
+                    KeychainService().getSecret(forKey: AppConfig.cohereAPIKeyAlias)
                 })
             )
         } else {
@@ -6275,13 +6367,22 @@ extension DictationViewModel {
            var decoded = try? JSONDecoder().decode(SimplePromptSettings.self, from: data) {
             // An unedited earlier default gains the new default rules once; the upgraded text
             // is saved so it is not re-evaluated. Edited rules and every other field stay.
+            var upgradedAny = false
             if kind == .dictation,
                let upgraded = SimpleModeDefaults.upgradedDictationRules(decoded.rules) {
                 decoded.rules = upgraded
-                if let upgradedData = try? JSONEncoder().encode(decoded) {
-                    defaults.set(upgradedData, forKey: key)
-                }
+                upgradedAny = true
                 AppLog.dictation.log("SimpleSettings: upgraded unedited default dictation rules")
+            }
+            // The same for an unedited default footer; an edited footer is never touched.
+            if kind == .dictation,
+               let upgraded = SimpleModeDefaults.upgradedDictationFooter(decoded.footer) {
+                decoded.footer = upgraded
+                upgradedAny = true
+                AppLog.dictation.log("SimpleSettings: upgraded unedited default dictation footer")
+            }
+            if upgradedAny, let upgradedData = try? JSONEncoder().encode(decoded) {
+                defaults.set(upgradedData, forKey: key)
             }
             // An emptied part loads empty; its default applies when the prompt is composed.
             return SimpleModeDefaults.editableSettings(decoded, for: kind)
