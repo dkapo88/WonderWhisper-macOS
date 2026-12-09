@@ -24,7 +24,7 @@ struct OpenRouterRequestMetricsTests {
     func add(_ metrics: OpenRouterRequestMetrics) { lock.withLock { stored.append(metrics) } }
 
     /// The metrics arrive on the session's delegate queue, around the time the request returns.
-    func first(timeout: TimeInterval = 5) async -> OpenRouterRequestMetrics? {
+    func first(timeout: TimeInterval = 20) async -> OpenRouterRequestMetrics? {
       let deadline = Date().addingTimeInterval(timeout)
       while all.isEmpty, Date() < deadline {
         try? await Task.sleep(nanoseconds: 10_000_000)

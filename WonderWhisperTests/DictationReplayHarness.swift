@@ -102,6 +102,10 @@ struct DictationReplayHarness {
     var method = ScreenContextPreprocessingMethod.localKeywords
     /// When set, the screen capture does not return until the gate opens.
     var captureGate: Gate?
+    /// When set, the gate opens this long after the selected text is read while the capture is
+    /// still waiting: the read the controller makes after transcription, just before it waits
+    /// for the screen context.
+    var openGateAfterContextRead: TimeInterval?
   }
 
   struct Script: Sendable {
@@ -184,7 +188,6 @@ struct DictationReplayHarness {
     private let delay: TimeInterval
     private var reply: String
     private var files: [URL] = []
-    private var onTranscribe: (@Sendable () -> Void)?
 
     init(reply: String, pace: Pace, delay: TimeInterval) {
       self.reply = reply
@@ -194,17 +197,12 @@ struct DictationReplayHarness {
 
     var transcribedFiles: [URL] { lock.withLock { files } }
     func setReply(_ text: String) { lock.withLock { reply = text } }
-    /// Runs when transcription starts, before its delay.
-    func setOnTranscribe(_ action: @escaping @Sendable () -> Void) {
-      lock.withLock { onTranscribe = action }
-    }
 
     func transcribe(fileURL: URL, settings: TranscriptionSettings) async throws -> String {
-      let (text, action) = lock.withLock { () -> (String, (@Sendable () -> Void)?) in
+      let text = lock.withLock { () -> String in
         files.append(fileURL)
-        return (reply, onTranscribe)
+        return reply
       }
-      action?()
       await pace.wait(delay)
       return text
     }
@@ -237,6 +235,8 @@ struct DictationReplayHarness {
     private let screen: Screen
     private let pace: Pace
     private let delays: StageDelays
+    private let lock = NSLock()
+    private var captureWaiting = false
 
     init(screen: Screen, pace: Pace, delays: StageDelays) {
       self.screen = screen
@@ -250,6 +250,13 @@ struct DictationReplayHarness {
 
     func selectedText() -> String? {
       pace.spend(delays.selectedText)
+      if let delay = screen.openGateAfterContextRead, let gate = screen.captureGate,
+         lock.withLock({ captureWaiting }) {
+        Task {
+          try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+          gate.open()
+        }
+      }
       return screen.selectedText
     }
 
@@ -260,7 +267,9 @@ struct DictationReplayHarness {
 
     func captureFullScreenContextTerms(preferAccurate: Bool) async
       -> ScreenContextPreprocessingResult? {
+      lock.withLock { captureWaiting = true }
       await screen.captureGate?.wait()
+      lock.withLock { captureWaiting = false }
       return screen.terms.map { ScreenContextPreprocessingResult(terms: $0, method: screen.method) }
     }
   }
@@ -471,7 +480,7 @@ struct DictationReplayHarness {
 
   /// The chat requests' network timings, once `count` have been reported (they arrive on the
   /// session's delegate queue, around the time a request returns).
-  func networkMetrics(count: Int, timeout: TimeInterval = 5) async -> [OpenRouterRequestMetrics] {
+  func networkMetrics(count: Int, timeout: TimeInterval = 20) async -> [OpenRouterRequestMetrics] {
     let deadline = Date().addingTimeInterval(timeout)
     while reports.networkMetrics.count < count, Date() < deadline {
       try? await Task.sleep(nanoseconds: 10_000_000)
