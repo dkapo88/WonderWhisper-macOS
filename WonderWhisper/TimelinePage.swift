@@ -85,7 +85,7 @@ struct TimelinePage: View {
       }
     }
     .sheet(item: $promptEntry) { entry in
-      PromptDebugView(entry: entry)
+      PromptDetailsView(entry: entry)
     }
     .alert(
       "Delete this entry?",
@@ -518,9 +518,7 @@ private struct TimelineEntryRow: View {
       Button("Compare Models\u{2026}", systemImage: "square.split.2x1", action: onCompare)
         .disabled(entry.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
-    if entry.llmSystemMessage != nil || entry.llmUserMessage != nil {
-      Button("View Prompt\u{2026}", systemImage: "terminal", action: onViewPrompt)
-    }
+    Button("Prompt Details\u{2026}", systemImage: "doc.text.magnifyingglass", action: onViewPrompt)
     if entry.audioFilename != nil {
       Button("Show Audio in Finder", systemImage: "waveform", action: onShowAudio)
     }

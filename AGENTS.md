@@ -461,6 +461,11 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-09: Prompt Details (issue #160) replaces the "Prompt Debug Information" sheet and the
+  entry menu's "View Prompt…" (now "Prompt Details…", on every entry): facts as chips, a metrics
+  strip, Prompt / Output / Context / JSON on a `NeutralTabBar` (extracted from
+  `IntegrationsTabBar`), text blocks with a `CopyButton` that reads "Copied", and empty states.
+  Stored `HistoryEntry` keys are unchanged. `PromptDetailsClickTests` clicks it off screen.
 - 2026-12-09: Settings › Integrations matches the other Settings pages (issue #154): the pane sits
   on the page surface, Beeper / MCP server is a SwiftUI tab bar (`IntegrationsTabBar`, neutral
   selection, no accent) instead of a segmented picker, and the experimental footnote is gone (the

@@ -244,15 +244,6 @@
       ]
     },
     {
-      "file": "WonderWhisper/PromptDebugView.swift",
-      "hint": "unused",
-      "kind": "var.instance",
-      "name": "selectedTab",
-      "usrs": [
-        "s:13WonderWhisper15PromptDebugViewV11selectedTab33_7071713EF5E9EBBB18DF3DD58BB53E93LLAC0dG0Ovp"
-      ]
-    },
-    {
       "file": "WonderWhisper/Providers.swift",
       "hint": "assignOnlyProperty",
       "kind": "var.instance",
