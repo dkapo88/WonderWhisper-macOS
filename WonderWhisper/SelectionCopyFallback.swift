@@ -6,7 +6,9 @@ import AppKit
 ///
 /// It borrows the user's clipboard and sends keys to the frontmost app, so it keeps three rules:
 /// - Once `isCancelled` answers true (the dictation it reads for is over) it starts nothing more:
-///   no clear, no copy, no retry. A read that is cancelled before it began touches nothing.
+///   no clear, no copy, no retry. It asks right before each of them, so a cancel that arrives
+///   while the clipboard is being read or the menu searched is seen. A read cancelled before
+///   its clear touches nothing; one cancelled after it puts the clipboard back and stops.
 /// - It clears the pasteboard only when the pasteboard is still as this read left it. A change it
 ///   did not make is somebody else's copy.
 /// - It puts the old contents back only while the change count is still the one its own clear or
@@ -29,10 +31,13 @@ struct SelectionCopyFallback {
   func run() -> String? {
     guard !isCancelled() else { return nil }
     let snapshot = PasteboardSnapshot(from: pasteboard)
+    // Reading a large clipboard takes a while, and so does walking the Edit menu below. The
+    // cancellation is asked again after each, right before the step that would act on it.
+    guard !isCancelled() else { return nil }
 
     // The change count after the last change this read made or caused.
     var ours = clear()
-    if !pressCopy() { sendCommandC() }
+    if !pressCopy(), !isCancelled() { sendCommandC() }
     var text = copiedText(ours: &ours, timeout: Self.firstCopyTimeout)
 
     // Some apps ignore the menu path now and then: once more with the keys.

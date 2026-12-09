@@ -108,6 +108,54 @@ struct SelectionCopyFallbackTests {
     }
   }
 
+  /// Cancelled while the clipboard was being read for the snapshot (the second time the read
+  /// asks): still nothing is cleared, no copy is asked for and no key is sent.
+  @Test func aReadCancelledWhileTheClipboardIsReadTouchesNothing() {
+    Self.withPrivatePasteboard { pb in
+      Self.writeUserClipboard(to: pb)
+      let before = Self.contents(of: pb)
+      let countBefore = pb.changeCount
+      let desk = Desk()
+      var asked = 0
+
+      var fallback = Self.fallback(on: pb, desk: desk, menuCopy: { true })
+      fallback.isCancelled = {
+        asked += 1
+        return asked >= 2
+      }
+      let text = fallback.run()
+
+      #expect(text == nil)
+      #expect(pb.changeCount == countBefore)
+      #expect(Self.contents(of: pb) == before)
+      #expect(desk.menuCopies == 0 && desk.commandCs == 0)
+    }
+  }
+
+  /// Cancelled while the Edit menu was searched, which found no Copy item: Command-C is not
+  /// sent in its place, nothing is retried, and the cleared clipboard is put back.
+  @Test func aReadCancelledDuringTheMenuSearchSendsNoKeys() {
+    Self.withPrivatePasteboard { pb in
+      Self.writeUserClipboard(to: pb)
+      let before = Self.contents(of: pb)
+      let desk = Desk()
+
+      let text = Self.fallback(
+        on: pb, desk: desk,
+        menuCopy: {
+          desk.cancel()
+          return false
+        },
+        commandC: { Self.copy("selected words", to: pb) }
+      ).run()
+
+      #expect(text == nil)
+      #expect(desk.menuCopies == 1)
+      #expect(desk.commandCs == 0)
+      #expect(Self.contents(of: pb) == before)
+    }
+  }
+
   /// Cancelled while waiting for the first copy: no retry with Command-C, and the clipboard
   /// (still as this read left it) is put back.
   @Test func aReadCancelledWhileWaitingNeverRetries() {
