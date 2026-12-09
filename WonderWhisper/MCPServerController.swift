@@ -420,9 +420,8 @@ final class MCPServerController: ObservableObject {
   }
 
   /// Returns once no persistent Funnel route to `port` may remain: queued Tailscale work has
-  /// finished and any route found was removed (or Tailscale isn't running, so nothing can
-  /// forward). While Tailscale still reports the route it tries again, so the caller keeps its
-  /// listener bound meanwhile.
+  /// finished and any route found was confirmed removed. Until then (Tailscale still reports
+  /// the route, or can't be read) it tries again, so the caller keeps its listener bound.
   private func confirmNoRoute(to port: Int) async {
     let routes = self.routes
     while !Task.isCancelled {
@@ -484,18 +483,22 @@ final class MCPServerController: ObservableObject {
 
   /// For a normal quit, called unconditionally. Closes Funnel at once, so no Turn On still
   /// under way can launch it afterwards, and drops the result of any Funnel operation still
-  /// running. Returns nil when no Funnel process is alive; otherwise a task that ends them all
-  /// with the listener still bound, finishing within about `limit` seconds: at the limit the
-  /// remaining processes are killed at once.
+  /// running. Returns nil when nothing needs ending, so the app may quit at once. Otherwise
+  /// returns a task that ends every Funnel process with the listener still bound, waits for
+  /// queued Tailscale work, the removal of any persistent route and listeners still being
+  /// retired, and finishes within about `limit` seconds: at the limit the remaining processes
+  /// are killed at once.
   ///
-  /// It also waits, within the same limit, for queued Tailscale work, for the removal of any
-  /// persistent route to the port, and for listeners still being retired.
-  func beginQuitShutdown(limit: TimeInterval = 10) -> Task<Void, Never>? {
+  /// The task's value says whether the app may quit: false when a persistent route Tailscale
+  /// still reports (or can't confirm removed) remains, since quitting would free the port
+  /// while that route still forwards to it.
+  func beginQuitShutdown(limit: TimeInterval = 10) -> Task<Bool, Never>? {
     allowPublicRequests(false)
     funnelGeneration += 1
     let ending = sessions.close()
     let port = self.port
-    guard !ending.isEmpty || routes.isBusy || routes.mayHaveRoute(to: port)
+    let routes = self.routes
+    guard !ending.isEmpty || routes.isBusy || routes.mayHaveAnyRoute
             || !retiringServers.isEmpty else { return nil }
     let finished = MCPOnceFlag()
     let work = Task { @MainActor [weak self] in
@@ -511,13 +514,15 @@ final class MCPServerController: ObservableObject {
       while !finished.isSet, !Date().isOnOrAfter(deadline) {
         try? await Task.sleep(nanoseconds: 50_000_000)
       }
-      guard !finished.isSet else { return }
-      // At the limit: kill what is left at once and give it a moment.
-      work.cancel()
-      let killDeadline = Date().addingTimeInterval(1.5)
-      while !finished.isSet, !Date().isOnOrAfter(killDeadline) {
-        try? await Task.sleep(nanoseconds: 50_000_000)
+      if !finished.isSet {
+        // At the limit: kill what is left at once and give it a moment.
+        work.cancel()
+        let killDeadline = Date().addingTimeInterval(1.5)
+        while !finished.isSet, !Date().isOnOrAfter(killDeadline) {
+          try? await Task.sleep(nanoseconds: 50_000_000)
+        }
       }
+      return !routes.mayHaveAnyRoute
     }
   }
 
@@ -767,25 +772,28 @@ final class MCPFunnelRouteTracker: @unchecked Sendable {
   var isBusy: Bool { lock.withLock { operations > 0 } }
 
   func mayHaveRoute(to port: Int) -> Bool { lock.withLock { suspected.contains(port) } }
+  var mayHaveAnyRoute: Bool { lock.withLock { !suspected.isEmpty } }
 
   func beginOperation() { lock.withLock { operations += 1 } }
   func endOperation() { lock.withLock { operations = max(0, operations - 1) } }
 
   func clear(_ port: Int) { lock.withLock { _ = suspected.remove(port) } }
 
-  /// Records what a status check found.
+  /// Records what a status check found. Only an explicit answer clears a route: when
+  /// Tailscale can't be read (not running, or the command timed out), what was known stays.
   func note(_ state: MCPFunnelState, port: Int) {
     switch state {
     case .on: lock.withLock { _ = suspected.insert(port) }
-    case .off, .conflict, .unavailable: clear(port)
+    case .off, .conflict: clear(port)
+    case .unavailable: break
     }
   }
 
-  /// Records a removal. A route counts as gone when the removal was confirmed, or when
-  /// Tailscale isn't installed or running, so nothing can forward to the port.
+  /// Records a removal. A route counts as gone only when Tailscale confirmed it.
   func note(removal result: Result<Void, MCPFunnelError>, port: Int) {
     switch result {
-    case .success, .failure(.unavailable): clear(port)
+    case .success: clear(port)
+    case .failure(.unavailable): break
     case .failure: lock.withLock { _ = suspected.insert(port) }
     }
   }

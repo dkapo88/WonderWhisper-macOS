@@ -816,7 +816,7 @@ struct MCPPublicAccessControllerTests {
     #expect(early == nil)
 
     fake.releaseStops()
-    await quitting.value
+    #expect(await quitting.value)
     #expect(!controller.hasRunningFunnel)
     #expect(fake.process == nil)
     #expect(controller.status == .running(port: port))
@@ -833,7 +833,7 @@ struct MCPPublicAccessControllerTests {
     #expect(!controller.hasRunningFunnel)
     // The quit closes Funnel first, so the start can't launch, then drains it.
     let quitting = try #require(controller.beginQuitShutdown())
-    await quitting.value
+    #expect(await quitting.value)
     await controller.waitForPublicAccessWork()
     #expect(!fake.calls.contains(MCPTailscaleFunnel.foregroundArguments(port: controller.port)))
     #expect(fake.process == nil)
@@ -893,13 +893,41 @@ struct MCPPublicAccessControllerTests {
 
     let start = Date()
     let stuck = try #require(controller.beginQuitShutdown(limit: 0.3))
-    await stuck.value
+    // The route is still there: the quit is refused, promptly, instead of freeing the port.
+    #expect(await stuck.value == false)
     #expect(Date().timeIntervalSince(start) < 10)
     #expect(fake.funnelPort == port)
 
+    // Tailscale can't be read: that proves nothing, so the quit is still refused.
+    fake.installed = false
+    let unreadable = try #require(controller.beginQuitShutdown(limit: 0.3))
+    #expect(await unreadable.value == false)
+
+    fake.installed = true
     fake.ignoresOff = false
     let quitting = try #require(controller.beginQuitShutdown())
-    await quitting.value
+    #expect(await quitting.value)
+    #expect(fake.funnelPort == nil)
+  }
+
+  @Test func anUnreadableTailscaleNeverReleasesAPortARouteMayStillReach() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await startWithStubbornRoute(controller, fake: fake)
+    let port = controller.port
+
+    // The CLI stops answering while the route is still configured.
+    fake.installed = false
+    controller.setEnabled(false)
+    try await Task.sleep(nanoseconds: 300_000_000)
+    let held = MCPRawHTTP.occupy(port: port)
+    if let held { close(held) }
+    #expect(held == nil)
+
+    fake.installed = true
+    fake.ignoresOff = false
+    await controller.waitForRetiredListeners()
     #expect(fake.funnelPort == nil)
   }
 
@@ -921,7 +949,8 @@ struct MCPPublicAccessControllerTests {
     defer { safety.cancel() }
     let start = Date()
     let quitting = try #require(controller.beginQuitShutdown(limit: 0.3))
-    await quitting.value
+    // The app's own Funnel was killed at the limit, and no persistent route exists.
+    #expect(await quitting.value)
     #expect(Date().timeIntervalSince(start) < 10)
     #expect(fake.process == nil)
     #expect(!controller.hasRunningFunnel)
