@@ -78,7 +78,7 @@ struct MCPServerEndToEndHarness {
 
     let running = MCPServerController(
       defaults: defaults, tokenStore: MCPInMemoryTokenStore(),
-      meetingsDirectory: { store.meetingsDirectory })
+      meetingsDirectory: { store.meetingsDirectory }, funnel: .disabled)
     defer { running.shutdown() }
     running.setPort(MCPRawHTTP.freePort())
     running.setTailscaleHostname("my-mac.tailnet-name.ts.net")
@@ -95,7 +95,7 @@ struct MCPServerEndToEndHarness {
     defer { UserDefaults().removePersistentDomain(forName: otherSuite) }
     let inUse = MCPServerController(
       defaults: otherDefaults, tokenStore: MCPInMemoryTokenStore(),
-      meetingsDirectory: { store.meetingsDirectory })
+      meetingsDirectory: { store.meetingsDirectory }, funnel: .disabled)
     defer { inUse.shutdown() }
     inUse.setPort(blocked)
     inUse.setEnabled(true)

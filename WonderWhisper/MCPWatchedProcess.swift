@@ -38,7 +38,7 @@ final class MCPWatchedProcess: MCPRunningProcess, @unchecked Sendable {
       read -r _ <&3
       kill -CONT "$child"
       kill -TERM "$child"
-      sleep 3
+      sleep "$MCP_WATCHDOG_KILL_AFTER"
       kill -KILL "$child"
     ) 2>/dev/null &
     watcher=$!
@@ -61,9 +61,13 @@ final class MCPWatchedProcess: MCPRunningProcess, @unchecked Sendable {
   private var lifelineClosed = false
 
   /// Starts the program, or returns nil when it cannot be launched.
-  init?(executable: URL, arguments: [String]) {
+  /// `killAfter` is how long the watchdog waits after SIGTERM before SIGKILL (whole seconds).
+  init?(executable: URL, arguments: [String], killAfter: Int = 3) {
     process.executableURL = URL(fileURLWithPath: "/bin/sh")
     process.arguments = ["-c", Self.watchdogScript, executable.path] + arguments
+    var environment = ProcessInfo.processInfo.environment
+    environment["MCP_WATCHDOG_KILL_AFTER"] = String(max(1, killAfter))
+    process.environment = environment
     process.standardInput = lifeline
     process.standardOutput = outputPipe
     process.standardError = outputPipe

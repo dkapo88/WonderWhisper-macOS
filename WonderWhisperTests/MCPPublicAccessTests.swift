@@ -224,11 +224,13 @@ struct MCPPublicAccessTests {
     #expect(errno == ESRCH)
   }
 
-  /// Starts a program that ignores SIGTERM and returns it with its pid.
+  /// Starts a program that ignores SIGTERM and returns it with its pid. Its watchdog waits
+  /// 10 minutes before its own SIGKILL, so only an immediate kill can end it during a test.
   private func stubbornProgram() async throws -> (MCPWatchedProcess, pid_t) {
     let process = try #require(MCPWatchedProcess(
       executable: URL(fileURLWithPath: "/bin/sh"),
-      arguments: ["-c", "trap '' TERM; echo $$; while :; do sleep 1; done"]
+      arguments: ["-c", "trap '' TERM; echo $$; while :; do sleep 1; done"],
+      killAfter: 600
     ))
     var pid: pid_t?
     for _ in 0..<100 where pid == nil {
@@ -239,24 +241,25 @@ struct MCPPublicAccessTests {
   }
 
   @Test func stopKillsAtOnceAtItsDeadlineOrWhenCancelled() async throws {
-    // Without the deadline or cancellation, only the watchdog's SIGKILL after 3 s would end
-    // these programs.
+    // Nothing but the deadline or cancellation can end these programs before 10 minutes, so
+    // finding them gone proves stop() killed them at once. The time limits are loose on
+    // purpose: a stalled test machine must not fail this.
     let (timed, timedPID) = try await stubbornProgram()
     var start = Date()
     await timed.stop(timeout: 0.2)
     #expect(!timed.isRunning)
-    #expect(Date().timeIntervalSince(start) < 2.5)
     #expect(kill(timedPID, 0) == -1)
+    #expect(Date().timeIntervalSince(start) < 120)
 
     let (cancelled, cancelledPID) = try await stubbornProgram()
     start = Date()
-    let stopping = Task { await cancelled.stop(timeout: 60) }
+    let stopping = Task { await cancelled.stop(timeout: 300) }
     try await Task.sleep(nanoseconds: 200_000_000)
     stopping.cancel()
     await stopping.value
     #expect(!cancelled.isRunning)
-    #expect(Date().timeIntervalSince(start) < 2.5)
     #expect(kill(cancelledPID, 0) == -1)
+    #expect(Date().timeIntervalSince(start) < 120)
   }
 
   @Test func serveConfigParsingHandlesEmptyNoticesAndCaseAndSlashes() {
