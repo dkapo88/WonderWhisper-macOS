@@ -1,6 +1,25 @@
 import Foundation
 import OSLog
 
+/// What makes a request dictation cleanup: the transcript's length decides its routing.
+struct DictationCleanupRequest: Sendable, Equatable {
+    /// Words in the dictated transcript (not in the whole prompt around it).
+    var transcriptWords: Int
+
+    init(transcriptWords: Int) { self.transcriptWords = transcriptWords }
+
+    init(transcript: String) {
+        transcriptWords = transcript.split(whereSeparator: \.isWhitespace).count
+    }
+}
+
+/// A streamed request's answer, or why there is none. `report` is nil when the request was not
+/// streamed (a local model server).
+struct StreamedCleanup {
+    let result: Result<String, Error>
+    let report: ChatStreamReport?
+}
+
 final class OpenRouterLLMProvider {
     private let client: OpenRouterHTTPClient
     private let routingPrefProvider: () -> String // returns "latency" or "throughput"
@@ -29,16 +48,27 @@ final class OpenRouterLLMProvider {
         let error: APIError
     }
 
-    /// `isDictationCleanup`: drop a reasoning model's leaked leading `<think>` blocks. Only
-    /// dictation cleanup asks for it; Command, meetings and other callers keep the answer as is.
-    func process(
+    /// One chat request, ready to send.
+    private struct PreparedRequest {
+        let endpoint: URL
+        let body: OpenRouterHTTPClient.ChatRequest
+        let isLocal: Bool
+        let timeout: TimeInterval
+        /// The cleanup message sent, set only for dictation cleanup (see `decodeContent`).
+        let dictationInput: String?
+    }
+
+    /// `stripsThinkBlocks`: dictation cleanup, whose answer loses a reasoning model's leaked
+    /// leading `<think>` blocks. `dictation`: a live dictation's cleanup, whose transcript
+    /// length decides the routing (`dictationRouting`).
+    private func prepare(
         text: String,
         userPrompt: String,
         settings: LLMSettings,
         imageAttachment: LLMImageAttachment?,
-        isDictationCleanup: Bool = false
-    ) async throws -> String {
-        let startTime = Date()
+        stripsThinkBlocks: Bool,
+        dictation: DictationCleanupRequest? = nil
+    ) -> PreparedRequest {
         let hasImage = imageAttachment != nil
         // The gateway travels with the model: a `vercel:` or `local:` prefix routes to the
         // Vercel AI Gateway or the local server (prefix stripped on the wire), anything else
@@ -55,9 +85,12 @@ final class OpenRouterLLMProvider {
             typed.append(.init(role: "user", text: userPrompt, attachment: nil))
         }
 
+        let routing = dictation.map {
+            Self.dictationRouting(preference: routingPrefProvider(), transcriptWords: $0.transcriptWords)
+        } ?? routingPrefProvider()
         let (provider, reasoning) = Self.gatewayRequestOptions(
             endpoint: endpoint,
-            routingPref: routingPrefProvider(),
+            routingPref: routing,
             reasoningMode: settings.openRouterReasoning,
             isLocal: isLocal
         )
@@ -74,14 +107,15 @@ final class OpenRouterLLMProvider {
         // Image requests take longer due to base64 encoding and vision model processing
         let effectiveTimeout = hasImage ? max(settings.timeout * 1.5, 120) : settings.timeout
 
-        os_log("LLM request started - model: %{public}@, has_image: %{public}@, timeout: %.0fs, detail_level: %{public}@, reasoning: %{public}@",
+        os_log("LLM request started - model: %{public}@, has_image: %{public}@, timeout: %.0fs, detail_level: %{public}@, reasoning: %{public}@, routing: %{public}@",
                log: OpenRouterLLMProvider.log,
                type: .debug,
                settings.model,
                hasImage ? "yes" : "no",
                effectiveTimeout,
                imageAttachment?.detail.rawValue ?? "none",
-               settings.openRouterReasoning.rawValue)
+               settings.openRouterReasoning.rawValue,
+               provider?.sort ?? "auto")
 
         if hasImage, let imageData = imageAttachment?.data {
             let imageSizeKB = Double(imageData.count) / 1024.0
@@ -92,26 +126,136 @@ final class OpenRouterLLMProvider {
                    imageSizeKB,
                    base64Size)
         }
+        return PreparedRequest(
+            endpoint: endpoint,
+            body: req,
+            isLocal: isLocal,
+            timeout: effectiveTimeout,
+            dictationInput: stripsThinkBlocks ? text + "\n" + userPrompt : nil
+        )
+    }
 
+    /// `isDictationCleanup`: drop a reasoning model's leaked leading `<think>` blocks. Only
+    /// dictation cleanup asks for it; Command, meetings and other callers keep the answer as is.
+    func process(
+        text: String,
+        userPrompt: String,
+        settings: LLMSettings,
+        imageAttachment: LLMImageAttachment?,
+        isDictationCleanup: Bool = false
+    ) async throws -> String {
+        let startTime = Date()
+        let request = prepare(
+            text: text, userPrompt: userPrompt, settings: settings, imageAttachment: imageAttachment,
+            stripsThinkBlocks: isDictationCleanup
+        )
         do {
             let aggregated = try await client.postChat(
-                to: endpoint,
-                body: req,
-                timeout: effectiveTimeout,
-                local: isLocal
+                to: request.endpoint,
+                body: request.body,
+                timeout: request.timeout,
+                local: request.isLocal
             )
             let elapsed = Date().timeIntervalSince(startTime)
             os_log("LLM request completed in %.2fs", log: OpenRouterLLMProvider.log, type: .debug, elapsed)
-            let sentText = isDictationCleanup ? text + "\n" + userPrompt : nil
-            return try Self.decodeContent(from: aggregated, dictationInput: sentText)
+            return try Self.decodeContent(from: aggregated, dictationInput: request.dictationInput)
         } catch {
-            let elapsed = Date().timeIntervalSince(startTime)
-            let reported = isLocal
-                ? LocalLLMServer.readable(error, base: LocalLLMServer.baseURL())
-                : error
-            os_log("LLM request failed after %.2fs: %{public}@", log: OpenRouterLLMProvider.log, type: .error, elapsed, reported.localizedDescription)
-            throw reported
+            throw report(error, for: request, since: startTime)
         }
+    }
+
+    /// Logs a failed request and returns the error to throw (a local server's is made readable).
+    private func report(_ error: Error, for request: PreparedRequest, since startTime: Date) -> Error {
+        let elapsed = Date().timeIntervalSince(startTime)
+        let reported = request.isLocal
+            ? LocalLLMServer.readable(error, base: LocalLLMServer.baseURL())
+            : error
+        os_log("LLM request failed after %.2fs: %{public}@", log: OpenRouterLLMProvider.log, type: .error, elapsed, reported.localizedDescription)
+        return reported
+    }
+
+    /// A live dictation's request, streamed so that only silence is limited, never the length
+    /// of the answer (`OpenRouterHTTPClient.completeStreamedChat`). The whole answer comes back
+    /// at once, or an error: a partial answer is never returned.
+    ///
+    /// `dictation` is set for dictation cleanup only: its transcript length decides the routing,
+    /// and leaked leading `<think>` blocks are dropped (see `prepare`). `deadlines` defaults to
+    /// `settings.timeout` as the longest silence and the measured hedge delay for this model.
+    /// A local model server has no streaming path and answers as `process` does.
+    func processStreamed(
+        text: String,
+        userPrompt: String,
+        settings: LLMSettings,
+        dictation: DictationCleanupRequest? = nil,
+        deadlines: ChatStreamDeadlines? = nil
+    ) async -> StreamedCleanup {
+        let startTime = Date()
+        let request = prepare(
+            text: text, userPrompt: userPrompt, settings: settings, imageAttachment: nil,
+            stripsThinkBlocks: dictation != nil, dictation: dictation
+        )
+        guard !request.isLocal else {
+            do {
+                let data = try await client.postChat(
+                    to: request.endpoint, body: request.body, timeout: request.timeout, local: true
+                )
+                return StreamedCleanup(
+                    result: Result { try Self.decodeContent(from: data, dictationInput: request.dictationInput) },
+                    report: nil
+                )
+            } catch {
+                return StreamedCleanup(result: .failure(report(error, for: request, since: startTime)), report: nil)
+            }
+        }
+
+        let model = request.body.model
+        let streamed = await client.completeStreamedChat(
+            to: request.endpoint,
+            body: request.body,
+            deadlines: deadlines ?? Self.streamDeadlines(
+                timeout: request.timeout,
+                hedgeDelay: ChatFirstTokenBudget.hedgeDelay(url: request.endpoint, model: model)
+            )
+        )
+        switch streamed.result {
+        case .success(let content):
+            if let firstToken = streamed.report.requestFirstToken {
+                ChatFirstTokenBudget.record(firstToken, url: request.endpoint, model: model)
+            }
+            os_log("LLM stream completed in %.2fs", log: OpenRouterLLMProvider.log, type: .debug,
+                   Date().timeIntervalSince(startTime))
+            return StreamedCleanup(
+                result: .success(Self.extractFormattedText(from: content, dictationInput: request.dictationInput)),
+                report: streamed.report
+            )
+        case .failure(let error):
+            return StreamedCleanup(
+                result: .failure(report(error, for: request, since: startTime)), report: streamed.report
+            )
+        }
+    }
+
+    /// The streamed request's deadlines for a `timeout`: the longest wait for the first token
+    /// and the longest gap between chunks. A hedge that could not start before the first-token
+    /// deadline is left out.
+    static func streamDeadlines(timeout: TimeInterval, hedgeDelay: TimeInterval) -> ChatStreamDeadlines {
+        ChatStreamDeadlines(
+            firstToken: timeout, idle: timeout, hedgeAfter: hedgeDelay < timeout ? hedgeDelay : nil
+        )
+    }
+
+    /// Above this many words in the transcript, dictation cleanup on automatic routing asks for
+    /// the provider with the highest throughput instead of the lowest latency.
+    static let throughputRoutingWordThreshold = 150
+
+    /// OpenRouter routing for dictation cleanup. "auto" (nothing chosen) sorts providers by
+    /// speed: the quickest first token for a short or medium dictation, the most tokens per
+    /// second for a long one, where writing the answer takes longer than starting it. Any
+    /// other preference is the user's own choice and is returned as it is.
+    static func dictationRouting(preference: String, transcriptWords: Int) -> String {
+        let chosen = preference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard chosen.isEmpty || chosen.lowercased() == "auto" else { return preference }
+        return transcriptWords > throughputRoutingWordThreshold ? "throughput" : "latency"
     }
 
     /// Where a request for `settings` goes: the model's own gateway for a `vercel:` or `local:`
@@ -159,7 +303,8 @@ final class OpenRouterLLMProvider {
     /// Vercel AI Gateway speaks the same OpenAI-compatible protocol with the same
     /// `provider/model` IDs, but OpenRouter's `provider.sort` routing and `reasoning`
     /// objects are not part of its schema, so both are omitted there, and for a local server.
-    /// Routing: "auto" (default) sends no provider preference on OpenRouter either.
+    /// Routing: "auto" sends no provider preference on OpenRouter either; dictation cleanup
+    /// resolves "auto" first (`dictationRouting`).
     static func gatewayRequestOptions(
         endpoint: URL,
         routingPref: String,
@@ -217,7 +362,7 @@ final class OpenRouterLLMProvider {
         return answer.isEmpty || hasTag(answer) ? response : answer
     }
 
-    private static func extractFormattedText(from rawResponse: String, dictationInput: String?) -> String {
+    static func extractFormattedText(from rawResponse: String, dictationInput: String?) -> String {
         let response = dictationInput.map { strippingLeadingThinkBlocks(from: rawResponse, input: $0) }
             ?? rawResponse
         // Try OUTPUT tag first

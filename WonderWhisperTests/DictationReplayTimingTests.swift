@@ -76,7 +76,8 @@ struct DictationReplayTimingTests {
     // The one cleanup request was answered by the stub and its network timings were reported.
     #expect(harness.chat.requestHosts == [harness.chat.host])
     let network = try #require(await harness.networkMetrics(count: 1).first)
-    #expect(network.kind == .chat)
+    // A live dictation's cleanup is streamed.
+    #expect(network.kind == .stream)
     #expect(network.route == "custom")
     #expect(network.status == 200)
     #expect(!network.logLine().contains(Harness.apiKey))

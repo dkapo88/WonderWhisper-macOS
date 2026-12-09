@@ -1,7 +1,7 @@
 import Foundation
 import OSLog
 
-actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
+actor XAIStreamingTranscriptionProvider: TranscriptionProvider, DictationPreviewTranscriptProviding {
   private static let defaultEndpointingMs = 800
   private static let maxCreatedWaitMs = 2_500
   private static let maxFinalizeWaitMs = 10_000
@@ -353,6 +353,11 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     default:
       break
     }
+  }
+
+  /// The transcript so far, exactly as `endRealtime` would return it now.
+  func previewTranscriptSnapshot() -> String {
+    currentTranscript()
   }
 
   private func currentTranscript() -> String {

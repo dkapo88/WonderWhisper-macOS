@@ -135,6 +135,14 @@ public enum OpenRouterReasoningMode: String, CaseIterable, Codable, Hashable {
     case low
     case medium
 
+    /// The level dictation cleanup sends. `omit` is the setting nobody has changed, and there
+    /// it becomes `off`: cleanup needs no thinking, and a reasoning model left to its own
+    /// default can think for seconds before the first word. A level the user picked is kept.
+    /// A model that refuses `off` is sent no field instead (`ChatReasoningSupport`).
+    public var forDictationCleanup: OpenRouterReasoningMode {
+        self == .omit ? .off : self
+    }
+
     public var displayName: String {
         switch self {
         case .omit: return "Omit"
@@ -148,7 +156,7 @@ public enum OpenRouterReasoningMode: String, CaseIterable, Codable, Hashable {
     public var detail: String {
         switch self {
         case .omit:
-            return "Send no reasoning field for broad model compatibility."
+            return "Send no reasoning field for broad model compatibility. Dictation cleanup asks for reasoning off instead, and goes back to no field for a model that refuses."
         case .off:
             return "Request reasoning off where the model/provider supports effort none."
         case .minimal:

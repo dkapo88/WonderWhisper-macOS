@@ -149,12 +149,24 @@ struct DictationReplayHarness {
     var openGateAfterTranscription: TimeInterval?
   }
 
+  /// How a streamed cleanup answer ends.
+  enum StreamEnding: Sendable {
+    /// `finish_reason: stop`, then `[DONE]`.
+    case complete
+    /// The stream closes after the text, before any `finish_reason` or `[DONE]`.
+    case endedEarly
+    /// The model ran out of tokens: `finish_reason: length`, then `[DONE]`.
+    case length
+  }
+
   struct Script: Sendable {
     var transcript = "hello world"
     /// The cleanup model's answer; nil turns cleanup off.
     var llmAnswer: String?
     /// The stubbed chat endpoint's HTTP status.
     var llmStatus = 200
+    /// How the stubbed endpoint's streamed answer ends.
+    var llmStreamEnding = StreamEnding.complete
     var delays = StageDelays()
     var screen = Screen()
     var audioSeconds = 1.2
@@ -386,14 +398,18 @@ struct DictationReplayHarness {
     private let delay: TimeInterval
     private var status: Int
     private var answer: String
+    private let ending: StreamEnding
     private var bodies: [Data] = []
     private var hosts: [String] = []
 
-    init(answer: String, status: Int, pace: Pace, delay: TimeInterval) {
+    init(
+      answer: String, status: Int, pace: Pace, delay: TimeInterval, ending: StreamEnding = .complete
+    ) {
       self.answer = answer
       self.status = status
       self.pace = pace
       self.delay = delay
+      self.ending = ending
     }
 
     var url: URL { URL(string: "https://\(host)/api/v1/chat/completions") ?? URL(fileURLWithPath: "/") }
@@ -420,10 +436,28 @@ struct DictationReplayHarness {
       guard status == 200 else {
         return (status, Data(#"{"error":{"message":"replay stub failure"}}"#.utf8))
       }
-      let reply: [String: Any] = [
-        "choices": [["index": 0, "message": ["role": "assistant", "content": "<OUTPUT>\(answer)</OUTPUT>"]]]
+      let content = "<OUTPUT>\(answer)</OUTPUT>"
+      let sent = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+      guard sent?["stream"] as? Bool == true else {
+        let reply: [String: Any] = [
+          "choices": [["index": 0, "message": ["role": "assistant", "content": content]]]
+        ]
+        return (200, (try? JSONSerialization.data(withJSONObject: reply)) ?? Data())
+      }
+      // A live dictation's cleanup is streamed: the same answer as server-sent events.
+      var chunks: [[String: Any]] = [
+        ["choices": [["index": 0, "delta": ["role": "assistant", "content": content]]]]
       ]
-      return (200, (try? JSONSerialization.data(withJSONObject: reply)) ?? Data())
+      if ending != .endedEarly {
+        let reason = ending == .length ? "length" : "stop"
+        chunks.append(["choices": [["index": 0, "delta": [String: Any](), "finish_reason": reason]]])
+      }
+      let events = chunks.map { chunk -> String in
+        let json = (try? JSONSerialization.data(withJSONObject: chunk)) ?? Data()
+        return "data: " + String(decoding: json, as: UTF8.self) + "\n\n"
+      }
+      let done = ending == .endedEarly ? "" : "data: [DONE]\n\n"
+      return (200, Data((events.joined() + done).utf8))
     }
   }
 
@@ -536,7 +570,8 @@ struct DictationReplayHarness {
     let screen = ScreenContext(screen: script.screen, pace: pace, delays: script.delays)
     let inserter = Inserter(pace: pace, delay: script.delays.paste, method: script.pasteMethod)
     let chat = ChatEndpoint(
-      answer: script.llmAnswer ?? "", status: script.llmStatus, pace: pace, delay: script.delays.llm
+      answer: script.llmAnswer ?? "", status: script.llmStatus, pace: pace, delay: script.delays.llm,
+      ending: script.llmStreamEnding
     )
     let reports = Reports()
     let client = OpenRouterHTTPClient(

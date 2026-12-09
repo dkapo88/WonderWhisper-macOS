@@ -7,18 +7,22 @@ struct OpenRouterHTTPClient {
     private let retryBaseDelay: TimeInterval
     /// Also receives each chat request's network timings (they are always logged).
     private let metricsSink: OpenRouterMetricsCollector.Sink?
+    /// Where the models that refuse "reasoning off" are remembered (`ChatReasoningSupport`).
+    private let reasoningDefaults: UserDefaults
     static let log = OSLog(subsystem: AppConfig.bundleIdentifier, category: "OpenRouter")
 
     init(
         apiKeyProvider: @escaping () -> String?,
         session: URLSession? = nil,
         retryBaseDelay: TimeInterval = 0.5,
-        metricsSink: OpenRouterMetricsCollector.Sink? = nil
+        metricsSink: OpenRouterMetricsCollector.Sink? = nil,
+        reasoningDefaults: UserDefaults = AppConfig.defaults
     ) {
         self.apiKeyProvider = apiKeyProvider
         self.customSession = session
         self.retryBaseDelay = retryBaseDelay
         self.metricsSink = metricsSink
+        self.reasoningDefaults = reasoningDefaults
     }
 
     static let session: URLSession = {
@@ -216,33 +220,103 @@ struct OpenRouterHTTPClient {
         }
     }
 
-    /// The request as sent: `temperature` left out when this model already rejected it.
-    private func encoded(_ body: ChatRequest, for url: URL) throws -> Data {
-        let data = try JSONEncoder().encode(body)
-        guard body.temperature != nil,
-              ChatTemperatureSupport.rejects(url: url, model: body.model) else { return data }
-        return try Self.removingTemperature(from: data)
+    /// The request as sent: `temperature` and "reasoning off" are left out when this model
+    /// already refused them.
+    func encoded(_ body: ChatRequest, for url: URL) throws -> Data {
+        var data = try JSONEncoder().encode(body)
+        if body.temperature != nil, ChatTemperatureSupport.rejects(url: url, model: body.model) {
+            data = try Self.removingTemperature(from: data)
+        }
+        if body.reasoning?.effort == ChatRequest.ReasoningOptions.disabled.effort,
+           ChatReasoningSupport.rejectsOff(url: url, model: body.model, defaults: reasoningDefaults) {
+            data = try Self.removing(.reasoningOff, from: data)
+        }
+        return data
     }
 
     /// The same encoded request without `temperature`; every other field is kept as sent.
     static func removingTemperature(from data: Data) throws -> Data {
+        try removing(.temperature, from: data)
+    }
+
+    /// A request field a model can refuse with an HTTP 400 that names it. The request is then
+    /// sent once more without the field, and the refusal is remembered once that has worked.
+    enum RejectedField: String, Sendable {
+        case temperature
+        /// `reasoning: {effort: "none"}`: a model whose reasoning cannot be turned off.
+        case reasoningOff = "reasoning"
+
+        /// Words a refusal of this field uses.
+        fileprivate var mentions: [String] {
+            switch self {
+            case .temperature: return ["temperature"]
+            case .reasoningOff: return ["reasoning", "effort", "thinking"]
+            }
+        }
+
+        fileprivate func wasSent(in request: [String: Any]) -> Bool {
+            switch self {
+            case .temperature:
+                return request["temperature"] != nil
+            case .reasoningOff:
+                let effort = (request["reasoning"] as? [String: Any])?["effort"] as? String
+                return effort == ChatRequest.ReasoningOptions.disabled.effort
+            }
+        }
+    }
+
+    private static func removing(_ field: RejectedField, from data: Data) throws -> Data {
         guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return data
         }
-        object.removeValue(forKey: "temperature")
+        object.removeValue(forKey: field.rawValue)
         return try JSONSerialization.data(withJSONObject: object)
     }
 
-    /// An HTTP 400 whose body mentions `temperature`, to a request that sent one: retried once
-    /// without it. A false positive costs one extra request and then surfaces that one's error.
-    private struct TemperatureRejected: Error {}
+    private struct FieldRejected: Error { let field: RejectedField }
 
-    private static func checkTemperatureRejection(status: Int, body: Data, request: Data) throws {
-        let sent = (try? JSONSerialization.jsonObject(with: request)) as? [String: Any]
-        guard status == 400, sent?["temperature"] != nil,
-              String(decoding: body, as: UTF8.self).range(of: "temperature", options: .caseInsensitive) != nil
+    /// An HTTP 400 whose body names a field the request sent. A false positive costs one extra
+    /// request and then surfaces that one's error. `temperature` is checked first: some
+    /// refusals of it mention thinking too.
+    private static func checkFieldRejection(status: Int, body: Data, request: Data) throws {
+        guard status == 400,
+              let sent = (try? JSONSerialization.jsonObject(with: request)) as? [String: Any]
         else { return }
-        throw TemperatureRejected()
+        let text = String(decoding: body, as: UTF8.self)
+        for field in [RejectedField.temperature, .reasoningOff] where field.wasSent(in: sent) {
+            if field.mentions.contains(where: { text.range(of: $0, options: .caseInsensitive) != nil }) {
+                throw FieldRejected(field: field)
+            }
+        }
+    }
+
+    /// Sends `request`; when the model refuses a field, sends it again without that field. Each
+    /// field is dropped at most once, so a request is sent three times at the very most. Returns
+    /// what was dropped, for the caller to remember once the answer is good.
+    private func sendDroppingRejectedFields<Response>(
+        _ request: Data, send: (Data) async throws -> Response
+    ) async throws -> (response: Response, dropped: [RejectedField]) {
+        var request = request
+        var dropped: [RejectedField] = []
+        while true {
+            do {
+                return (try await send(request), dropped)
+            } catch let rejection as FieldRejected where !dropped.contains(rejection.field) {
+                dropped.append(rejection.field)
+                request = try Self.removing(rejection.field, from: request)
+            }
+        }
+    }
+
+    private func remember(_ dropped: [RejectedField], url: URL, model: String) {
+        for field in dropped {
+            switch field {
+            case .temperature:
+                ChatTemperatureSupport.markRejected(url: url, model: model)
+            case .reasoningOff:
+                ChatReasoningSupport.markRejected(url: url, model: model, defaults: reasoningDefaults)
+            }
+        }
     }
 
     // Non-streaming chat. `local`: the model's route is a local server (no key or app headers,
@@ -250,18 +324,12 @@ struct OpenRouterHTTPClient {
     func postChat(
         to url: URL, body: ChatRequest, timeout: TimeInterval, local: Bool = false
     ) async throws -> Data {
-        let request = try encoded(body, for: url)
-        do {
-            return try await sendChat(to: url, body: request, timeout: timeout, local: local)
-        } catch is TemperatureRejected {
-            let data = try await sendChat(
-                to: url, body: Self.removingTemperature(from: request), timeout: timeout,
-                local: local
-            )
-            // Remembered only once the request without it has worked.
-            ChatTemperatureSupport.markRejected(url: url, model: body.model)
-            return data
+        let sent = try await sendDroppingRejectedFields(try encoded(body, for: url)) { request in
+            try await sendChat(to: url, body: request, timeout: timeout, local: local)
         }
+        // Remembered only once the request without the field has worked.
+        remember(sent.dropped, url: url, model: body.model)
+        return sent.response
     }
 
     private func sendChat(
@@ -279,7 +347,7 @@ struct OpenRouterHTTPClient {
         )
         let (data, resp) = try await (customSession ?? Self.session).data(for: req, delegate: metrics)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            try Self.checkTemperatureRejection(status: http.statusCode, body: data, request: body)
+            try Self.checkFieldRejection(status: http.statusCode, body: data, request: body)
             throw ProviderError.http(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "<no body>")
         }
         return data
@@ -288,25 +356,17 @@ struct OpenRouterHTTPClient {
     /// Streaming chat (server-sent events). Yields each piece of the answer's text as it
     /// arrives. Cancelling the consuming task cancels the request.
     func streamChat(to url: URL, body: ChatRequest, timeout: TimeInterval) -> AsyncThrowingStream<String, Error> {
-        let streamingBody = body.with(temperature: body.temperature, stream: true)
-        return AsyncThrowingStream { continuation in
+        AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let request = try encoded(streamingBody, for: url)
-                    let bytes: URLSession.AsyncBytes
-                    var retried = false
-                    do {
-                        bytes = try await openStream(to: url, body: request, timeout: timeout)
-                    } catch is TemperatureRejected {
-                        // Only the HTTP status is retried, before any text has been yielded.
-                        retried = true
-                        bytes = try await openStream(
-                            to: url, body: Self.removingTemperature(from: request), timeout: timeout
-                        )
+                    // Only the HTTP status is retried, before any text has been yielded.
+                    let stream = try await openStream(to: url, body: body, timeout: timeout)
+                    try await OpenRouterStreamParser.relay(stream.bytes.lines) {
+                        stream.firstToken.note()
+                        continuation.yield($0)
                     }
-                    try await OpenRouterStreamParser.relay(bytes.lines) { continuation.yield($0) }
-                    // Remembered only once the answer without it has finished.
-                    if retried { ChatTemperatureSupport.markRejected(url: url, model: body.model) }
+                    // Remembered only once the answer without the field has finished.
+                    stream.remember()
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -316,20 +376,47 @@ struct OpenRouterHTTPClient {
         }
     }
 
-    /// Sends the streaming request and returns its body once the status is a success.
-    private func openStream(
+    /// An open streamed answer: its body, the mark for its first content token, and what to
+    /// remember once it has finished.
+    struct OpenedStream {
+        let bytes: URLSession.AsyncBytes
+        let firstToken: ChatFirstTokenMark
+        /// Records the fields the model refused. Call once the answer is complete.
+        let remember: @Sendable () -> Void
+    }
+
+    /// Sends `body` as a streaming request and returns its body once the status is a success,
+    /// after dropping any field the model refuses.
+    func openStream(to url: URL, body: ChatRequest, timeout: TimeInterval) async throws -> OpenedStream {
+        let streamingBody = body.with(temperature: body.temperature, stream: true)
+        let sent = try await sendDroppingRejectedFields(try encoded(streamingBody, for: url)) { request in
+            try await sendStream(to: url, body: request, timeout: timeout)
+        }
+        let client = self
+        let dropped = sent.dropped
+        let model = body.model
+        return OpenedStream(
+            bytes: sent.response.bytes,
+            firstToken: sent.response.firstToken,
+            remember: { client.remember(dropped, url: url, model: model) }
+        )
+    }
+
+    /// One streaming request: its body once the status is a success.
+    private func sendStream(
         to url: URL,
         body: Data,
         timeout: TimeInterval
-    ) async throws -> URLSession.AsyncBytes {
+    ) async throws -> (bytes: URLSession.AsyncBytes, firstToken: ChatFirstTokenMark) {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         try setGatewayHeaders(on: &req, local: false)
         req.httpBody = body
+        let firstToken = ChatFirstTokenMark()
         let metrics = OpenRouterMetricsCollector.delegate(
-            kind: .stream, url: url, local: false, sink: metricsSink
+            kind: .stream, url: url, local: false, sink: metricsSink, firstToken: firstToken
         )
         let (bytes, resp) = try await (customSession ?? Self.session).bytes(for: req, delegate: metrics)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -338,13 +425,13 @@ struct OpenRouterHTTPClient {
                 data.append(byte)
                 if data.count >= 4_096 { break }
             }
-            try Self.checkTemperatureRejection(status: http.statusCode, body: data, request: body)
+            try Self.checkFieldRejection(status: http.statusCode, body: data, request: body)
             throw ProviderError.http(
                 status: http.statusCode,
                 body: OpenRouterStreamParser.errorMessage(in: data)
             )
         }
-        return bytes
+        return (bytes, firstToken)
     }
 
     struct TranscriptionRequest: Encodable {
@@ -385,8 +472,9 @@ struct OpenRouterHTTPClient {
 enum OpenRouterStreamParser {
     enum Event: Equatable {
         case delta(String)
-        /// The chunk carrying `finish_reason`: the answer is complete (with any last text).
-        case finished(String)
+        /// The chunk carrying `finish_reason`: the answer has ended (with any last text). The
+        /// reason says how: `stop` when complete, `length` when the model was cut off.
+        case finished(String, reason: String)
         case done
         case failure(status: Int, message: String)
         case ignore
@@ -449,10 +537,21 @@ enum OpenRouterStreamParser {
             if reason == "error" {
                 return .failure(status: 502, message: "The provider stopped the answer with an error.")
             }
-            return .finished(text)
+            return .finished(text, reason: reason)
         }
         guard !text.isEmpty else { return .ignore }
         return .delta(text)
+    }
+
+    /// Whether `line` carries stream data. Comments (": OPENROUTER PROCESSING") and blank
+    /// lines do not: a gateway sends them to keep the connection open while nothing arrives.
+    static func isDataLine(_ line: String) -> Bool {
+        line.trimmingCharacters(in: .whitespaces).hasPrefix("data:")
+    }
+
+    /// Finish reasons of an answer that was cut short. Its text is never used as the answer.
+    static func isTruncation(_ finishReason: String) -> Bool {
+        ["length", "content_filter"].contains(finishReason.lowercased())
     }
 
     /// Reads stream lines, handing each delta to `onDelta`. Complete only on `[DONE]` or a
@@ -467,7 +566,7 @@ enum OpenRouterStreamParser {
             switch event(for: line) {
             case .delta(let text):
                 onDelta(text)
-            case .finished(let text):
+            case .finished(let text, _):
                 if !text.isEmpty { onDelta(text) }
                 finished = true
             case .done:
@@ -479,6 +578,31 @@ enum OpenRouterStreamParser {
             }
         }
         if !finished { throw StreamError.endedEarly }
+    }
+
+    private struct PlainAnswer: Decodable {
+        struct Choice: Decodable {
+            struct Message: Decodable { let content: String? }
+            let message: Message?
+            let finish_reason: String?
+        }
+        let choices: [Choice]?
+        let error: Chunk.APIError?
+    }
+
+    /// The answer in a body that is one JSON chat completion instead of an event stream: an
+    /// endpoint that ignored `stream`. Nil when the body is not that (so the stream simply
+    /// ended early); throws the body's own error when it carries one.
+    static func plainAnswer(in body: String) throws -> (text: String, finishReason: String?)? {
+        guard let data = body.data(using: .utf8),
+              let answer = try? JSONDecoder().decode(PlainAnswer.self, from: data) else { return nil }
+        if let error = answer.error {
+            throw ProviderError.http(
+                status: error.code?.value ?? 500, body: error.message ?? "Provider error"
+            )
+        }
+        guard let choice = answer.choices?.first, let text = choice.message?.content else { return nil }
+        return (text, choice.finish_reason)
     }
 
     /// A short, readable message from an error body; never the whole body.

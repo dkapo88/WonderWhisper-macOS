@@ -192,7 +192,7 @@ struct ModelsSettingsPane: View {
         Text("Throughput").tag("throughput")
       } label: {
         Text("Routing priority")
-        Text("Auto lets OpenRouter decide.")
+        Text("Auto picks the fastest provider for dictation cleanup and lets OpenRouter decide for everything else.")
       }
       .pickerStyle(.segmented)
 

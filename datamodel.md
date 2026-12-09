@@ -434,7 +434,7 @@ erDiagram
 
 **TranscriptionSettings**: Configuration for speech-to-text providers (Parakeet V3 local capture, Groq Whisper Turbo, OpenRouter speech-to-text, xAI Grok Speech-to-Text, and Soniox streaming)
 
-**LLMSettings**: Configuration for language model providers (OpenRouter only; legacy Cerebras keychain support remains). OpenRouter chat requests explicitly send `reasoning.effort = "none"` and `reasoning.exclude = true` for post-processing and command LLM calls; this is a request default, not a persisted UserDefaults setting.
+**LLMSettings**: Configuration for language model providers (OpenRouter only; legacy Cerebras keychain support remains). OpenRouter chat requests send the reasoning level chosen in Settings (`llm.openrouter.reasoning`, default `omit`: no field) or on the prompt. For the Dictation prompt, `omit` is sent as `reasoning.effort = "none"`; this is resolved per request and never written back. Routing `auto` is likewise resolved per dictation cleanup request (`latency` up to 150 transcript words, `throughput` above) and sends no preference elsewhere.
 
 ---
 
@@ -633,7 +633,8 @@ Qwen3-ASR 0.6B weights are not stored under Application Support. speech-swift ca
 | `llm.localServer.baseURL` | String | Local OpenAI-compatible server for `local:` models (default `http://127.0.0.1:11434/v1`; http only for loopback). Per Mac, not synced |
 | `llm.systemPrompt` | String | Last-selected system prompt text |
 | `llm.userMessage` | String | Last-selected user prompt text |
-| `llm.openrouter.routing` | String | OpenRouter routing priority (auto/latency/throughput) |
+| `llm.openrouter.routing` | String | OpenRouter routing priority (auto/latency/throughput). `auto` sorts by speed for dictation cleanup and sends no preference otherwise |
+| `llm.reasoningOff.rejectedModels` | [String] | Per Mac, not synced. `host\|model` of up to 32 models that refused `reasoning.effort = "none"`; their requests leave the field out (`ChatReasoningSupport`) |
 | `screenContext.enabled` | Bool | Screen context capture enabled |
 | `screenContext.captureMode` | String | Capture mode (image/text) |
 | `clipboardContext.enabled` | Bool | Clipboard context enabled |
@@ -920,6 +921,10 @@ struct AppConfig {
 
 ### Changelog
 
+- **v1.38 (December 10, 2026)**: Added `llm.reasoningOff.rejectedModels` (per Mac, not synced).
+  `llm.openrouter.reasoning = omit` now means reasoning off for the Dictation prompt and
+  `llm.openrouter.routing = auto` means speed-sorted routing for dictation cleanup; stored values
+  are unchanged.
 - **v1.37 (December 8, 2026)**: Retired the Hermes integration. Its `hermes.*` defaults, the
   `HermesChat/` files and the `HERMES_API_SERVER_KEY` Keychain item are no longer read, written or
   synced and stay in place; the response window has only the Beeper source and no voice reply.
