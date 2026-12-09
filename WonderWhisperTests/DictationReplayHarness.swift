@@ -296,6 +296,8 @@ struct DictationReplayHarness {
     private let delays: StageDelays
     private let lock = NSLock()
     private var selectedReads = 0
+    private var selectedReadsBegun = 0
+    private var selectedReadsCancelled = 0
     private var fieldReads = 0
     private var captures = 0
     private var cancelledCaptures = 0
@@ -308,6 +310,11 @@ struct DictationReplayHarness {
 
     /// How many times the selection and the focused field have been read so far.
     var textReads: (selected: Int, field: Int) { lock.withLock { (selectedReads, fieldReads) } }
+    /// Reads of the selection that have been asked for, including one still held at its gate.
+    var selectionReadsBegun: Int { lock.withLock { selectedReadsBegun } }
+    /// Reads of the selection that found their task cancelled once past the gate: the point
+    /// where the real read stops before it borrows the clipboard or sends Command-C.
+    var cancelledSelectionReads: Int { lock.withLock { selectedReadsCancelled } }
     var captureCount: Int { lock.withLock { captures } }
     /// Captures whose task was cancelled while they were still running.
     var cancelledCaptureCount: Int { lock.withLock { cancelledCaptures } }
@@ -332,9 +339,14 @@ struct DictationReplayHarness {
     }
 
     func selectedText() -> String? {
+      lock.withLock { selectedReadsBegun += 1 }
       pace.spend(delays.selectedText)
       screen.selectedTextGate?.wait()
-      lock.withLock { selectedReads += 1 }
+      let cancelled = Task.isCancelled
+      lock.withLock {
+        selectedReads += 1
+        if cancelled { selectedReadsCancelled += 1 }
+      }
       return screen.selectedText
     }
 

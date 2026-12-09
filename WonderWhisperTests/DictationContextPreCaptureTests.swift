@@ -110,6 +110,54 @@ struct DictationContextPreCaptureTests {
     #expect(run.inserted == ["Rewritten. "])
   }
 
+  /// Escape while the start read is still running cancels that read. The real read checks for
+  /// this before it clears the clipboard or sends Command-C, so a cancelled dictation never
+  /// borrows the clipboard of whatever app is in front by then.
+  @Test func cancellingTheRecordingCancelsTheSelectionReadStillRunning() async throws {
+    var script = Harness.Script()
+    script.screen.selectedText = "the roadmap paragraph"
+    let readGate = Harness.BlockingGate()
+    script.screen.selectedTextGate = readGate
+    let harness = try await Harness.make(script, pace: .real)
+    defer {
+      readGate.open()
+      harness.cleanUp()
+    }
+
+    await harness.startRecording(waitForStartRead: false)
+    try await Self.wait("the selection read to begin") { harness.screen.selectionReadsBegun == 1 }
+    await harness.controller.cancel()
+    #expect(await harness.controller.currentState() == .idle)
+
+    // Only now is the read let through to where it would touch the clipboard.
+    readGate.open()
+    try await Self.wait("the selection read to return") { harness.screen.textReads.selected == 1 }
+    #expect(harness.screen.cancelledSelectionReads == 1)
+    // The focused field is not read after the cancel either.
+    #expect(harness.screen.textReads.field == 0)
+    #expect(harness.inserter.inserted.isEmpty)
+  }
+
+  /// A read that was still queued when its dictation was cancelled reads nothing at all.
+  @Test func aReadCancelledBeforeItBeganReadsNothing() async {
+    var screen = Harness.Screen()
+    screen.selectedText = "picked words"
+    screen.activeTextField = "Draft"
+    let standIn = Harness.ScreenContext(screen: screen, pace: .real, delays: Harness.StageDelays())
+    let begin = Harness.Gate()
+
+    let read = Task.detached { () -> DictationTextContext in
+      await begin.wait()
+      return DictationController.readTextContext(from: standIn, selection: true, field: true)
+    }
+    read.cancel()
+    begin.open()
+
+    #expect(await read.value == DictationTextContext())
+    #expect(standIn.selectionReadsBegun == 0)
+    #expect(standIn.textReads.selected == 0 && standIn.textReads.field == 0)
+  }
+
   /// One pass: the selection, then the focused field unless something is selected.
   @Test func oneReadCoversTheSelectionThenTheFieldUnlessSomethingIsSelected() {
     func standIn(selected: String?, field: String?) -> Harness.ScreenContext {

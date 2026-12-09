@@ -128,7 +128,7 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     sendTask = Task { [weak self] in
       guard let self else { return }
       for await chunk in chunkStream {
-        await self.sendQueuedPCM16(chunk)
+        await self.sendQueuedPCM16(chunk, streamID: sessionID)
       }
     }
     receiveTask = Task { [weak self] in
@@ -142,14 +142,24 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
   }
 
   func feedPCM16(_ data: Data) async throws {
-    await sendQueuedPCM16(data)
+    guard let streamID = activeSessionID else { return }
+    await sendQueuedPCM16(data, streamID: streamID)
   }
 
+  /// Ends the stream and returns its transcript.
+  ///
+  /// Every wait in here can outlast the stream: an abort ends it (a silent clip, Escape), and
+  /// the next recording may already have begun another one on this provider. So the stream is
+  /// identified once, at entry, and after each wait this stops if that stream is no longer the
+  /// current one. From then on nothing is this call's to read, to mark failed or to close, and
+  /// it returns no text (as an aborted stream always has).
   func endRealtime() async throws -> String {
-    guard isStreaming else { return "" }
+    guard isStreaming, let streamID = activeSessionID else { return "" }
 
     audioChunkSource.finish()
-    await sendTask?.value
+    let sending = sendTask
+    await sending?.value
+    guard isCurrentStream(streamID) else { return "" }
     sendTask = nil
 
     if let failure = streamFailureMessage, !didReceiveDone {
@@ -158,7 +168,8 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     }
 
     if !isCreated && !isServerDone && pendingAudioBytes > 0 {
-      await waitForTranscriptCreated()
+      await waitForTranscriptCreated(streamID: streamID)
+      guard isCurrentStream(streamID) else { return "" }
     }
 
     if let failure = streamFailureMessage, !didReceiveDone {
@@ -172,8 +183,9 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
       throw ProviderError.networkError(message)
     }
 
-    if let task = webSocketTask, let sessionID = activeSessionID {
-      await flushPendingAudio(to: task, sessionID: sessionID)
+    if let task = webSocketTask {
+      await flushPendingAudio(to: task, sessionID: streamID)
+      guard isCurrentStream(streamID) else { return "" }
     }
 
     if let failure = streamFailureMessage, !didReceiveDone {
@@ -190,16 +202,19 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
         do {
           try await task.send(.string(jsonString))
         } catch {
+          guard isCurrentStream(streamID) else { return "" }
           markStreamFailed("Failed to send audio.done: \(error.localizedDescription)")
           let failure = streamFailureMessage ?? error.localizedDescription
           cleanup()
           throw ProviderError.networkError(failure)
         }
+        guard isCurrentStream(streamID) else { return "" }
       }
     }
 
     if isStreaming && !isServerDone {
-      await waitForServerDone()
+      await waitForServerDone(streamID: streamID)
+      guard isCurrentStream(streamID) else { return "" }
     }
 
     if let failure = streamFailureMessage, !didReceiveDone {
@@ -217,8 +232,11 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     cleanup()
   }
 
-  private func sendQueuedPCM16(_ data: Data) async {
-    guard isStreaming, !data.isEmpty else { return }
+  /// Sends (or, before `transcript.created`, buffers) one chunk of `streamID`'s audio. A chunk
+  /// still in hand when its stream has ended is dropped: it never reaches, and a failed send
+  /// never fails, the stream that replaced it.
+  private func sendQueuedPCM16(_ data: Data, streamID: UUID) async {
+    guard isCurrentStream(streamID), !data.isEmpty else { return }
     guard let task = webSocketTask else { return }
 
     guard isCreated else {
@@ -228,12 +246,14 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
 
     do {
       try await task.send(.data(data))
+      guard isActiveSession(streamID, task: task) else { return }
       totalBytesSent += data.count
       if !firstAudioSent {
         firstAudioSent = true
         AppLog.dictation.log("xAIStreaming: First audio chunk sent (\(data.count, privacy: .public) bytes)")
       }
     } catch {
+      guard isActiveSession(streamID, task: task) else { return }
       AppLog.dictation.error("xAIStreaming: Failed to send audio: \(error.localizedDescription, privacy: .public)")
       markStreamFailed(error.localizedDescription)
     }
@@ -353,6 +373,12 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     isStreaming && activeSessionID == sessionID && webSocketTask === task
   }
 
+  /// Whether the stream that began as `streamID` is still the one this provider is running.
+  /// False once it was ended or aborted, including when another stream has begun since.
+  private func isCurrentStream(_ streamID: UUID) -> Bool {
+    isStreaming && activeSessionID == streamID
+  }
+
   private func cleanup() {
     isStreaming = false
     activeSessionID = nil
@@ -414,12 +440,14 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
       guard isActiveSession(sessionID, task: task) else { return }
       do {
         try await task.send(.data(chunk))
+        guard isActiveSession(sessionID, task: task) else { return }
         totalBytesSent += chunk.count
         if !firstAudioSent {
           firstAudioSent = true
           AppLog.dictation.log("xAIStreaming: First audio chunk sent (\(chunk.count, privacy: .public) bytes)")
         }
       } catch {
+        guard isActiveSession(sessionID, task: task) else { return }
         AppLog.dictation.error("xAIStreaming: Failed to flush buffered audio: \(error.localizedDescription, privacy: .public)")
         markStreamFailed(error.localizedDescription)
         return
@@ -427,12 +455,12 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     }
   }
 
-  private func waitForTranscriptCreated() async {
+  private func waitForTranscriptCreated(streamID: UUID) async {
     guard isStreaming && !isCreated && !isServerDone else { return }
     let timeoutTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: UInt64(Self.maxCreatedWaitMs) * 1_000_000)
       guard !Task.isCancelled else { return }
-      await self?.wakeCreatedWaitersOnTimeout()
+      await self?.wakeCreatedWaitersOnTimeout(streamID: streamID)
     }
     defer { timeoutTask.cancel() }
     await withCheckedContinuation { continuation in
@@ -444,8 +472,10 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     }
   }
 
-  private func wakeCreatedWaitersOnTimeout() {
-    guard isStreaming && !isCreated && !isServerDone else { return }
+  /// A timeout that fires after its stream has ended wakes nobody: the waiters by then belong
+  /// to the stream that replaced it.
+  private func wakeCreatedWaitersOnTimeout(streamID: UUID) {
+    guard isCurrentStream(streamID), !isCreated && !isServerDone else { return }
     AppLog.dictation.log("xAIStreaming: Timeout waiting for transcript.created after \(Self.maxCreatedWaitMs, privacy: .public)ms")
     resumeCreatedWaiters()
   }
@@ -459,12 +489,12 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     }
   }
 
-  private func waitForServerDone() async {
+  private func waitForServerDone(streamID: UUID) async {
     guard isStreaming && !isServerDone else { return }
     let timeoutTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: UInt64(Self.maxFinalizeWaitMs) * 1_000_000)
       guard !Task.isCancelled else { return }
-      await self?.wakeDoneWaitersOnTimeout()
+      await self?.wakeDoneWaitersOnTimeout(streamID: streamID)
     }
     defer { timeoutTask.cancel() }
     await withCheckedContinuation { continuation in
@@ -476,8 +506,8 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     }
   }
 
-  private func wakeDoneWaitersOnTimeout() {
-    guard isStreaming && !isServerDone else { return }
+  private func wakeDoneWaitersOnTimeout(streamID: UUID) {
+    guard isCurrentStream(streamID), !isServerDone else { return }
     AppLog.dictation.log("xAIStreaming: Timeout waiting for transcript.done after \(Self.maxFinalizeWaitMs, privacy: .public)ms")
     resumeDoneWaiters()
   }

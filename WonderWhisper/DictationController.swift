@@ -371,7 +371,7 @@ actor DictationController {
                 // Pre-capture screen context early so it is ready once recording stops
                 preCapturedScreenText = nil
                 preCapturedScreenMethod = nil
-                textContextCapture = .unstarted
+                cancelTextContextCapture()
                 clipboardSnapshotForSession = nil
                 screenContextCaptureGeneration += 1
                 let contextGeneration = screenContextCaptureGeneration
@@ -482,7 +482,9 @@ actor DictationController {
                 }
                 if isStreamingProvider {
                     // Close the stream (normal closure) and discard whatever it had. A finalizer
-                    // already running ends with the abort; its result is never read.
+                    // already running ends with the abort; its result is never read. It is not
+                    // waited for: it knows its own stream, so if it resumes after the next
+                    // recording has begun another one it touches nothing there.
                     await abortStreamer(streamer)
                     streamFinalize?.cancel()
                 }
@@ -1041,7 +1043,7 @@ actor DictationController {
 
     /// Ends the reads that started with the recording and releases what they kept.
     private func discardSessionPreparation() {
-        textContextCapture = .unstarted
+        cancelTextContextCapture()
         insertionPreparationTask?.cancel()
         insertionPreparationTask = nil
         inserter.discardPreparedInsertion()
@@ -1628,19 +1630,30 @@ extension DictationController {
         }
     }
 
+    /// Forgets this session's read and cancels it if it is still queued or running. The read of
+    /// the selection can borrow the clipboard and send Command-C; once its dictation is over
+    /// (Escape, an error, the end of the session) it must do neither, and it checks for this
+    /// cancellation before each of them.
+    private func cancelTextContextCapture() {
+        if case .inFlight(let read) = textContextCapture { read.cancel() }
+        textContextCapture = .unstarted
+    }
+
     /// One read of the selection, then of the focused field unless there is a selection (the
-    /// selection is then what the user is talking about).
+    /// selection is then what the user is talking about). A cancelled task reads nothing more.
     static func readTextContext(
         from screenContext: any DictationScreenContextProviding,
         selection: Bool,
         field: Bool
     ) -> DictationTextContext {
         var context = DictationTextContext()
+        guard !Task.isCancelled else { return context }
         if selection,
            let selected = screenContext.selectedText()?.trimmingCharacters(in: .whitespacesAndNewlines),
            !selected.isEmpty {
             context.selectedText = selected
         }
+        guard !Task.isCancelled else { return DictationTextContext() }
         if context.selectedText == nil, field,
            let focused = screenContext.activeTextField(), !focused.text.isEmpty {
             context.activeTextField = focused
