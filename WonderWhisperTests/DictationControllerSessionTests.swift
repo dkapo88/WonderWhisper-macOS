@@ -64,8 +64,9 @@ struct DictationControllerSessionTests {
     private let lock = NSLock()
     private var texts: [String] = []
     var inserted: [String] { lock.withLock { texts } }
-    func insert(_ text: String, targetProcessIdentifier: pid_t?) {
+    func insert(_ text: String, targetProcessIdentifier: pid_t?) -> DictationPasteMethod {
       lock.withLock { texts.append(text) }
+      return .cgEvent
     }
   }
 

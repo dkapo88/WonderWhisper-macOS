@@ -5,14 +5,17 @@ import Carbon.HIToolbox
 /// What `DictationController` needs from text insertion; tests substitute a recorder of calls.
 protocol DictationTextInserting: AnyObject {
     var useAXInsertion: Bool { get set }
-    func insert(_ text: String, targetProcessIdentifier: pid_t?)
+    /// Returns how the text was handed over, for the dictation timing line.
+    @discardableResult
+    func insert(_ text: String, targetProcessIdentifier: pid_t?) -> DictationPasteMethod
 }
 
 final class InsertionService: DictationTextInserting {
     var useAXInsertion: Bool = false
     private static let syntheticPasteSuppressionDuration: TimeInterval = 0.35
 
-    func insert(_ text: String, targetProcessIdentifier: pid_t? = nil) {
+    @discardableResult
+    func insert(_ text: String, targetProcessIdentifier: pid_t? = nil) -> DictationPasteMethod {
         let initialFront = NSWorkspace.shared.frontmostApplication
         AppLog.insertion.log("Insertion start targetPid=\(targetProcessIdentifier ?? -1, privacy: .public) frontmost=\(initialFront?.bundleIdentifier ?? "?", privacy: .public) textChars=\(text.count, privacy: .public)")
         let targetWasFrontmost = targetProcessIdentifier != nil
@@ -28,7 +31,7 @@ final class InsertionService: DictationTextInserting {
            activeFront?.bundleIdentifier != allowed {
             let front = activeFront?.bundleIdentifier ?? "?"
             AppLog.insertion.error("Insertion: QA guard skipped paste into \(front, privacy: .public)")
-            return
+            return .qaGuard
         }
         #endif
         // Let a freshly activated app settle before pasting. A target that was already
@@ -43,12 +46,12 @@ final class InsertionService: DictationTextInserting {
            targetProcessIdentifier == nil || activatedTarget,
            insertIntoFirstResponder(text) {
             AppLog.dictation.log("Insertion: inserted into WonderWhisper first responder")
-            return
+            return .firstResponder
         }
         // Strategy 1: AX direct insertion when enabled
         if useAXInsertion, setFocusedAXValue(text) {
             AppLog.dictation.log("Insertion: AX direct value set succeeded")
-            return
+            return .axValue
         }
         // Fallback: write to pasteboard (optionally as rich text) + Command-V with clipboard restore
         let snapshot = PasteboardSnapshot()
@@ -86,11 +89,13 @@ final class InsertionService: DictationTextInserting {
         // primary (first-tried) and fallback (second-tried) positions, so the messages match
         // the previous explicit branches exactly.
         let appleScriptStep = (
+            method: DictationPasteMethod.appleScript,
             run: { self.pasteUsingAppleScript() },
             primaryLog: "Insertion: AppleScript paste succeeded",
             fallbackLog: "Insertion: AppleScript paste succeeded after AX failed"
         )
         let axStep = (
+            method: DictationPasteMethod.axMenu,
             run: { self.axPressPasteInFrontApp() },
             primaryLog: "Insertion: AX menu paste succeeded",
             fallbackLog: "Insertion: AX menu paste succeeded after AppleScript failed"
@@ -99,16 +104,19 @@ final class InsertionService: DictationTextInserting {
         let allFailedLog = preferAppleScript
             ? "Insertion: AppleScript and AX paste failed; synthesized Cmd+V"
             : "Insertion: AX and AppleScript paste failed; synthesized Cmd+V"
-        var pasted = false
+        var method: DictationPasteMethod?
         for (index, step) in steps.enumerated() {
             if step.run() {
                 AppLog.dictation.log("\(index == 0 ? step.primaryLog : step.fallbackLog, privacy: .public)")
-                pasted = true
+                method = step.method
                 break
             }
         }
-        if !pasted {
-            synthesizeCmdV()
+        let used: DictationPasteMethod
+        if let method {
+            used = method
+        } else {
+            used = synthesizeCmdV() ? .cgEvent : .notTrusted
             AppLog.dictation.log("\(allFailedLog, privacy: .public)")
         }
         let fast = AppConfig.defaults.bool(forKey: "insertion.fastMode")
@@ -116,6 +124,7 @@ final class InsertionService: DictationTextInserting {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.restorePasteboard(snapshot, ifChangeCountEquals: ourChange, orContentMatches: text)
         }
+        return used
     }
 
     static func needsActivationSettle(activatedTarget: Bool, targetWasFrontmost: Bool) -> Bool {
@@ -219,10 +228,11 @@ final class InsertionService: DictationTextInserting {
         return res == .success
     }
 
-    private func synthesizeCmdV() {
+    /// False when the key event was not sent because Accessibility is not trusted.
+    private func synthesizeCmdV() -> Bool {
         guard AccessibilityTrust.canPostSyntheticEvents() else {
             AppLog.insertion.error("Insertion: skipped Cmd+V, Accessibility not trusted (no-prompt mode)")
-            return
+            return false
         }
         AppLog.insertion.log("Insertion: synthesizing Cmd+V")
         suppressSyntheticPasteHotkeys()
@@ -268,6 +278,7 @@ final class InsertionService: DictationTextInserting {
             let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true)
             down?.post(tap: .cghidEventTap)
         }
+        return true
     }
 
     /// The key that types "v" with Command held under the current keyboard layout, so the

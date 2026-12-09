@@ -19,6 +19,25 @@ callback, recorder started, key-up, capture stopped, audio prep, ASR, vocabulary
 whether Parakeet was resident. It never carries transcript text. Hotkey times come from the key
 event (`DictationClock`), so a chord-guarded modifier shows its 160 ms guard.
 
+The stop-to-paste part of the line is a full breakdown (issue #162), every time on the one
+monotonic clock (`DictationClock`, injected into `DictationController` as `clock`):
+`keyUpToStopEnterMs` (stop key event to the controller's stop entry: the toggle chord guard plus
+the hops from the hotkey callback), `releaseTailMs`, `captureStopMs`, `onCaptureStoppedMs` (the
+caller's main-actor callback), `audioPrepMs`, `asrMs`, `vocabMs`, `contextGatherMs` (selected text
+and active field read after transcription, plus building the prompt), `screenContextWaitMs` with
+`screenContextState` (`disabled`, `ready`, `noTerms`, `readyAfterWait`, `noTermsAfterWait`,
+`timeout`) and `screenContextTier` (the term method), `llmMs`, `pasteMs` with `pasteMethod`
+(`DictationPasteMethod`: `axMenu`, `appleScript`, `cgEvent`, `axValue`, `firstResponder`,
+`notTrusted`, `qaGuard`, `none`; returned by `DictationTextInserting.insert`), and `unaccountedMs`:
+key-up to paste issued minus every stage above, so a stall no stage measures is visible. A new
+stage on that path must be added to `DictationStageTimings.stopToPasteStages`.
+
+Each chat request (`OpenRouterHTTPClient.postChat` and `streamChat`) also logs one `[LLMNet]` line
+(`OpenRouterRequestMetrics`, from `URLSessionTaskMetrics` through a per-task delegate that only
+reads timings): `dnsMs`, `tcpMs`, `tlsMs`, `requestMs`, `ttftMs` (request start to first response
+byte), `totalMs`, `reused`, protocol, status and the gateway class (`openrouter`, `vercel`,
+`local`, `custom`). It never carries the URL, host, headers, key or any text.
+
 A hotkey dictation is a `DictationSessionMachine` session (starting, recording, stopping): the
 hotkey's prompt and ASR/LLM settings are resolved synchronously into a `DictationConfiguration`
 and applied with the recorder start in one controller step; the selected-text check runs while
@@ -438,6 +457,16 @@ Adopt 2-space indentation and keep lines near 100 characters. Name types with Pa
 ## Testing Guidelines
 Tests use Swift Testing framework (not XCTest). Use `@Test` annotation and name functions descriptively, such as `func freshInstallSimpleModeDefaultsMatchVoiceFirstWorkflow()`. Use `#expect` for assertions and `.disabled("reason")` to skip tests. Target audio, transcription, and provider logic first, then UI flows. Aim for ≥80% coverage on critical modules. Run `Scripts/check.sh` before every push and before opening a pull request.
 
+Dictation pipeline tests replay through the real `DictationController` with
+`DictationReplayHarness` (`WonderWhisperTests`): a synthetic WAV fixture, a fixed transcript, a
+stubbed chat endpoint on a `.invalid` host and scripted stage times, either exact on a hand-moved
+clock (`.scripted`) or real on the monotonic clock (`.real`). Cleanup quality is judged with the
+golden set: `GoldenTranscriptSet` holds 100 invented cases (fillers, self-corrections, lists,
+spoken commands, vocabulary and screen-term repair, do-not-answer questions),
+`GoldenTranscriptEvaluator` checks an output against a case, and `GoldenReplay.scorecard` scores
+a prompt and model over the set (`expectGoldenPassRate`). The set's fingerprint is pinned
+(`setIsPinned`); change a case and the pin together. Never add real dictations to it.
+
 ## Commit & Pull Request Guidelines
 Write imperative, focused commits such as `fix: handle microphone permission denial`. In PRs, describe the approach, link related issues, and flag risks. Include screenshots or GIFs for UI updates and confirm build, tests, and lint all succeed locally. Note any gaps explicitly.
 
@@ -461,6 +490,13 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-09: Post-recording latency Phase 0 (issue #162): the `[Timing]` line breaks stop to
+  paste into every stage with `unaccountedMs` as the remainder (`pasteIssueMs` is now `pasteMs`),
+  `llmMs` is measured on the monotonic clock, and chat requests log an `[LLMNet]` line from
+  `URLSessionTaskMetrics`. Dictation output is unchanged. Tests gained a replay harness
+  (`DictationReplayHarness`: WAV fixture, scripted clock, stubbed chat endpoint, all under the
+  temporary folder) and a 100-case synthetic golden set (`GoldenTranscriptSet`, scored by
+  `GoldenTranscriptEvaluator`) for judging cleanup prompts and models.
 - 2026-12-09: Prompt Details (issue #160) replaces the "Prompt Debug Information" sheet and the
   entry menu's "View Prompt…" (now "Prompt Details…", on every entry): facts as chips, a metrics
   strip, Prompt / Output / Context / JSON on a `NeutralTabBar` (extracted from

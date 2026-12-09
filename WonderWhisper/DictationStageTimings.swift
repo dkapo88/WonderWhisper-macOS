@@ -42,9 +42,46 @@ struct DictationTriggerTimes: Sendable, Equatable {
   }
 }
 
+/// What the screen-context wait after transcription found.
+enum DictationScreenContextState: String, Sendable {
+  /// Cleanup or screen context is off for this dictation, so nothing was waited for.
+  case disabled
+  /// Terms were captured before transcription finished.
+  case ready
+  /// The capture had already finished without terms.
+  case noTerms
+  /// Terms arrived during the wait.
+  case readyAfterWait
+  /// The capture finished during the wait without terms.
+  case noTermsAfterWait
+  /// The wait ran out and the capture was abandoned.
+  case timeout
+}
+
+/// How a dictation's text was handed to the target app.
+enum DictationPasteMethod: String, Sendable {
+  /// Nothing was inserted (the output was empty).
+  case none
+  /// Typed into WonderWhisper's own focused text view.
+  case firstResponder
+  /// Set as the focused element's Accessibility value.
+  case axValue
+  /// The frontmost app's Paste menu item, pressed through Accessibility.
+  case axMenu
+  /// Command-V sent through System Events.
+  case appleScript
+  /// A synthesized Command-V key event.
+  case cgEvent
+  /// The Command-V fallback was skipped because Accessibility is not trusted.
+  case notTrusted
+  /// A QA build refused to paste outside its designated target app.
+  case qaGuard
+}
+
 /// Per-dictation stage timeline, logged as one `[Timing]` line when the dictation ends.
 /// The line carries durations, the engine id and the audio length only, never transcript text.
 /// "Paste issued" is when the paste was sent to the target app, not a verified insertion.
+/// Every time comes from one monotonic clock (`DictationClock`).
 struct DictationStageTimings: Sendable, Equatable {
   var session: Int
   var engine: String
@@ -52,24 +89,57 @@ struct DictationStageTimings: Sendable, Equatable {
   var physicalKeyDown: TimeInterval?
   var hotkeyCallback: TimeInterval?
   var recorderStarted: TimeInterval?
+  /// The stop key event: a release, or the second press of a toggle.
   var keyUp: TimeInterval?
+  /// When the controller began handling the stop. After `keyUp` by the toggle chord guard
+  /// and the hops from the hotkey callback.
+  var stopEntered: TimeInterval?
   var captureStopped: TimeInterval?
   var pasteIssued: TimeInterval?
-  // Stage durations, seconds.
+  // Stage durations, seconds, in pipeline order.
+  var releaseTail: TimeInterval?
+  /// Stopping the audio stream and the file recorder.
+  var captureStop: TimeInterval?
+  /// The caller's capture-stopped callback (a main-actor hop).
+  var onCaptureStopped: TimeInterval?
   var audioPrep: TimeInterval?
   var asr: TimeInterval?
   var vocabulary: TimeInterval?
+  /// Selected text and active text field read after transcription, plus building the prompt
+  /// (frontmost app, clipboard, vocabulary).
+  var contextGather: TimeInterval?
+  var screenContextWait: TimeInterval?
   var llm: TimeInterval?
-  var pasteIssue: TimeInterval?
+  var paste: TimeInterval?
   // Context for bucketing measurements.
   var audioSeconds: Double?
   var modelWarmAtStart: Bool?
   var modelWarmAtASR: Bool?
+  var screenContextState: DictationScreenContextState?
+  /// The method that produced the screen terms (`ScreenContextPreprocessingMethod`).
+  var screenContextTier: String?
+  var pasteMethod: DictationPasteMethod?
   var outcome = "unknown"
 
   init(session: Int, engine: String) {
     self.session = session
     self.engine = engine
+  }
+
+  /// The stages between the stop key event and the paste, in order. They do not overlap, so
+  /// their sum is the measured part of `keyUp` to `pasteIssued`.
+  var stopToPasteStages: [TimeInterval?] {
+    [
+      Self.span(keyUp, stopEntered), releaseTail, captureStop, onCaptureStopped, audioPrep, asr,
+      vocabulary, contextGather, screenContextWait, llm, paste
+    ]
+  }
+
+  /// Stop key event to paste issued, minus every recorded stage: time no stage accounts for.
+  /// Near zero when the breakdown is complete; a large value means an unmeasured stall.
+  var unaccounted: TimeInterval? {
+    guard let total = Self.span(keyUp, pasteIssued) else { return nil }
+    return total - stopToPasteStages.reduce(0) { $0 + ($1 ?? 0) }
   }
 
   /// `[Timing] session=3 engine=parakeet-local outcome=pasted audioMs=3120 ...`
@@ -86,13 +156,25 @@ struct DictationStageTimings: Sendable, Equatable {
       ("keyDownToCallbackMs", Self.ms(Self.span(physicalKeyDown, hotkeyCallback))),
       ("callbackToRecorderMs", Self.ms(Self.span(hotkeyCallback, recorderStarted))),
       ("keyDownToRecorderMs", Self.ms(Self.span(physicalKeyDown ?? hotkeyCallback, recorderStarted))),
+      ("keyUpToStopEnterMs", Self.ms(Self.span(keyUp, stopEntered))),
+      ("releaseTailMs", Self.ms(releaseTail)),
+      ("captureStopMs", Self.ms(captureStop)),
       ("keyUpToCaptureStoppedMs", Self.ms(Self.span(keyUp, captureStopped))),
+      ("onCaptureStoppedMs", Self.ms(onCaptureStopped)),
       ("audioPrepMs", Self.ms(audioPrep)),
       ("asrMs", Self.ms(asr)),
-      ("vocabMs", Self.ms(vocabulary)),
+      ("vocabMs", Self.ms(vocabulary))
+    ]
+    fields += [
+      ("contextGatherMs", Self.ms(contextGather)),
+      ("screenContextWaitMs", Self.ms(screenContextWait)),
+      ("screenContextState", screenContextState?.rawValue ?? "-"),
+      ("screenContextTier", screenContextTier ?? "-"),
       ("llmMs", Self.ms(llm)),
-      ("pasteIssueMs", Self.ms(pasteIssue)),
-      ("keyUpToPasteIssuedMs", Self.ms(Self.span(keyUp, pasteIssued)))
+      ("pasteMs", Self.ms(paste)),
+      ("pasteMethod", pasteMethod?.rawValue ?? "-"),
+      ("keyUpToPasteIssuedMs", Self.ms(Self.span(keyUp, pasteIssued))),
+      ("unaccountedMs", Self.ms(unaccounted))
     ]
     return "[Timing] " + fields.map { "\($0.0)=\($0.1)" }.joined(separator: " ")
   }
