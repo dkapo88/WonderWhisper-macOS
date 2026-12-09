@@ -499,10 +499,14 @@ extension MenuBarController: NSMenuItemValidation {
     /// NSMenu.autoenablesItems defaults to true, so AppKit — not the code that builds the
     /// menu — owns each item's enabled state. Assigning `isEnabled` at build time is silently
     /// discarded, so "Check for Updates…" reports its state here instead. Sparkle clears
-    /// `canCheckForUpdates` while a check is already running.
+    /// `canCheckForUpdates` while a check is already running. Scheduled checks no longer pop
+    /// Sparkle's alert up, so a found update renames the item; it opens that update's window.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(checkForUpdates) {
-            return UpdaterController.shared.canCheckForUpdates
+            let updater = UpdaterController.shared
+            let hasUpdate = updater.availability.status.isUpdateAvailable
+            menuItem.title = hasUpdate ? "Install Update…" : "Check for Updates…"
+            return hasUpdate || updater.canCheckForUpdates
         }
         return true
     }

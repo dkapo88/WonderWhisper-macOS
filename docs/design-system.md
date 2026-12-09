@@ -98,7 +98,9 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   title is the page title. `SettingsRouter.shared.show(_:)` selects a page.
 - **Main window:** no title bar band; the traffic lights sit over a 208 wide black sidebar.
   The sidebar holds the Timeline filters (All, Dictations, Commands, Meetings) with counts,
-  then "Set up" (Dictation, Command, Vocabulary), with Settings at the bottom. Each page has
+  then "Set up" (Dictation, Command, Vocabulary), with Settings at the bottom and the update
+  control at that row's trailing end (a refresh icon, or a filled "Update" capsule when one is
+  waiting). Each page has
   one `MainHeader` (52 tall, on the page surface, no divider), a top bar the page scrolls under
   with the system's soft scroll edge blur (macOS 26 and later). Compare Models, meeting detection
   and Settings live in its More menu. The Timeline is a 680 wide column: the first day has a
