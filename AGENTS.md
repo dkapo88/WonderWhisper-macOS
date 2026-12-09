@@ -22,15 +22,32 @@ event (`DictationClock`), so a chord-guarded modifier shows its 160 ms guard.
 The stop-to-paste part of the line is a full breakdown (issue #162), every time on the one
 monotonic clock (`DictationClock`, injected into `DictationController` as `clock`):
 `keyUpToStopEnterMs` (stop key event to the controller's stop entry: the toggle chord guard plus
-the hops from the hotkey callback), `releaseTailMs`, `captureStopMs`, `onCaptureStoppedMs` (the
-caller's main-actor callback), `audioPrepMs`, `asrMs`, `vocabMs`, `contextGatherMs` (selected text
-and active field read after transcription, plus building the prompt), `screenContextWaitMs` with
+the hops from the hotkey callback), `releaseTailMs`, `captureStopMs`, `audioPrepMs`, `asrMs`,
+`vocabMs`, `contextGatherMs` (waiting for the selected text and active field read that started
+with the recording, normally nothing, plus building the prompt), `screenContextWaitMs` with
 `screenContextState` (`disabled`, `ready`, `noTerms`, `readyAfterWait`, `noTermsAfterWait`,
 `timeout`) and `screenContextTier` (the term method), `llmMs`, `pasteMs` with `pasteMethod`
 (`DictationPasteMethod`: `axMenu`, `appleScript`, `cgEvent`, `axValue`, `firstResponder`,
 `notTrusted`, `qaGuard`, `none`; returned by `DictationTextInserting.insert`), and `unaccountedMs`:
 key-up to paste issued minus every stage above, so a stall no stage measures is visible. A new
 stage on that path must be added to `DictationStageTimings.stopToPasteStages`.
+`onCaptureStoppedMs` (the caller's main-actor callback, from the capture stopping to its return)
+is logged too, but the callback runs alongside transcription, so it is not one of those stages.
+
+What a dictation prepares while the user is still talking (issue #164), so the stop path does
+not: the selection and the focused field are read once at recording start, off the actor and
+whatever the Screen Context setting (`TextContextCapture`: unstarted, in flight, resolved; a
+resolved nil is final and a read in flight is awaited, never repeated); the screen terms arrive in
+two tiers (`captureFullScreenContextTerms(preferAccurate:onLocalTerms:)`: local terms as soon as
+the screen is read, Apple Intelligence terms if they are back in time; terms in place are used
+without waiting and the capture is cancelled for real); `ConnectionPrewarmer` opens the cleanup
+and upload connections (one unauthenticated `HEAD` per host, at most every 20 s, off under the
+test host); `DictationTextInserting.prepareInsertion` snapshots the clipboard
+(`PreparedPasteboardSnapshot`, used only if `changeCount` is unchanged at the paste), resolves
+the Command-V key (`PasteKeyCodeCache`) and, for an app pasted into through System Events,
+compiles `PasteAppleScript` when Automation is already granted. Nothing is sent to System Events
+before the paste. `DictationController.events()` pushes every state change and `.inserted`, in
+order; the view model's 200 ms timer only re-applies the last pushed state.
 
 `outcome=pasteIssued` means a paste was sent. An insertion that sent none has its own outcome
 (`pasteBlocked` for the QA guard, `pasteUntrusted` when Accessibility is not trusted,
@@ -500,6 +517,18 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-09: Post-recording latency Phase 1 (issue #164): the stalls between the transcript and
+  the paste that never changed output are gone. The selection and focused field are read once at
+  recording start (never again after transcription, and the copy fallback only when Accessibility
+  cannot read the selection); screen context uses `SCScreenshotManager` straight into Vision
+  (same size, `.accurate`), publishes local terms at once, cancels for real and is reused
+  for the same window for 15 s; connections are warmed while recording; Keychain keys are cached
+  in memory (dropped on save or delete); a fresh recording skips the transcription-cache lookup;
+  xAI streams share one ephemeral session; the release tail is event-driven (200 ms floor kept);
+  the capture-stopped callback runs alongside transcription; controller state is pushed; the
+  clipboard snapshot, paste key and paste script are prepared while recording; and the prompt
+  caps `<ACTIVE_TEXT_FIELD>` (6,000 characters around the cursor) and `<SELECTED_TEXT>` (12,000).
+  The system prompt, prompt order and `max_tokens` are unchanged.
 - 2026-12-09: Post-recording latency Phase 0 (issue #162): the `[Timing]` line breaks stop to
   paste into every stage with `unaccountedMs` as the remainder (`pasteIssueMs` is now `pasteMs`),
   `llmMs` is measured on the monotonic clock, and chat requests log an `[LLMNet]` line from

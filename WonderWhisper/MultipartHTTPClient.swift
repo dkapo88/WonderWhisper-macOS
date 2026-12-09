@@ -55,6 +55,13 @@ struct MultipartHTTPClient {
     self.retryBaseDelay = retryBaseDelay
   }
 
+  /// Opens the connection an upload to `url` will use, ahead of that upload (see
+  /// `ConnectionPrewarmer`). Only the provider's own session is warmed, never an injected one.
+  func prewarm(_ url: URL) {
+    guard customSession == nil else { return }
+    ConnectionPrewarmer.shared.warm(url, session: profile.defaultSession)
+  }
+
   private func authHeader() throws -> String {
     guard let rawKey = apiKeyProvider() else { throw ProviderError.missingAPIKey }
     let key = KeychainService.normalizedSecret(rawKey)

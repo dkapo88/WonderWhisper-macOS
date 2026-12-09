@@ -281,33 +281,6 @@
     },
     {
       "file": "WonderWhisper/ScreenCaptureService.swift",
-      "hint": "unused",
-      "kind": "function.method.instance",
-      "name": "captureActiveWindowImage(maxDimension:lossless:)",
-      "usrs": [
-        "s:13WonderWhisper20ScreenCaptureServiceC24captureActiveWindowImage12maxDimension8losslessAA0cD8SnapshotVSg14CoreFoundation7CGFloatV_SbtYaF"
-      ]
-    },
-    {
-      "file": "WonderWhisper/ScreenCaptureService.swift",
-      "hint": "unused",
-      "kind": "function.method.instance",
-      "name": "captureWindow(_:maxDimension:lossless:)",
-      "usrs": [
-        "s:13WonderWhisper20ScreenCaptureServiceC13captureWindow33_9749A96A5F03B8EA91E981389297F139LL_12maxDimension8losslessAA0cD8SnapshotVSgSo8SCWindowC_14CoreFoundation7CGFloatVSbtYaKF"
-      ]
-    },
-    {
-      "file": "WonderWhisper/ScreenCaptureService.swift",
-      "hint": "unused",
-      "kind": "function.method.instance",
-      "name": "screenScale(for:)",
-      "usrs": [
-        "s:13WonderWhisper20ScreenCaptureServiceC11screenScale33_9749A96A5F03B8EA91E981389297F139LL3for14CoreFoundation7CGFloatVSo6CGRectV_tF"
-      ]
-    },
-    {
-      "file": "WonderWhisper/ScreenCaptureService.swift",
       "hint": "assignOnlyProperty",
       "kind": "var.instance",
       "name": "suggestedFilename",

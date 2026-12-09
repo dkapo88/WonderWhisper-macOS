@@ -21,8 +21,10 @@ struct DictationReplayTimingTests {
     script.transcript = "um send the notes to the team"
     script.llmAnswer = "Send the notes to the team."
     script.audioSeconds = 1.2
+    // The capture-stopped callback runs alongside the stages, so on a hand-moved clock it
+    // takes no time of its own here; `captureStoppedCallbackRunsAlongsideTranscription` times it.
     script.delays = Harness.StageDelays(
-      chordGuard: 0.160, stopHop: 0.012, captureStop: 0.018, onCaptureStopped: 0.007,
+      chordGuard: 0.160, stopHop: 0.012, captureStop: 0.018,
       asr: 0.240, selectedText: 0.030, activeTextField: 0.020, llm: 0.420, paste: 0.035
     )
     script.screen.activeTextField = "Draft reply"
@@ -40,24 +42,28 @@ struct DictationReplayTimingTests {
     #expect(Self.milliseconds(DictationStageTimings.span(timings.keyUp, timings.stopEntered)) == 172)
     #expect(Self.milliseconds(timings.releaseTail) == 0)
     #expect(Self.milliseconds(timings.captureStop) == 18)
-    #expect(Self.milliseconds(timings.onCaptureStopped) == 7)
+    #expect(timings.onCaptureStopped != nil)
     #expect(Self.milliseconds(timings.asr) == 240)
-    #expect(Self.milliseconds(timings.contextGather) == 50)
+    // The selection and the focused field were read while recording (50 ms there), so the
+    // stop path spends nothing on them.
+    #expect(Self.milliseconds(timings.contextGather) == 0)
+    let reads = harness.screen.textReads
+    #expect(reads.selected == 1 && reads.field == 1)
     #expect(timings.screenContextState == .disabled)
     #expect(timings.screenContextWait == nil)
     #expect(Self.milliseconds(timings.llm) == 420)
     #expect(Self.milliseconds(timings.paste) == 35)
     #expect(timings.pasteMethod == .axMenu)
-    #expect(Self.milliseconds(DictationStageTimings.span(timings.keyUp, timings.pasteIssued)) == 942)
+    #expect(Self.milliseconds(DictationStageTimings.span(timings.keyUp, timings.pasteIssued)) == 885)
     #expect(abs(try #require(timings.unaccounted)) < 0.000_001)
     // The WAV fixture really went through audio prep.
     #expect(Self.milliseconds(timings.audioSeconds) == 1_200)
 
     let line = timings.logLine()
     for field in [
-      "keyUpToStopEnterMs=172", "captureStopMs=18", "onCaptureStoppedMs=7", "asrMs=240",
-      "contextGatherMs=50", "screenContextWaitMs=-", "screenContextState=disabled",
-      "llmMs=420", "pasteMs=35", "pasteMethod=axMenu", "keyUpToPasteIssuedMs=942",
+      "keyUpToStopEnterMs=172", "captureStopMs=18", "onCaptureStoppedMs=", "asrMs=240",
+      "contextGatherMs=0", "screenContextWaitMs=-", "screenContextState=disabled",
+      "llmMs=420", "pasteMs=35", "pasteMethod=axMenu", "keyUpToPasteIssuedMs=885",
       "unaccountedMs=0", "audioMs=1200"
     ] {
       #expect(line.contains(field), "\(field) missing from \(line)")
@@ -107,7 +113,8 @@ struct DictationReplayTimingTests {
     #expect(try #require(timings.audioPrep) >= 0)
     #expect(try #require(timings.asr) >= 0.060 - slack)
     #expect(try #require(timings.vocabulary) >= 0)
-    #expect(try #require(timings.contextGather) >= 0.035 - slack)
+    // Read while recording, so nothing is left to gather at the stop.
+    #expect(try #require(timings.contextGather) >= 0)
     #expect(try #require(timings.llm) >= 0.050 - slack)
     #expect(try #require(timings.paste) >= 0.025 - slack)
     #expect(timings.pasteMethod == .axMenu)
@@ -127,6 +134,10 @@ struct DictationReplayTimingTests {
 
   enum ScreenCase: String, CaseIterable {
     case ready, noTerms, readyAfterWait, timeout
+    /// Quick terms are in and the refinement is still running when the transcript arrives.
+    case quickTermsWhileRefining
+    /// The refinement finished first, so its terms replaced the quick ones.
+    case refinedInTime
   }
 
   @Test(arguments: ScreenCase.allCases)
@@ -146,10 +157,21 @@ struct DictationReplayTimingTests {
       // The capture finishes a moment after the controller starts waiting for it.
       script.screen.terms = ["Quarterly Roadmap", "Tamsin"]
       script.screen.captureGate = gate
-      script.screen.openGateAfterContextRead = 0.06
+      script.screen.openGateAfterTranscription = 0.06
     case .timeout:
       script.screen.terms = ["Quarterly Roadmap", "Tamsin"]
       script.screen.captureGate = gate
+    case .quickTermsWhileRefining:
+      script.screen.localTerms = ["Quarterly Roadmap", "Tamsin"]
+      script.screen.terms = ["Refined Roadmap"]
+      script.screen.method = .appleIntelligence
+      script.screen.captureGate = gate
+      script.delays.asr = 0.4
+    case .refinedInTime:
+      script.screen.localTerms = ["Quarterly Roadmap", "Tamsin"]
+      script.screen.terms = ["Refined Roadmap"]
+      script.screen.method = .appleIntelligence
+      script.delays.asr = 0.4
     }
     let harness = try await Harness.make(script, pace: .real)
     defer {
@@ -161,7 +183,9 @@ struct DictationReplayTimingTests {
     #expect(run.inserted == ["Hello world. "])
     let timings = try #require(run.timings)
     let wait = try #require(timings.screenContextWait)
-    let sentTerms = harness.chat.userMessages.first?.first?.contains("Quarterly Roadmap, Tamsin")
+    let prompt = harness.chat.userMessages.first?.first ?? ""
+    let sentTerms = prompt.contains("Quarterly Roadmap, Tamsin")
+    var expectedState = screenCase.rawValue
     switch screenCase {
     case .ready:
       #expect(timings.screenContextState == .ready)
@@ -183,8 +207,30 @@ struct DictationReplayTimingTests {
       #expect(timings.screenContextTier == nil)
       #expect(wait >= 0.45)
       #expect(sentTerms == false)
+      // Abandoning the capture really cancels it.
+      #expect(harness.screen.cancelledCaptureCount == 1)
+    case .quickTermsWhileRefining:
+      // The quick terms are used at once: no wait, nothing discarded, and the refinement
+      // still running is cancelled instead of left to finish for nobody.
+      // (A runner that stalls until the transcript is back sees them a moment into the wait.)
+      let state = try #require(timings.screenContextState)
+      expectedState = state.rawValue
+      #expect(state == .ready || state == .readyAfterWait)
+      #expect(timings.screenContextTier == ScreenContextPreprocessingMethod.localKeywords.rawValue)
+      if state == .ready { #expect(wait < 0.4) }
+      #expect(sentTerms == true)
+      #expect(!prompt.contains("Refined Roadmap"))
+      #expect(harness.screen.cancelledCaptureCount == 1)
+    case .refinedInTime:
+      expectedState = "ready"
+      #expect(timings.screenContextState == .ready)
+      #expect(timings.screenContextTier == ScreenContextPreprocessingMethod.appleIntelligence.rawValue)
+      #expect(wait < 0.4)
+      #expect(prompt.contains("Refined Roadmap"))
+      #expect(sentTerms == false)
+      #expect(harness.screen.cancelledCaptureCount == 0)
     }
-    #expect(timings.logLine().contains("screenContextState=\(screenCase.rawValue)"))
+    #expect(timings.logLine().contains("screenContextState=\(expectedState)"))
     #expect(try #require(timings.unaccounted) > -0.001)
   }
 
@@ -234,19 +280,19 @@ struct DictationReplayTimingTests {
     var script = Harness.Script()
     script.transcript = "status update for the channel"
     script.delays = Harness.StageDelays(
-      captureStop: 0.018, onCaptureStopped: 0.007, asr: 0.240, selectedText: 0.030,
-      activeTextField: 0.020
+      captureStop: 0.018, asr: 0.240, selectedText: 0.030, activeTextField: 0.020
     )
+    script.screen.selectedText = "the roadmap paragraph"
     let clock = Harness.ScriptedClock()
     let harness = try await Harness.make(script, pace: .scripted(clock))
     defer { harness.cleanUp() }
 
-    await harness.controller.toggle(userPrompt: "")
+    await harness.startRecording()
     let released = clock.now
     clock.advance(0.009)
     let result = try await harness.controller.finishTranscriptionOnly(
       trigger: DictationTriggerTimes(keyEvent: released, callback: released),
-      onCaptureStopped: { clock.advance(0.007) }
+      onCaptureStopped: {}
     )
 
     #expect(result?.transcript == "status update for the channel")
@@ -255,9 +301,13 @@ struct DictationReplayTimingTests {
     #expect(timings.outcome == "transcriptOnly")
     #expect(Self.milliseconds(DictationStageTimings.span(timings.keyUp, timings.stopEntered)) == 9)
     #expect(Self.milliseconds(timings.captureStop) == 18)
-    #expect(Self.milliseconds(timings.onCaptureStopped) == 7)
+    #expect(timings.onCaptureStopped != nil)
     #expect(Self.milliseconds(timings.asr) == 240)
-    #expect(Self.milliseconds(timings.contextGather) == 50)
+    // The selection was read while recording; with one, the focused field is not read at all.
+    #expect(Self.milliseconds(timings.contextGather) == 0)
+    #expect(result?.selectedText == "the roadmap paragraph")
+    let reads = harness.screen.textReads
+    #expect(reads.selected == 1 && reads.field == 0)
     #expect(timings.pasteMethod == nil)
     #expect(timings.unaccounted == nil)
   }

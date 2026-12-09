@@ -100,20 +100,53 @@ struct DictationReplayHarness {
     }
   }
 
+  /// A flag a test sets from one task and reads from another.
+  final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+  }
+
+  /// A gate for a stand-in that answers synchronously: `wait` holds its thread until `open`.
+  final class BlockingGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var isOpen = false
+
+    func wait() {
+      condition.lock()
+      while !isOpen { condition.wait() }
+      condition.unlock()
+    }
+
+    func open() {
+      condition.lock()
+      isOpen = true
+      condition.broadcast()
+      condition.unlock()
+    }
+  }
+
   /// What the frontmost app and the screen answer.
   struct Screen: Sendable {
     var enabled = false
     var selectedText: String?
+    /// When set, the read of the selection does not return until the gate opens.
+    var selectedTextGate: BlockingGate?
     var activeTextField: String?
+    /// Where the insertion point is in `activeTextField` (UTF-16 offset).
+    var activeTextFieldCursor: Int?
+    /// Quick terms the capture publishes as soon as it has read the screen, before the gate.
+    var localTerms: [String]?
     /// Terms the screen capture returns; nil means it finds none.
     var terms: [String]?
     var method = ScreenContextPreprocessingMethod.localKeywords
     /// When set, the screen capture does not return until the gate opens.
     var captureGate: Gate?
-    /// When set, the gate opens this long after the selected text is read while the capture is
-    /// still waiting: the read the controller makes after transcription, just before it waits
-    /// for the screen context.
-    var openGateAfterContextRead: TimeInterval?
+    /// When set, the gate opens this long after the transcript comes back: a capture that
+    /// finishes a moment after the controller starts waiting for it.
+    var openGateAfterTranscription: TimeInterval?
   }
 
   struct Script: Sendable {
@@ -196,11 +229,14 @@ struct DictationReplayHarness {
     private let delay: TimeInterval
     private var reply: String
     private var files: [URL] = []
+    /// Runs as each transcript is handed back.
+    private let onReturn: (@Sendable () -> Void)?
 
-    init(reply: String, pace: Pace, delay: TimeInterval) {
+    init(reply: String, pace: Pace, delay: TimeInterval, onReturn: (@Sendable () -> Void)? = nil) {
       self.reply = reply
       self.pace = pace
       self.delay = delay
+      self.onReturn = onReturn
     }
 
     var transcribedFiles: [URL] { lock.withLock { files } }
@@ -212,6 +248,7 @@ struct DictationReplayHarness {
         return reply
       }
       await pace.wait(delay)
+      onReturn?()
       return text
     }
   }
@@ -223,6 +260,7 @@ struct DictationReplayHarness {
     private let delay: TimeInterval
     private let method: DictationPasteMethod
     private var texts: [String] = []
+    private var log: [String] = []
 
     init(pace: Pace, delay: TimeInterval, method: DictationPasteMethod) {
       self.pace = pace
@@ -231,11 +269,24 @@ struct DictationReplayHarness {
     }
 
     var inserted: [String] { lock.withLock { texts } }
+    /// "prepare", "insert" and "discard", in the order the controller made them.
+    var calls: [String] { lock.withLock { log } }
 
     func insert(_ text: String, targetProcessIdentifier: pid_t?) -> DictationPasteMethod {
       pace.spend(delay)
-      lock.withLock { texts.append(text) }
+      lock.withLock {
+        texts.append(text)
+        log.append("insert")
+      }
       return method
+    }
+
+    func prepareInsertion(targetBundleIdentifier: String?) {
+      lock.withLock { log.append("prepare") }
+    }
+
+    func discardPreparedInsertion() {
+      lock.withLock { log.append("discard") }
     }
   }
 
@@ -244,7 +295,12 @@ struct DictationReplayHarness {
     private let pace: Pace
     private let delays: StageDelays
     private let lock = NSLock()
-    private var captureWaiting = false
+    private var selectedReads = 0
+    private var selectedReadsBegun = 0
+    private var selectedReadsCancelled = 0
+    private var fieldReads = 0
+    private var captures = 0
+    private var cancelledCaptures = 0
 
     init(screen: Screen, pace: Pace, delays: StageDelays) {
       self.screen = screen
@@ -252,32 +308,71 @@ struct DictationReplayHarness {
       self.delays = delays
     }
 
+    /// How many times the selection and the focused field have been read so far.
+    var textReads: (selected: Int, field: Int) { lock.withLock { (selectedReads, fieldReads) } }
+    /// Reads of the selection that have been asked for, including one still held at its gate.
+    var selectionReadsBegun: Int { lock.withLock { selectedReadsBegun } }
+    /// Reads of the selection that found their task cancelled once past the gate: the point
+    /// where the real read stops before it borrows the clipboard or sends Command-C.
+    var cancelledSelectionReads: Int { lock.withLock { selectedReadsCancelled } }
+    var captureCount: Int { lock.withLock { captures } }
+    /// Captures whose task was cancelled while they were still running.
+    var cancelledCaptureCount: Int { lock.withLock { cancelledCaptures } }
+
+    private var hasSelection: Bool {
+      screen.selectedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    /// Waits until the read that starts with a recording has finished since `before` was taken:
+    /// the selection, then the focused field unless there is a selection.
+    func waitForStartRead(since before: (selected: Int, field: Int), timeout: TimeInterval = 20) async {
+      let deadline = Date().addingTimeInterval(timeout)
+      while Date() < deadline {
+        let reads = textReads
+        if reads.selected > before.selected, hasSelection || reads.field > before.field { return }
+        try? await Task.sleep(nanoseconds: 1_000_000)
+      }
+    }
+
     func frontmostAppNameAndBundle() -> (name: String?, bundleId: String?) {
       ("Replay Notes", "test.wonderwhisper.replay-notes")
     }
 
     func selectedText() -> String? {
+      lock.withLock { selectedReadsBegun += 1 }
       pace.spend(delays.selectedText)
-      if let delay = screen.openGateAfterContextRead, let gate = screen.captureGate,
-         lock.withLock({ captureWaiting }) {
-        Task {
-          try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-          gate.open()
-        }
+      screen.selectedTextGate?.wait()
+      let cancelled = Task.isCancelled
+      lock.withLock {
+        selectedReads += 1
+        if cancelled { selectedReadsCancelled += 1 }
       }
       return screen.selectedText
     }
 
-    func activeTextField() -> String? {
+    func activeTextField() -> ActiveTextFieldContext? {
       pace.spend(delays.activeTextField)
-      return screen.activeTextField
+      lock.withLock { fieldReads += 1 }
+      return screen.activeTextField.map {
+        ActiveTextFieldContext(text: $0, cursorLocation: screen.activeTextFieldCursor)
+      }
     }
 
-    func captureFullScreenContextTerms(preferAccurate: Bool) async
-      -> ScreenContextPreprocessingResult? {
-      lock.withLock { captureWaiting = true }
-      await screen.captureGate?.wait()
-      lock.withLock { captureWaiting = false }
+    func captureFullScreenContextTerms(
+      preferAccurate: Bool,
+      onLocalTerms: @escaping @Sendable (ScreenContextPreprocessingResult) -> Void
+    ) async -> ScreenContextPreprocessingResult? {
+      lock.withLock { captures += 1 }
+      if let local = screen.localTerms {
+        onLocalTerms(ScreenContextPreprocessingResult(terms: local, method: .localKeywords))
+      }
+      if let gate = screen.captureGate {
+        await withTaskCancellationHandler {
+          await gate.wait()
+        } onCancel: {
+          lock.withLock { cancelledCaptures += 1 }
+        }
+      }
       return screen.terms.map { ScreenContextPreprocessingResult(terms: $0, method: screen.method) }
     }
   }
@@ -404,6 +499,7 @@ struct DictationReplayHarness {
   let recorder: Recorder
   let transcriber: Transcriber
   let inserter: Inserter
+  let screen: ScreenContext
   let chat: ChatEndpoint
   let reports: Reports
   let directory: URL
@@ -425,7 +521,19 @@ struct DictationReplayHarness {
     let recorder = Recorder(
       fixture: fixture, directory: directory, pace: pace, stopDelay: script.delays.captureStop
     )
-    let transcriber = Transcriber(reply: script.transcript, pace: pace, delay: script.delays.asr)
+    var openGate: (@Sendable () -> Void)?
+    if let delay = script.screen.openGateAfterTranscription, let gate = script.screen.captureGate {
+      openGate = {
+        Task {
+          try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+          gate.open()
+        }
+      }
+    }
+    let transcriber = Transcriber(
+      reply: script.transcript, pace: pace, delay: script.delays.asr, onReturn: openGate
+    )
+    let screen = ScreenContext(screen: script.screen, pace: pace, delays: script.delays)
     let inserter = Inserter(pace: pace, delay: script.delays.paste, method: script.pasteMethod)
     let chat = ChatEndpoint(
       answer: script.llmAnswer ?? "", status: script.llmStatus, pace: pace, delay: script.delays.llm
@@ -445,7 +553,7 @@ struct DictationReplayHarness {
         endpoint: chat.url, model: "replay/cleanup-model", systemPrompt: "Clean the transcript."
       ),
       inserter: inserter,
-      screenContext: ScreenContext(screen: script.screen, pace: pace, delays: script.delays),
+      screenContext: screen,
       releaseTail: script.releaseTail,
       clock: pace.clock
     )
@@ -457,16 +565,25 @@ struct DictationReplayHarness {
     await controller.setOnStageTimings { reports.add($0) }
     return DictationReplayHarness(
       controller: controller, recorder: recorder, transcriber: transcriber, inserter: inserter,
-      chat: chat, reports: reports, directory: directory, pace: pace, delays: script.delays
+      screen: screen, chat: chat, reports: reports, directory: directory, pace: pace, delays: script.delays
     )
+  }
+
+  /// Starts a recording and, unless told not to, waits for the read of the selection and the
+  /// focused field that starts with it, as a user who talks for longer than that read takes.
+  /// On a scripted clock that read's time is then spent before the stop is timed.
+  func startRecording(waitForStartRead: Bool = true) async {
+    let reads = screen.textReads
+    await controller.toggle(userPrompt: "")
+    if waitForStartRead { await screen.waitForStartRead(since: reads) }
   }
 
   /// Starts a dictation, then stops it the way a hotkey would: the key event, the chord guard,
   /// the hop to the controller, then `finish`.
   @discardableResult
-  func dictate() async -> Run {
+  func dictate(waitForStartRead: Bool = true) async -> Run {
     let before = reports.stageTimings.count
-    await controller.toggle(userPrompt: "")
+    await startRecording(waitForStartRead: waitForStartRead)
     let keyEvent = pace.clock()
     await pace.wait(delays.chordGuard)
     let callback = pace.clock()

@@ -382,6 +382,57 @@ struct CloudBatchAndXAIReliabilityTests {
     #expect(elapsedMs < 350, "xAI endRealtime took \(Int(elapsedMs)) ms")
   }
 
+  /// A silent clip aborts its stream without waiting for the finaliser already running. That
+  /// finaliser can resume after the next recording has begun its own stream on the same
+  /// provider. It must then read nothing from it, mark nothing failed and close nothing.
+  @Test func xaiStreamingStaleFinaliserNeverTouchesTheNextStream() async throws {
+    // The first stream's audio.done is never answered, so its finaliser is left waiting.
+    // The second stream's is answered with its transcript.
+    let audioDone = XAIFrameCounter()
+    let server = try XAIScriptedWebSocketServer(onConnect: { reply in
+      reply.sendText(#"{"type":"transcript.created"}"#)
+    }, onFrame: { frame, reply in
+      if case .text(let text) = frame, text.contains("audio.done"), audioDone.increment() == 2 {
+        reply.sendText(#"{"type":"transcript.done","text":"Second recording."}"#)
+      }
+    })
+    let port = try await server.start()
+    defer { server.stop() }
+
+    let settings = TranscriptionSettings(
+      endpoint: AppConfig.xaiSpeechToTextStreaming,
+      model: AppConfig.defaultXAIStreamingTranscriptionModel,
+      timeout: 15,
+      language: "en"
+    )
+    let provider = XAIStreamingTranscriptionProvider(
+      apiKeyProvider: { "xai-stream-key" },
+      endpointURL: URL(string: "ws://127.0.0.1:\(port)/v1/stt")
+    )
+
+    try await provider.beginRealtime(settings: settings)
+    provider.enqueuePCM16(Data(repeating: 1, count: 3_200))
+    let firstAudioArrived = await server.wait { $0.binaryCount >= 1 }
+    #expect(firstAudioArrived)
+    let staleFinaliser = Task { try await provider.endRealtime() }
+    let firstEndArrived = await server.wait { _ in audioDone.count == 1 }
+    #expect(firstEndArrived)
+
+    // The abort and the next recording's start, with no turn on the provider between them:
+    // whatever the finaliser was waiting for, it can only resume once the new stream exists.
+    try await provider.abortThenBeginRealtime(settings: settings)
+    let staleText = try await staleFinaliser.value
+    #expect(staleText == "")
+
+    // The second stream is untouched: still open, takes audio, and ends with its own text.
+    provider.enqueuePCM16(Data(repeating: 2, count: 3_200))
+    let secondAudioArrived = await server.wait { $0.binaryCount >= 2 }
+    #expect(secondAudioArrived)
+    let secondText = try await provider.endRealtime()
+    #expect(secondText == "Second recording.")
+    #expect(audioDone.count == 2)
+  }
+
   // MARK: - Helpers
 
   private static func makeToneWAV(sampleRate: Double, durationSeconds: Double) throws -> URL {
@@ -662,4 +713,27 @@ private final class XAIScriptedWebSocketServer: @unchecked Sendable {
 
 private final class HeaderBox: @unchecked Sendable {
   var items: [[String: String]] = []
+}
+
+private final class XAIFrameCounter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = 0
+
+  var count: Int { lock.withLock { value } }
+
+  func increment() -> Int {
+    lock.withLock {
+      value += 1
+      return value
+    }
+  }
+}
+
+private extension XAIStreamingTranscriptionProvider {
+  /// What a silent clip followed at once by a new recording does to the provider, as one turn
+  /// on the actor: neither call waits, so nothing else on the provider runs between them.
+  func abortThenBeginRealtime(settings: TranscriptionSettings) async throws {
+    await abort()
+    try await beginRealtime(settings: settings)
+  }
 }

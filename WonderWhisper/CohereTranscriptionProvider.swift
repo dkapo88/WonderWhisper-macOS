@@ -57,15 +57,14 @@ final class CohereTranscriptionProvider: TranscriptionProvider {
     }
 
     let language = Self.language(for: settings)
-    let cacheKey = TranscriptionCache.shared.key(
+    let lookupKey = TranscriptionCache.shared.lookupKey(
       for: fileURL,
       provider: "cohere",
       model: settings.model,
       language: language,
-      preprocessing: false,
-      vocabularyTerms: []
+      context: settings.context
     )
-    if let key = cacheKey, let cached = TranscriptionCache.shared.lookup(key) {
+    if let key = lookupKey, let cached = TranscriptionCache.shared.lookup(key) {
       return cached
     }
 
@@ -77,6 +76,14 @@ final class CohereTranscriptionProvider: TranscriptionProvider {
     }
 
     let data = try Data(contentsOf: fileURL)
+    // A fresh recording skipped the lookup; its key comes from the bytes just read.
+    let cacheKey = lookupKey ?? TranscriptionCache.shared.key(
+      for: fileURL,
+      data: data,
+      provider: "cohere",
+      model: settings.model,
+      language: language
+    )
     let file = MultipartHTTPClient.MultipartFile(
       fieldName: "file",
       filename: fileURL.lastPathComponent,
@@ -142,4 +149,10 @@ extension MultipartHTTPClient.Profile {
     cfg.timeoutIntervalForResource = 180
     return URLSession(configuration: cfg)
   }()
+}
+
+extension CohereTranscriptionProvider: TranscriptionConnectionPrewarming {
+  func prewarmConnection(settings: TranscriptionSettings) {
+    client.prewarm(settings.endpoint)
+  }
 }

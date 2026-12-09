@@ -3,8 +3,6 @@ import AppKit
 import ScreenCaptureKit
 import OSLog
 import CoreImage
-import ImageIO
-import UniformTypeIdentifiers
 import CoreMedia
 import Vision
 import NaturalLanguage
@@ -25,10 +23,14 @@ struct ScreenCaptureSnapshot: Sendable {
 
 final class ScreenCaptureService: NSObject {
   private static let signposter = OSSignposter(logger: AppLog.screen)
+  /// Setting up Core Image is costly, so one context serves every stream-frame conversion.
+  private static let ciContext = CIContext()
   private let sampleQueue = DispatchQueue(label: "ScreenCaptureService.Sample", qos: .userInitiated)
 
-  func captureActiveWindowImage(maxDimension: CGFloat = 1920,
-                                lossless: Bool = false) async -> ScreenCaptureSnapshot? {
+  /// One frame of the display under the frontmost window, at the size the display reports,
+  /// as an image ready for text recognition. Nil when nothing could be captured or the task
+  /// was cancelled.
+  func captureActiveDisplayImage() async -> CGImage? {
     if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
 
     do {
@@ -36,65 +38,16 @@ final class ScreenCaptureService: NSObject {
       let state = Self.signposter.beginInterval("SCShareableContent.current", id: sid)
       let content = try await SCShareableContent.current
       Self.signposter.endInterval("SCShareableContent.current", state)
+      try Task.checkCancellation()
 
-      if let window = frontmostWindow(in: content) {
-        do {
-          if let snapshot = try await captureWindow(
-            window,
-            maxDimension: maxDimension,
-            lossless: lossless
-          ) {
-            return snapshot
-          }
-          AppLog.screen.warning("Active window capture returned no image; falling back to display")
-        } catch {
-          AppLog.screen.warning(
-            "Active window capture failed; falling back to display: \(error.localizedDescription)"
-          )
-        }
-      } else {
-        AppLog.screen.log("No active window candidate; falling back to display")
-      }
-
-      let mainID = CGMainDisplayID()
-      if let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first,
-         let snapshot = try await captureDisplay(
-          display,
-          maxDimension: max(maxDimension, 3072),
-          lossless: lossless
-         ) {
-        return snapshot
-      }
-    } catch {
-      AppLog.screen.error("Screen capture failed: \(error.localizedDescription)")
-    }
-
-    return nil
-  }
-
-  func captureActiveDisplayImage(maxDimension: CGFloat = 3072,
-                                 lossless: Bool = false) async -> ScreenCaptureSnapshot? {
-    if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
-
-    do {
-      let sid = Self.signposter.makeSignpostID()
-      let state = Self.signposter.beginInterval("SCShareableContent.current", id: sid)
-      let content = try await SCShareableContent.current
-      Self.signposter.endInterval("SCShareableContent.current", state)
-
-      if let display = activeDisplay(in: content),
-         let snapshot = try await captureDisplay(
-          display,
-          maxDimension: maxDimension,
-          lossless: lossless
-         ) {
-        return snapshot
-      }
+      guard let display = activeDisplay(in: content) else { return nil }
+      return try await captureDisplay(display)
+    } catch is CancellationError {
+      return nil
     } catch {
       AppLog.screen.error("Full display screen capture failed: \(error.localizedDescription)")
+      return nil
     }
-
-    return nil
   }
 }
 
@@ -153,55 +106,36 @@ private extension ScreenCaptureService {
     return candidates.max(by: { $0.frame.area < $1.frame.area })
   }
 
-  func captureWindow(_ window: SCWindow,
-                     maxDimension: CGFloat = 1920,
-                     lossless: Bool = false) async throws -> ScreenCaptureSnapshot? {
-    let filter = SCContentFilter(desktopIndependentWindow: window)
-    let config = SCStreamConfiguration()
-    let scale = screenScale(for: window.frame)
-    let width = Int((window.frame.width * scale).rounded())
-    let height = Int((window.frame.height * scale).rounded())
-
-    config.width = max(1, width)
-    config.height = max(1, height)
-    config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
-    config.queueDepth = 1
-    config.pixelFormat = kCVPixelFormatType_32BGRA
-
-    return try await capture(
-      filter: filter,
-      configuration: config,
-      method: .window,
-      maxDimension: maxDimension,
-      lossless: lossless
-    )
-  }
-
-  func captureDisplay(_ display: SCDisplay,
-                      maxDimension: CGFloat = 3072,
-                      lossless: Bool = false) async throws -> ScreenCaptureSnapshot? {
+  /// A single screenshot of `display`. The size and pixel format are the ones the stream
+  /// capture used, so text recognition sees the same picture; only the stream start, wait and
+  /// stop around it are gone. If the screenshot call fails, one stream frame is taken instead.
+  func captureDisplay(_ display: SCDisplay) async throws -> CGImage? {
     let filter = SCContentFilter(display: display, excludingWindows: [])
     let config = SCStreamConfiguration()
     config.width = Int(display.width)
     config.height = Int(display.height)
-    config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
-    config.queueDepth = 1
     config.pixelFormat = kCVPixelFormatType_32BGRA
 
-    return try await capture(
-      filter: filter,
-      configuration: config,
-      method: .display,
-      maxDimension: maxDimension,
-      lossless: lossless
-    )
+    do {
+      let sid = Self.signposter.makeSignpostID()
+      let state = Self.signposter.beginInterval("SCScreenshotManager.captureImage", id: sid)
+      defer { Self.signposter.endInterval("SCScreenshotManager.captureImage", state) }
+      return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    } catch {
+      try Task.checkCancellation()
+      AppLog.screen.warning(
+        "Screenshot capture failed; taking a stream frame instead: \(error.localizedDescription)"
+      )
+    }
+
+    config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+    config.queueDepth = 1
+    return try await captureStreamFrame(filter: filter, configuration: config)
   }
 
-  func capture(filter: SCContentFilter,
-               configuration: SCStreamConfiguration,
-               method: ScreenCaptureSnapshot.Method,
-               maxDimension: CGFloat = 1920,
-               lossless: Bool = false) async throws -> ScreenCaptureSnapshot? {
+  /// Fallback: starts a stream, takes its first frame and stops it.
+  func captureStreamFrame(filter: SCContentFilter,
+                          configuration: SCStreamConfiguration) async throws -> CGImage? {
     let stream = SCStream(filter: filter, configuration: configuration, delegate: nil)
     let sampleWaiter = ScreenSampleWaiter()
 
@@ -230,155 +164,40 @@ private extension ScreenCaptureService {
       AppLog.screen.error("Timed out waiting for screen sample")
       return nil
     }
-
-    return convert(
-      sample: sample,
-      method: method,
-      maxDimension: maxDimension,
-      lossless: lossless
-    )
-  }
-
-  func convert(sample: CMSampleBuffer,
-               method: ScreenCaptureSnapshot.Method,
-               maxDimension: CGFloat = 1920,
-               lossless: Bool = false) -> ScreenCaptureSnapshot? {
     guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else {
       AppLog.screen.error("Failed to read pixel buffer from sample")
       return nil
     }
 
     let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-    let context = CIContext()
-    guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else {
+    guard let cgImage = Self.ciContext.createCGImage(ciImage, from: ciImage.extent) else {
       AppLog.screen.error("Failed to build CGImage from pixel buffer")
       return nil
     }
-
-    return compress(
-      image: cgImage,
-      method: method,
-      maxDimension: maxDimension,
-      lossless: lossless
-    )
+    return cgImage
   }
-
-  func compress(image: CGImage,
-                method: ScreenCaptureSnapshot.Method,
-                maxDimension: CGFloat = 1920,
-                lossless: Bool = false) -> ScreenCaptureSnapshot? {
-    let compression: CGFloat = 0.8
-
-    let width = CGFloat(image.width)
-    let height = CGFloat(image.height)
-    let maxSide = max(width, height)
-
-    var scaledImage = image
-    if maxSide > maxDimension {
-      let scale = maxDimension / maxSide
-      let scaledSize = CGSize(width: (width * scale).rounded(), height: (height * scale).rounded())
-      if let downsized = downscale(image: image, to: scaledSize) {
-        scaledImage = downsized
-      } else {
-        AppLog.screen.warning("Downscale failed; using original image")
-      }
-    }
-
-    return encode(
-      image: scaledImage,
-      method: method,
-      compression: compression,
-      lossless: lossless
-    )
-  }
-
-  func encode(image: CGImage,
-              method: ScreenCaptureSnapshot.Method,
-              compression: CGFloat,
-              lossless: Bool = false) -> ScreenCaptureSnapshot? {
-    let data = NSMutableData()
-    let type = lossless ? UTType.png : UTType.jpeg
-    guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else {
-      AppLog.screen.error("Failed to create image destination for \(type.identifier, privacy: .public)")
-      return nil
-    }
-
-    let options: CFDictionary? = lossless
-      ? nil
-      : ([kCGImageDestinationLossyCompressionQuality: compression] as CFDictionary)
-    CGImageDestinationAddImage(destination, image, options)
-    guard CGImageDestinationFinalize(destination) else {
-      AppLog.screen.error("Failed to finalize \(type.identifier, privacy: .public) encoding")
-      return nil
-    }
-
-    let ext = lossless ? "png" : "jpg"
-    let fileName = "screen-\(Int(Date().timeIntervalSince1970)).\(ext)"
-    return ScreenCaptureSnapshot(
-      data: data as Data,
-      mimeType: lossless ? "image/png" : "image/jpeg",
-      width: image.width,
-      height: image.height,
-      method: method,
-      suggestedFilename: fileName
-    )
-  }
-
-  func downscale(image: CGImage, to size: CGSize) -> CGImage? {
-    guard
-      let colorSpace = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
-      let context = CGContext(
-        data: nil,
-        width: Int(size.width),
-        height: Int(size.height),
-        bitsPerComponent: image.bitsPerComponent,
-        bytesPerRow: 0,
-        space: colorSpace,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-      )
-    else {
-      return nil
-    }
-
-    context.interpolationQuality = .high
-    context.draw(image, in: CGRect(origin: .zero, size: size))
-    return context.makeImage()
-  }
-
-  func screenScale(for frame: CGRect) -> CGFloat {
-    if let screen = NSScreen.screens.first(where: { $0.frame.intersects(frame) }) {
-      return screen.backingScaleFactor
-    }
-    return NSScreen.main?.backingScaleFactor ?? 2.0
-  }
-
 }
 
 extension ScreenCaptureService {
-  func recognizeText(from snapshot: ScreenCaptureSnapshot,
+  /// Recognizes the text in `image`. Cancelling the calling task cancels the recognition
+  /// request itself, so an abandoned capture stops using the CPU and the Neural Engine.
+  func recognizeText(in image: CGImage,
                      preferAccurate: Bool,
                      customWords: [String] = []) async -> String? {
-    await Task.detached(priority: .userInitiated) {
-      guard let source = CGImageSourceCreateWithData(snapshot.data as CFData, nil),
-            let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-        AppLog.screen.error("Failed to decode snapshot for text recognition")
-        return nil
-      }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = preferAccurate ? .accurate : .fast
+    request.usesLanguageCorrection = true
+    request.recognitionLanguages = Self.preferredOCRRecognitionLanguages()
+    request.customWords = Self.normalizedOCRCustomWords(customWords)
+    request.automaticallyDetectsLanguage = true
+    request.revision = VNRecognizeTextRequestRevision3
 
-      let request = VNRecognizeTextRequest()
-      request.recognitionLevel = preferAccurate ? .accurate : .fast
-      request.usesLanguageCorrection = true
-      request.recognitionLanguages = Self.preferredOCRRecognitionLanguages()
-      request.customWords = Self.normalizedOCRCustomWords(customWords)
-      if #available(macOS 13.0, *) {
-        request.automaticallyDetectsLanguage = true
-        request.revision = VNRecognizeTextRequestRevision3
-      }
-
-      let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+    let work = Task.detached(priority: .userInitiated) { () -> String? in
+      guard !Task.isCancelled else { return nil }
+      let handler = VNImageRequestHandler(cgImage: image, options: [:])
       do {
         try handler.perform([request])
-        guard let observations = request.results else { return nil }
+        guard !Task.isCancelled, let observations = request.results else { return nil }
 
         let blocks: [ScreenTextBlock] = observations.compactMap { observation in
             guard let candidate = observation.topCandidates(1).first else { return nil }
@@ -390,10 +209,18 @@ extension ScreenCaptureService {
         let formatter = StructuredScreenTextBuilder(blocks: blocks)
         return formatter.build()
       } catch {
-        AppLog.screen.error("Text recognition failed: \(error.localizedDescription)")
+        if !Task.isCancelled {
+          AppLog.screen.error("Text recognition failed: \(error.localizedDescription)")
+        }
         return nil
       }
-    }.value
+    }
+    return await withTaskCancellationHandler {
+      await work.value
+    } onCancel: {
+      work.cancel()
+      request.cancel()
+    }
   }
 
   private static func preferredOCRRecognitionLanguages() -> [String] {

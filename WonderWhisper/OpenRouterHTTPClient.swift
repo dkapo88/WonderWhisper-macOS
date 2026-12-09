@@ -30,6 +30,14 @@ struct OpenRouterHTTPClient {
         return URLSession(configuration: cfg)
     }()
 
+    /// Opens the connection a request to `url` will use, ahead of that request (see
+    /// `ConnectionPrewarmer`). Only the shared session is warmed: an injected one belongs to
+    /// a test or to a caller with its own connections.
+    func prewarm(_ url: URL) {
+        guard customSession == nil else { return }
+        ConnectionPrewarmer.shared.warm(url) { Self.session }
+    }
+
     private func authHeader() throws -> String {
         guard let key = apiKeyProvider(), !key.isEmpty else { throw ProviderError.missingAPIKey }
         return "Bearer \(key)"

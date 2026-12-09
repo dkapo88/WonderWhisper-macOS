@@ -44,6 +44,10 @@ final class KeychainService {
     /// see the developer's saved keys nor leave items behind. Nil in the app and QA builds.
     private static let testSecrets: TestSecretStore? = AppConfig.isTestRun ? TestSecretStore() : nil
 
+    /// Values `getSecret` has already read, so a dictation's requests do not each go back to
+    /// the Keychain for their API key. Every write and delete below drops the key.
+    private static let cache = KeychainSecretCache()
+
     /// QA builds only (compiled out of Release): a key handed to this launch through the
     /// `WW_QA_KEY_<alias>` environment variable, so hands-on QA never reads, writes or
     /// prompts for Keychain items.
@@ -74,6 +78,9 @@ final class KeychainService {
     func setSecret(_ value: String, forKey key: String) throws {
         let normalized = Self.normalizedSecret(value)
         guard !normalized.isEmpty else { throw KeychainServiceError.emptySecret }
+        // Dropped before and after the write, so no reader can keep the old value.
+        Self.cache.invalidate(key)
+        defer { Self.cache.invalidate(key) }
         if let store = Self.testSecrets {
             store.set(normalized, forKey: key)
             return
@@ -94,6 +101,8 @@ final class KeychainService {
 
     /// Removes the item from both the current and the original Keychain service.
     func deleteSecret(forKey key: String) {
+        Self.cache.invalidate(key)
+        defer { Self.cache.invalidate(key) }
         if let store = Self.testSecrets {
             store.set(nil, forKey: key)
             return
@@ -110,6 +119,10 @@ final class KeychainService {
 
     func getSecret(forKey key: String) -> String? {
         if let value = Self.qaLaunchSecret(forKey: key) { return value }
+        return Self.cache.value(forKey: key) { loadSecret(forKey: key) }
+    }
+
+    private func loadSecret(forKey key: String) -> String? {
         if let store = Self.testSecrets { return store.value(forKey: key) }
         if let value = getSecret(forKey: key, service: Self.service) {
             return value

@@ -496,6 +496,10 @@ final class DictationViewModel: ObservableObject {
     private var recordingStopInProgress: Bool = false
     private var idleSkipCounter: Int = 0
     private var timer: Timer?
+    /// Follows the controller's state changes and pastes as they happen.
+    private var controllerEvents: Task<Void, Never>?
+    /// The controller state last pushed, as the status text the UI shows.
+    private var controllerStatus = "Idle"
     let history = HistoryStore()
     /// iCloud sync of history and meetings (opt-in; inert unless turned on in Settings › General).
     lazy var recordSync = RecordSyncService(history: history, meetings: meetingCoordinator)
@@ -779,8 +783,20 @@ final class DictationViewModel: ObservableObject {
             await controller.setOnParakeetLiveChange { [weak self] live in
                 Task { @MainActor in self?.parakeetLiveActive = live }
             }
-            await controller.setOnInserted { [weak self] in
-                await MainActor.run { self?.dictationInserted.send() }
+        }
+        // State changes and pastes arrive pushed, in the order they happened, so the status
+        // updates at once and "inserted" is always seen before the return to Idle.
+        controllerEvents = Task { @MainActor [weak self] in
+            guard let events = await self?.controller.events() else { return }
+            for await event in events {
+                guard let self else { return }
+                switch event {
+                case .inserted:
+                    self.dictationInserted.send()
+                case .state(let state):
+                    self.controllerStatus = Self.statusText(for: state)
+                    self.applyControllerStatus(self.controllerStatus)
+                }
             }
         }
         if let initialParakeet { wireParakeetObservers(initialParakeet) }
@@ -805,11 +821,12 @@ final class DictationViewModel: ObservableObject {
         updatePasteShortcut()
         startParakeetResidencyMonitoring()
 
-        // Poll state periodically for a simple UI reflection
+        // The controller's state is pushed (above). This timer only re-applies the last one, for
+        // what changes without a controller event: the Beeper statuses and the start grace period.
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                // Throttle controller polling when idle to reduce wakeups.
+                // Throttled when idle to reduce wakeups.
                 let isActive = self.isDictationBusy
                     || self.beeperIsSending
                     || self.beeperIsAwaitingResponse
@@ -819,55 +836,60 @@ final class DictationViewModel: ObservableObject {
                 } else {
                     self.idleSkipCounter = 0
                 }
-                let s = await self.controllerState()
-                if self.beeperIsSending, s != "Recording", s != "Transcribing" {
-                    if self.status != "Sending to Beeper" { self.status = "Sending to Beeper" }
-                    return
-                }
-                if self.beeperIsAwaitingResponse, s != "Recording", s != "Transcribing" {
-                    if self.status != "Waiting for Beeper response" {
-                        self.status = "Waiting for Beeper response"
-                    }
-                    return
-                }
-                if self.status != s { self.status = s }
-                let rec = (s == "Recording")
+                self.applyControllerStatus(self.controllerStatus)
+            }
+        }
+    }
 
-                // Prevent race condition: Don't reset isRecording to false while startup is still in progress
-                if !rec && self.isRecording {
-                    if self.recordingStartInProgress {
-                        return
-                    }
-                    if let startTime = self.recordingStartTimestamp,
-                       Date().timeIntervalSince(startTime) < 1.5 {
-                        // Within grace period after optimistic start - don't reset yet
-                        return
-                    }
-                }
-                if rec && !self.isRecording && self.recordingStopInProgress {
-                    return
-                }
-                if !rec {
-                    self.recordingStopInProgress = false
-                }
+    /// Reflects a controller state in `status` and `isRecording`.
+    private func applyControllerStatus(_ s: String) {
+        if beeperIsSending, s != "Recording", s != "Transcribing" {
+            if status != "Sending to Beeper" { status = "Sending to Beeper" }
+            return
+        }
+        if beeperIsAwaitingResponse, s != "Recording", s != "Transcribing" {
+            if status != "Waiting for Beeper response" {
+                status = "Waiting for Beeper response"
+            }
+            return
+        }
+        if status != s { status = s }
+        let rec = (s == "Recording")
 
-                if self.isRecording != rec {
-                    self.isRecording = rec
-                    if rec {
-                        self.recordingStartInProgress = false
-                        self.recordingStopInProgress = false
-                    } else {
-                        self.recordingStartTimestamp = nil
-                        self.recordingStartInProgress = false
-                        self.recordingStopInProgress = false
-                    }
-                }
+        // Prevent race condition: Don't reset isRecording to false while startup is still in progress
+        if !rec && isRecording {
+            if recordingStartInProgress {
+                return
+            }
+            if let startTime = recordingStartTimestamp,
+               Date().timeIntervalSince(startTime) < 1.5 {
+                // Within grace period after optimistic start - don't reset yet
+                return
+            }
+        }
+        if rec && !isRecording && recordingStopInProgress {
+            return
+        }
+        if !rec {
+            recordingStopInProgress = false
+        }
+
+        if isRecording != rec {
+            isRecording = rec
+            if rec {
+                recordingStartInProgress = false
+                recordingStopInProgress = false
+            } else {
+                recordingStartTimestamp = nil
+                recordingStartInProgress = false
+                recordingStopInProgress = false
             }
         }
     }
 
     deinit {
         timer?.invalidate()
+        controllerEvents?.cancel()
         memoryPressureSource?.cancel()
         if let parakeetDefaultsObserver { NotificationCenter.default.removeObserver(parakeetDefaultsObserver) }
         if let m = escapeEventMonitor { NSEvent.removeMonitor(m) }
@@ -885,9 +907,8 @@ final class DictationViewModel: ObservableObject {
         // Provider cache will be cleaned up automatically when object is deallocated
     }
 
-    private func controllerState() async -> String {
-        let s = await controller.currentState()
-        switch s {
+    private static func statusText(for state: DictationController.State) -> String {
+        switch state {
         case .idle: return "Idle"
         case .recording: return "Recording"
         case .transcribing: return "Transcribing"

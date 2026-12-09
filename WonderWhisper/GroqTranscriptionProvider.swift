@@ -24,18 +24,27 @@ final class GroqTranscriptionProvider: TranscriptionProvider {
         let ext = fileURL.pathExtension.lowercased()
         let apiModel = Self.apiModel(for: settings.model)
         let resolvedLanguage = Self.resolvedLanguage(for: settings)
-        let cacheKey = TranscriptionCache.shared.key(
+        let lookupKey = TranscriptionCache.shared.lookupKey(
             for: fileURL,
             provider: "groq",
             model: apiModel,
             language: resolvedLanguage,
-            preprocessing: false,
-            vocabularyTerms: settings.vocabularyTerms
+            vocabularyTerms: settings.vocabularyTerms,
+            context: settings.context
         )
-        if let cacheKey, let cached = TranscriptionCache.shared.lookup(cacheKey) {
+        if let lookupKey, let cached = TranscriptionCache.shared.lookup(lookupKey) {
             return cached
         }
         let fileData = try Data(contentsOf: fileURL)
+        // A fresh recording skipped the lookup; its key comes from the bytes just read.
+        let cacheKey = lookupKey ?? TranscriptionCache.shared.key(
+            for: fileURL,
+            data: fileData,
+            provider: "groq",
+            model: apiModel,
+            language: resolvedLanguage,
+            vocabularyTerms: settings.vocabularyTerms
+        )
 
         return try await transcribeData(
             data: fileData,
@@ -204,5 +213,11 @@ final class GroqURLSessionDelegate: NSObject, URLSessionTaskDelegate {
         let ttfb = tx.responseStartDate?.timeIntervalSince(tx.requestStartDate ?? tx.fetchStartDate ?? Date())
         let transfer = tx.responseEndDate?.timeIntervalSince(tx.responseStartDate ?? tx.responseEndDate ?? Date())
         AppLog.network.log("Metrics req=\(reqId) ctx=\(ctx) proto=\(proto) dns=\(dns ?? -1)s connect=\(connect ?? -1)s tls=\(tls ?? -1)s ttfb=\(ttfb ?? -1)s transfer=\(transfer ?? -1)s")
+    }
+}
+
+extension GroqTranscriptionProvider: TranscriptionConnectionPrewarming {
+    func prewarmConnection(settings: TranscriptionSettings) {
+        client.prewarm(settings.endpoint)
     }
 }

@@ -3,22 +3,66 @@ import ApplicationServices
 
 /// Clicks a menu item in the frontmost app's menu bar through Accessibility.
 enum FrontmostAppMenu {
+  /// The Edit menu's title in an app running in English. Other languages fall back to the
+  /// whole menu bar.
+  static let editMenuTitle = "Edit"
+
   /// Presses the first menu item (depth-first) for which `isMatch` returns true. `isMatch`
   /// runs only for elements whose role is a menu item and reads whatever attributes it needs.
   static func pressItem(where isMatch: (AXUIElement) -> Bool) -> Bool {
-    guard let app = NSWorkspace.shared.frontmostApplication else { return false }
+    guard let menubar = frontmostMenuBar(),
+          let item = findItem(in: menubar, where: isMatch) else { return false }
+    return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+  }
+
+  /// Like `pressItem`, but looks in the Edit menu first, which is where Paste lives. That
+  /// skips walking the Apple, app and File menus (and their submenus) on the way, the bulk of
+  /// the search. The menu bar is read fresh on every call, so no element is ever kept across
+  /// a focus change. When there is no menu titled Edit, or it holds no match, the whole menu
+  /// bar is searched as before.
+  static func pressEditMenuItem(where isMatch: (AXUIElement) -> Bool) -> Bool {
+    guard let menubar = frontmostMenuBar() else { return false }
+    let menus = children(of: menubar)
+    let item: AXUIElement?
+    if let index = editMenuIndex(inTitles: menus.map { title(of: $0) }),
+       let found = findItem(in: menus[index], where: isMatch) {
+      item = found
+    } else {
+      item = findItem(in: menubar, where: isMatch)
+    }
+    guard let item else { return false }
+    return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+  }
+
+  /// Which top-level menu is Edit, given the menu bar's titles in order.
+  static func editMenuIndex(inTitles titles: [String?]) -> Int? {
+    titles.firstIndex { $0 == editMenuTitle }
+  }
+
+  private static func frontmostMenuBar() -> AXUIElement? {
+    guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
     let appAX = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(appAX, 0.25)
     var menubarObj: CFTypeRef?
     guard AXUIElementCopyAttributeValue(appAX, kAXMenuBarAttribute as CFString, &menubarObj) == .success,
-          let menubarCF = menubarObj else { return false }
-    guard CFGetTypeID(menubarCF) == AXUIElementGetTypeID() else { return false }
-    let menubar = menubarCF as! AXUIElement
-    if let item = findItem(in: menubar, where: isMatch) {
-      let res = AXUIElementPerformAction(item, kAXPressAction as CFString)
-      return res == .success
-    }
-    return false
+          let menubarCF = menubarObj else { return nil }
+    guard CFGetTypeID(menubarCF) == AXUIElementGetTypeID() else { return nil }
+    return (menubarCF as! AXUIElement)
+  }
+
+  private static func children(of element: AXUIElement) -> [AXUIElement] {
+    AXUIElementSetMessagingTimeout(element, 0.25)
+    var childrenObj: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenObj) == .success
+    else { return [] }
+    return childrenObj as? [AXUIElement] ?? []
+  }
+
+  private static func title(of element: AXUIElement) -> String? {
+    var titleObj: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleObj) == .success
+    else { return nil }
+    return titleObj as? String
   }
 
   private static func findItem(
@@ -27,11 +71,7 @@ enum FrontmostAppMenu {
     where isMatch: (AXUIElement) -> Bool
   ) -> AXUIElement? {
     if depth > 6 { return nil } // avoid runaway recursion
-    AXUIElementSetMessagingTimeout(element, 0.25)
-    var childrenObj: CFTypeRef?
-    if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenObj) != .success { return nil }
-    guard let children = childrenObj as? [AXUIElement] else { return nil }
-    for child in children {
+    for child in children(of: element) {
       var roleObj: CFTypeRef?
       _ = AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &roleObj)
       let role = roleObj as? String ?? ""

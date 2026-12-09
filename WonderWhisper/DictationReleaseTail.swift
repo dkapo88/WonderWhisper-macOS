@@ -110,23 +110,136 @@ enum DictationReleaseTail {
     return false
   }
 
+  /// The whole nanoseconds left until the decision can next change without a new frame: the
+  /// 200 ms floor first, then the 600 ms cap. At least 1, so a wait always makes progress.
+  static func nanosecondsUntilNextDeadline(releasedAt release: TimeInterval, now: TimeInterval) -> UInt64 {
+    let elapsed = Int64(((now - release) * 1e9).rounded(.down))
+    let deadline = elapsed < standardTailNanoseconds ? standardTailNanoseconds : maximumTailNanoseconds
+    return UInt64(max(1, deadline - elapsed))
+  }
+
+  /// Waits out the tail and returns when `decide` says finish. Between decisions it sleeps until
+  /// the only things that can change one: the 200 ms floor, the 600 ms cap, or a new frame. So
+  /// the tail ends the moment it may, with no polling interval added on top, and it never ends
+  /// before the floor because the wait before it is that full remaining time.
+  /// Throws `CancellationError` when the task is cancelled (Escape during the tail).
+  static func waitUntilFinished(
+    frames: DictationReleaseTailFrames,
+    releasedAt release: TimeInterval,
+    clock: @Sendable () -> TimeInterval = { DictationClock.now() }
+  ) async throws {
+    while true {
+      try Task.checkCancellation()
+      // Read before deciding: a frame that lands after this snapshot ends the wait below.
+      let (snapshot, seen) = frames.snapshotAndCount()
+      let now = clock()
+      if decide(frames: snapshot, releasedAt: release, now: now) == .finish { return }
+      let timeout = nanosecondsUntilNextDeadline(releasedAt: release, now: now)
+      let elapsed = Int64(((now - release) * 1e9).rounded(.down))
+      if elapsed < standardTailNanoseconds {
+        // Before the floor no frame can end the tail, so only the clock is waited for.
+        try await Task.sleep(nanoseconds: timeout)
+      } else {
+        await frames.waitForAppend(after: seen, timeoutNanoseconds: timeout)
+      }
+    }
+  }
 }
 
 /// Frame levels of the recording in progress: appended on the audio queue, read by the controller.
 final class DictationReleaseTailFrames: @unchecked Sendable {
+  /// One `waitForAppend` call, from its start to its return.
+  private enum Wait {
+    /// Started, not yet suspended.
+    case starting
+    case suspended(CheckedContinuation<Void, Never>)
+    /// Timed out or cancelled before it suspended, so it must not suspend at all.
+    case ended
+  }
+
   private let lock = NSLock()
   private var frames: [DictationReleaseTail.Frame] = []
   /// 30 s of frames; the floor only needs the recent past.
   private let capacity = 1_500
+  /// Frames appended since the last reset, including any the capacity has dropped.
+  private var appended = 0
+  private var waits: [UUID: Wait] = [:]
 
-  func reset() { lock.withLock { frames.removeAll(keepingCapacity: true) } }
+  func reset() {
+    wake {
+      frames.removeAll(keepingCapacity: true)
+      appended = 0
+    }
+  }
 
   func append(_ frame: DictationReleaseTail.Frame) {
-    lock.withLock {
+    wake {
       frames.append(frame)
+      appended += 1
       if frames.count > capacity { frames.removeFirst(frames.count - capacity) }
     }
   }
 
-  func snapshot() -> [DictationReleaseTail.Frame] { lock.withLock { frames } }
+  /// The frames and how many have been appended so far, read together.
+  func snapshotAndCount() -> (frames: [DictationReleaseTail.Frame], appended: Int) {
+    lock.withLock { (frames, appended) }
+  }
+
+  /// Returns when a frame has been appended after the `seen`th, when `timeoutNanoseconds`
+  /// have passed, or when the task is cancelled, whichever comes first.
+  func waitForAppend(after seen: Int, timeoutNanoseconds: UInt64) async {
+    let id = UUID()
+    lock.withLock { waits[id] = .starting }
+    defer { lock.withLock { waits[id] = nil } }
+    let timeout = Task { [weak self] in
+      do { try await Task.sleep(nanoseconds: timeoutNanoseconds) } catch { return }
+      self?.endWait(id)
+    }
+    defer { timeout.cancel() }
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let resumeNow = lock.withLock { () -> Bool in
+          if case .ended = waits[id] { return true }
+          if appended != seen { return true }
+          waits[id] = .suspended(continuation)
+          return false
+        }
+        if resumeNow { continuation.resume() }
+      }
+    } onCancel: {
+      endWait(id)
+    }
+  }
+
+  /// Ends one wait: resumes it if it is suspended, or stops it from suspending.
+  private func endWait(_ id: UUID) {
+    let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+      switch waits[id] {
+      case .suspended(let continuation):
+        waits[id] = .ended
+        return continuation
+      case .starting:
+        waits[id] = .ended
+        return nil
+      case .ended, nil:
+        return nil
+      }
+    }
+    waiter?.resume()
+  }
+
+  /// Applies `change` to the frames, then resumes every suspended wait.
+  private func wake(after change: () -> Void) {
+    let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+      change()
+      var resumed: [CheckedContinuation<Void, Never>] = []
+      for (id, wait) in waits {
+        guard case .suspended(let continuation) = wait else { continue }
+        waits[id] = .ended
+        resumed.append(continuation)
+      }
+      return resumed
+    }
+    waiting.forEach { $0.resume() }
+  }
 }

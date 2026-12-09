@@ -27,15 +27,40 @@ struct DictationConfiguration {
 protocol DictationScreenContextProviding {
     func frontmostAppNameAndBundle() -> (name: String?, bundleId: String?)
     func selectedText() -> String?
-    func activeTextField() -> String?
-    func captureFullScreenContextTerms(preferAccurate: Bool) async -> ScreenContextPreprocessingResult?
+    func activeTextField() -> ActiveTextFieldContext?
+    /// `onLocalTerms` gets the quickly extracted terms as soon as the screen has been read;
+    /// the return value is the best result (refined when that finishes). Cancelling the calling
+    /// task stops the capture.
+    func captureFullScreenContextTerms(
+        preferAccurate: Bool,
+        onLocalTerms: @escaping @Sendable (ScreenContextPreprocessingResult) -> Void
+    ) async -> ScreenContextPreprocessingResult?
+}
+
+/// The focused text field's text and where the insertion point is in it.
+struct ActiveTextFieldContext: Equatable, Sendable {
+    var text: String
+    /// UTF-16 offset of the insertion point in `text`; nil when the app does not report one.
+    var cursorLocation: Int?
+}
+
+/// The selection and the focused field as they were when recording started.
+struct DictationTextContext: Equatable, Sendable {
+    var selectedText: String?
+    var activeTextField: ActiveTextFieldContext?
 }
 
 extension ScreenContextService: DictationScreenContextProviding {}
 
 actor DictationController {
     private let spLog = OSLog(subsystem: AppConfig.bundleIdentifier, category: "Dictation-SP")
-    enum State: Equatable { case idle, recording, transcribing, processing, inserting, error(String) }
+    enum State: Equatable, Sendable { case idle, recording, transcribing, processing, inserting, error(String) }
+    /// What the controller reports as a dictation moves along (see `events()`).
+    enum Event: Equatable, Sendable {
+        case state(State)
+        /// This dictation's text was pasted. Always sent before the state returns to idle.
+        case inserted
+    }
     struct TranscriptionOnlyResult: Equatable {
         var fileURL: URL?
         var appName: String?
@@ -51,6 +76,7 @@ actor DictationController {
     }
     private(set) var state: State = .idle {
         didSet {
+            if state != oldValue { eventContinuation?.yield(.state(state)) }
             // A configuration that arrived mid-session lands once the session is over.
             guard deferredConfiguration != nil, !isSessionActive else { return }
             Task { await self.applyDeferredConfigurationIfIdle() }
@@ -58,6 +84,19 @@ actor DictationController {
     }
     /// The newest configuration received while a session was active (see `apply`).
     private var deferredConfiguration: DictationConfiguration?
+    private var eventContinuation: AsyncStream<Event>.Continuation?
+
+    /// Every state change and every paste, in the order they happen, starting with the current
+    /// state. The UI follows this instead of polling `currentState()`, so a change shows at
+    /// once and "inserted" can never arrive after "idle". One subscriber: a new call ends the
+    /// previous stream.
+    func events() -> AsyncStream<Event> {
+        eventContinuation?.finish()
+        let (stream, continuation) = AsyncStream<Event>.makeStream()
+        eventContinuation = continuation
+        continuation.yield(.state(state))
+        return stream
+    }
 
     private let recorder: DictationAudioCapturing
     private var transcriber: TranscriptionProvider
@@ -81,8 +120,24 @@ actor DictationController {
     private var insertionTargetProcessIdentifier: pid_t?
     private var preCapturedScreenText: String?
     private var preCapturedScreenMethod: String?
-    private var preCapturedSelectedText: String?
-    private var preCapturedActiveTextField: String?
+    /// The read of the selection and the focused field that starts with every recording.
+    private enum TextContextCapture {
+        case unstarted
+        case inFlight(Task<DictationTextContext, Never>)
+        case resolved(DictationTextContext)
+    }
+    /// Three states on purpose: "read and found nothing" is `.resolved` with nil fields, which
+    /// is never read again, so nothing after transcription goes back to Accessibility or to
+    /// the clipboard copy fallback.
+    private var textContextCapture: TextContextCapture = .unstarted
+    /// Reads the clipboard, the paste key and the paste script ahead of the paste.
+    private var insertionPreparationTask: Task<Void, Never>?
+    /// The caller's capture-stopped callback, running alongside transcription; its value is
+    /// how long it took from the capture stopping.
+    private var captureStoppedCallback: Task<TimeInterval, Never>?
+    /// Resumed when screen terms arrive or the screen capture ends (see the wait after
+    /// transcription).
+    private var screenContextWaiter: CheckedContinuation<Void, Never>?
     private var clipboardSnapshotForSession: String?
     private let clipboardMonitor = ClipboardContextMonitor(startsEnabled: false)
     private let clipboardWindowSeconds: TimeInterval = 10
@@ -114,9 +169,6 @@ actor DictationController {
     /// recovery is indistinguishable from silence: the preview overlay hides on stop and
     /// nothing else reports the error.
     private var onUserFacingError: (@Sendable (String) async -> Void)?
-    /// Told once a dictation's text has been pasted, before the state returns to idle.
-    private var onInserted: (@Sendable () async -> Void)?
-
     /// Stage timeline of the dictation in progress, logged as one `[Timing]` line when it ends.
     private var stageTimings: DictationStageTimings?
     private var timingSessionCounter = 0
@@ -191,10 +243,6 @@ actor DictationController {
         onParakeetLiveChange = callback
     }
 
-    func setOnInserted(_ callback: @escaping @Sendable () async -> Void) {
-        onInserted = callback
-    }
-
     func setOnStageTimings(_ callback: @escaping @Sendable (DictationStageTimings) -> Void) {
         onStageTimings = callback
     }
@@ -247,6 +295,8 @@ actor DictationController {
 
                 let recordingStart = Date()
                 currentRecordingURL = url
+                // Opens the cleanup and upload connections in the background while the user talks.
+                prewarmConnections(cleanup: llmEnabled)
 
                 // If Parakeet is active, preload models in the background to hide cold-start latency.
                 // Residency is read first, in the same task, so the timing line says whether the
@@ -321,8 +371,7 @@ actor DictationController {
                 // Pre-capture screen context early so it is ready once recording stops
                 preCapturedScreenText = nil
                 preCapturedScreenMethod = nil
-                preCapturedSelectedText = nil
-                preCapturedActiveTextField = nil
+                cancelTextContextCapture()
                 clipboardSnapshotForSession = nil
                 screenContextCaptureGeneration += 1
                 let contextGeneration = screenContextCaptureGeneration
@@ -333,9 +382,17 @@ actor DictationController {
                         await self.preCaptureScreenContext(generation: contextGeneration)
                     }
                 }
+                let startEpoch = sessionEpoch
                 if clipboardContextEnabled {
                     await clipboardMonitor.refreshSnapshot()
                     clipboardSnapshotForSession = await clipboardMonitor.consumeClipboardIfRecent(referenceDate: recordingStart, window: clipboardWindowSeconds)
+                }
+                // The selection and the focused field are read now, whatever the Screen Context
+                // setting, so the stop path never has to. This starts after the clipboard
+                // snapshot above because the selection's copy fallback borrows the clipboard.
+                if startEpoch == sessionEpoch, state == .recording {
+                    startTextContextPreCapture()
+                    startInsertionPreparation()
                 }
             } catch {
                 AppLog.dictation.error("Recording start failed: \(error.localizedDescription)")
@@ -384,13 +441,29 @@ actor DictationController {
             || streamer is XAIStreamingTranscriptionProvider
             || activeStreamingProvider is ParakeetTranscriptionProvider
 
+        // A stream whose finalizer only returns text starts finalizing now, alongside the audio
+        // prep below, instead of after it. The silence gate still decides: a silent clip aborts
+        // the stream and its text is never used.
+        var streamFinalize: Task<String, Error>?
+        if isStreamingProvider, recordingFileURL != nil, Self.finalizesAlongsideSilenceGate(streamer) {
+            streamFinalize = Task { try await self.endStream(streamer) }
+        }
+
         // Audio prep: make sure the recording is complete, then the silence gate. A silent clip
         // is never transcribed: no ASR, no fallback, no LLM, no insertion. The backup recording is
         // kept (it goes to history) so it can still be recovered.
         if let fileURL = recordingFileURL {
             let prepStart = now()
             await waitForCompleteRecording(fileURL)
-            let analysis = DictationSilenceGate.analyze(fileURL: fileURL)
+            let analysis: DictationSilenceGate.Analysis?
+            if streamFinalize != nil {
+                // Off the actor, so the finalizer started above runs while the file is read.
+                analysis = await Task.detached(priority: .userInitiated) {
+                    DictationSilenceGate.analyze(fileURL: fileURL)
+                }.value
+            } else {
+                analysis = DictationSilenceGate.analyze(fileURL: fileURL)
+            }
             stageTimings?.audioPrep = now() - prepStart
             if let duration = analysis?.durationSeconds, duration > 0 { stageTimings?.audioSeconds = duration }
             if let analysis, !analysis.isSilent {
@@ -408,8 +481,12 @@ actor DictationController {
                     await reportRecoveryFailure("The microphone sent no sound. Check that it is connected and not muted, or choose another in Settings → Audio.")
                 }
                 if isStreamingProvider {
-                    // Close the stream (normal closure) and discard whatever it had.
+                    // Close the stream (normal closure) and discard whatever it had. A finalizer
+                    // already running ends with the abort; its result is never read. It is not
+                    // waited for: it knows its own stream, so if it resumes after the next
+                    // recording has begun another one it touches nothing there.
                     await abortStreamer(streamer)
+                    streamFinalize?.cancel()
                 }
                 return ""
             }
@@ -440,12 +517,10 @@ actor DictationController {
         defer { stageTimings?.asr = now() - asrStart }
         var transcript = ""
         do {
-            if let soniox = streamer as? SonioxStreamingProvider {
-                transcript = try await soniox.endRealtime()
-            } else if let xaiStreaming = streamer as? XAIStreamingTranscriptionProvider {
-                transcript = try await xaiStreaming.endRealtime()
-            } else if let pk = streamer as? ParakeetTranscriptionProvider {
-                transcript = try await pk.endLiveStream()
+            if let streamFinalize {
+                transcript = try await streamFinalize.value
+            } else {
+                transcript = try await endStream(streamer)
             }
         } catch {
             AppLog.dictation.error("Streaming finalize failed: \(error.localizedDescription, privacy: .public); attempting file fallback")
@@ -565,6 +640,24 @@ actor DictationController {
         return (fallback, Self.fileRecoverySettings(from: settings))
     }
 
+    /// Finalizes a live stream and returns its transcript.
+    private func endStream(_ streamer: TranscriptionProvider) async throws -> String {
+        if let soniox = streamer as? SonioxStreamingProvider { return try await soniox.endRealtime() }
+        if let xaiStreaming = streamer as? XAIStreamingTranscriptionProvider {
+            return try await xaiStreaming.endRealtime()
+        }
+        if let pk = streamer as? ParakeetTranscriptionProvider { return try await pk.endLiveStream() }
+        return ""
+    }
+
+    /// Whether a stream may finalize while the silence gate is still reading the recording.
+    /// True where an abort that lands mid-finalize just discards the text (xAI streaming and
+    /// Parakeet live). Soniox reports stream errors to the user from inside its finalizer, so it
+    /// waits for the gate: a clip the gate discards must never surface a stream error.
+    static func finalizesAlongsideSilenceGate(_ streamer: TranscriptionProvider) -> Bool {
+        streamer is XAIStreamingTranscriptionProvider || streamer is ParakeetTranscriptionProvider
+    }
+
     /// Best-effort abort of whichever streaming provider is active (used when finalize throws).
     private func abortStreamer(_ streamer: TranscriptionProvider) async {
         if let soniox = streamer as? SonioxStreamingProvider { await soniox.abort() }
@@ -579,6 +672,9 @@ actor DictationController {
         guard state == .recording, !stopInProgress else { return }
         stopInProgress = true
         defer { stopInProgress = false }
+        // A long dictation can outlive the connections opened at its start; the release tail
+        // is long enough to open them again. Does nothing when they were opened recently.
+        prewarmConnections(cleanup: llmEnabled)
         // Keep recording through the release tail; a cancel during it ends the session here.
         guard await recordReleaseTail() else { return }
         let captureStopStart = now()
@@ -595,7 +691,7 @@ actor DictationController {
         let capture = await recorder.stopRecordingAndWaitForFinish() // Always have file as backup
         let recordingFileURL = capture.url
         recordingFinishedCleanly = capture.finishedSuccessfully
-        await noteCaptureStopped(since: captureStopStart, then: onCaptureStopped)
+        noteCaptureStopped(since: captureStopStart, then: onCaptureStopped)
         if let recordingFileURL {
             AppLog.dictation.log("File recorder finalized file=\(recordingFileURL.lastPathComponent, privacy: .public)")
         } else {
@@ -645,16 +741,18 @@ actor DictationController {
             let contextStart = now()
             stageTimings?.vocabulary = contextStart - vocabularyStart
 
-            let selected = resolveSelectedTextForSession()
-            let activeTextField = resolveActiveTextFieldForSession()
-            activeTextFieldForHistory = activeTextField
+            // Read when recording started; at most this waits for that read to finish.
+            let textContext = await textContextForSession()
+            let selected = textContext.selectedText
+            let activeTextField = textContext.activeTextField
+            activeTextFieldForHistory = activeTextField?.text
             stageTimings?.contextGather = now() - contextStart
 
             // Skip LLM and insertion if transcript is still empty after all fallbacks
             if looksEmptyOrPunctuation(transcript) {
                 AppLog.dictation.warning("Transcript empty or punctuation-only; skipping LLM and insertion")
                 if stageTimings?.outcome != "silent" { stageTimings?.outcome = "empty" }
-                state = .idle
+                await endSession(.idle)
                 // Record history entry with empty transcript
                 var appNameHist: String? = nil
                 var bundleIDHist: String? = nil
@@ -716,14 +814,15 @@ actor DictationController {
                 let userMsg = PromptBuilder.buildUserMessage(
                     transcription: transcript,
                     selectedText: selected,
-                    activeTextField: activeTextField,
+                    activeTextField: activeTextField?.text,
+                    activeTextFieldCursor: activeTextField?.cursorLocation,
                     appName: appNameForPrompt,
                     screenContents: nil,
                     screenContextTerms: screenContentsForPrompt,
                     customVocabulary: AppConfig.defaults.string(forKey: "vocab.custom"),
                     clipboardText: clipboardSnapshotForSession
                 )
-                AppLog.dictation.log("Prompt context lengths: transcript=\(transcript.count) selected=\(selected?.count ?? 0) activeField=\(activeTextField?.count ?? 0) screen=\(screenContentsForPrompt?.count ?? 0) clipboard=\(self.clipboardSnapshotForSession?.count ?? 0)")
+                AppLog.dictation.log("Prompt context lengths: transcript=\(transcript.count) selected=\(selected?.count ?? 0) activeField=\(activeTextField?.text.count ?? 0) screen=\(screenContentsForPrompt?.count ?? 0) clipboard=\(self.clipboardSnapshotForSession?.count ?? 0)")
                 // Capture full user message for history
                 userMsgForHistory = userMsg
                 AppLog.dictation.log("LLM processing start")
@@ -825,12 +924,13 @@ actor DictationController {
             stageTimings?.outcome = pasteMethod.outcome
             if pasteMethod.issuedPaste { stageTimings?.pasteIssued = pasteEnd }
             os_signpost(.end, log: spLog, name: "HW.insert.total", signpostID: pipeId)
-            // Not awaited: Idle reaches the bar only via a later status poll, so this lands first.
-            if let onInserted, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Task { @MainActor in await onInserted() }
+            // Sent before the state change below, on the same ordered stream, so it always
+            // arrives first.
+            if !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                eventContinuation?.yield(.inserted)
             }
 
-            state = .idle
+            await endSession(.idle)
 
             // Record history entry
             var appNameHist: String? = nil
@@ -873,8 +973,8 @@ actor DictationController {
             bundleIDHist = screenContextEnabled ? pair.1 : nil
             let imageForHistory: ScreenCaptureSnapshot? = nil
             let textForHistory = (captureModeForSession == .text) ? preCapturedScreenText : nil
-            // Capture selected text dynamically for error case (preCapturedSelectedText may not be set)
-            let selectedTextForHistory = resolveSelectedTextForSession()
+            // Whatever the read at recording start found; a failure never starts another read.
+            let textContextForHistory = resolvedTextContext()
             await history?.append(
                 fileURL: recordingFileURL,
                 appName: appNameHist,
@@ -884,8 +984,8 @@ actor DictationController {
                 screenContext: textForHistory,
                 screenContextMethod: (captureModeForSession == .text) ? preCapturedScreenMethod : imageForHistory?.method.rawValue,
                 screenImage: imageForHistory,
-                selectedText: selectedTextForHistory,
-                activeTextField: activeTextFieldForHistory ?? resolveActiveTextFieldForSession(),
+                selectedText: textContextForHistory.selectedText,
+                activeTextField: activeTextFieldForHistory ?? textContextForHistory.activeTextField?.text,
                 llmSystemMessage: llmEnabled ? llmSettings.systemPrompt : nil,
                 llmUserMessage: nil,
                 transcriptionModel: transcriberSettings.model,
@@ -895,7 +995,7 @@ actor DictationController {
                 totalSeconds: nil,
                 promptID: currentPrompt?.id
             )
-            state = .error(error.localizedDescription)
+            await endSession(.error(error.localizedDescription))
         }
     }
 
@@ -933,16 +1033,30 @@ actor DictationController {
         insertionTargetProcessIdentifier = nil
         preCapturedScreenText = nil
         preCapturedScreenMethod = nil
-        preCapturedSelectedText = nil
-        preCapturedActiveTextField = nil
         clipboardSnapshotForSession = nil
         screenContextCaptureGeneration += 1
+        resumeScreenContextWaiter()
+        discardSessionPreparation()
+        captureStoppedCallback = nil
         recorder.captureProfile = .standard16k
     }
 
+    /// Ends the reads that started with the recording and releases what they kept.
+    private func discardSessionPreparation() {
+        cancelTextContextCapture()
+        insertionPreparationTask?.cancel()
+        insertionPreparationTask = nil
+        inserter.discardPreparedInsertion()
+    }
+
+    /// Decides what the cleanup prompt gets from the screen. Terms that are already in place
+    /// are used as they are and whatever is still running is stopped, so nothing is waited for
+    /// and nothing is thrown away. Only a capture that has produced no terms yet is waited for,
+    /// up to `screenContextStopWaitSeconds`, and the wait ends the moment terms arrive.
     private func waitForScreenContextAfterTranscription() async -> DictationScreenContextState {
         if preCapturedScreenText != nil {
             AppLog.dictation.log("Screen context ready before transcription completed")
+            stopScreenContextCapture()
             return .ready
         }
         guard screenContextCaptureTask != nil else {
@@ -950,17 +1064,14 @@ actor DictationController {
             return .noTerms
         }
 
-        let startedAt = Date()
-        let deadline = startedAt.addingTimeInterval(screenContextStopWaitSeconds)
-        while screenContextCaptureTask != nil, Date() < deadline {
-            try? await Task.sleep(nanoseconds: 25_000_000)
-        }
-
-        let elapsedMilliseconds = Int(Date().timeIntervalSince(startedAt) * 1_000)
+        let startedAt = now()
+        await waitForScreenContextChange(timeout: screenContextStopWaitSeconds)
+        let elapsedMilliseconds = Int((now() - startedAt) * 1_000)
         if preCapturedScreenText != nil {
             AppLog.dictation.log(
                 "Screen context became ready after transcription waitMs=\(elapsedMilliseconds, privacy: .public)"
             )
+            stopScreenContextCapture()
             return .readyAfterWait
         } else if screenContextCaptureTask == nil {
             AppLog.dictation.log(
@@ -971,11 +1082,53 @@ actor DictationController {
             AppLog.dictation.warning(
                 "Screen context capture timed out waitMs=\(elapsedMilliseconds, privacy: .public)"
             )
-            screenContextCaptureTask?.cancel()
-            screenContextCaptureTask = nil
-            screenContextCaptureGeneration += 1
+            stopScreenContextCapture()
             return .timeout
         }
+    }
+
+    /// Cancels the screen capture (it stops reading the screen and refining terms) and makes
+    /// sure nothing it still returns is stored.
+    private func stopScreenContextCapture() {
+        screenContextCaptureTask?.cancel()
+        screenContextCaptureTask = nil
+        screenContextCaptureGeneration += 1
+    }
+
+    /// Returns when screen terms arrive, when the capture ends, or after `timeout`.
+    private func waitForScreenContextChange(timeout: TimeInterval) async {
+        let timer = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000)) } catch { return }
+            await self?.screenContextWaitTimedOut()
+        }
+        defer { timer.cancel() }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            if preCapturedScreenText != nil || screenContextCaptureTask == nil {
+                continuation.resume()
+            } else {
+                screenContextWaiter = continuation
+            }
+        }
+    }
+
+    private func resumeScreenContextWaiter() {
+        screenContextWaiter?.resume()
+        screenContextWaiter = nil
+    }
+
+    /// Runs on the timer's own task. A wait that already returned cancelled that task, so a
+    /// late timer never ends a later session's wait.
+    private func screenContextWaitTimedOut() {
+        guard !Task.isCancelled else { return }
+        resumeScreenContextWaiter()
+    }
+
+    /// Opens the connections the stop path is about to use, in the background and without
+    /// waiting. Each host is opened at most once in a while, so calling this twice costs nothing.
+    private func prewarmConnections(cleanup: Bool) {
+        if cleanup { llm.prewarmConnection(settings: llmSettings) }
+        (transcriber as? TranscriptionConnectionPrewarming)?
+            .prewarmConnection(settings: transcriberSettings)
     }
 
     // MARK: - Session configuration, release tail, recording completion
@@ -1038,11 +1191,8 @@ actor DictationController {
             let releasedAt = DictationClock.now()
             let tail = Task {
                 guard let frames else { return try await Task.sleep(nanoseconds: nanoseconds) }
-                while DictationReleaseTail.decide(
-                    frames: frames.snapshot(), releasedAt: releasedAt, now: DictationClock.now()
-                ) == .keepRecording {
-                    try await Task.sleep(nanoseconds: 10_000_000)
-                }
+                // Woken by the 200 ms floor, the 600 ms cap or a new frame; never polled.
+                try await DictationReleaseTail.waitUntilFinished(frames: frames, releasedAt: releasedAt)
             }
             releaseTailTask = tail
             let completed = (try? await tail.value) != nil
@@ -1077,16 +1227,33 @@ actor DictationController {
         stageTimings?.releaseTail = now() - startedAt
     }
 
-    /// Marks the capture as stopped, then runs the caller's capture-stopped callback and times it.
+    /// Marks the capture as stopped and starts the caller's capture-stopped callback. The
+    /// callback (a main-actor hop) runs alongside transcription instead of ahead of it; it is
+    /// timed on its own and waited for before the session ends (`endSession`).
     private func noteCaptureStopped(
         since captureStopStart: TimeInterval,
         then onCaptureStopped: (@Sendable () async -> Void)?
-    ) async {
+    ) {
         let stoppedAt = now()
         stageTimings?.captureStop = stoppedAt - captureStopStart
         stageTimings?.captureStopped = stoppedAt
-        await onCaptureStopped?()
-        stageTimings?.onCaptureStopped = now() - stoppedAt
+        guard let onCaptureStopped else { return }
+        let clock = now
+        captureStoppedCallback = Task.detached(priority: .userInitiated) {
+            await onCaptureStopped()
+            return clock() - stoppedAt
+        }
+    }
+
+    /// Leaves the active part of a session. The capture-stopped callback has always finished
+    /// by the time the state changes here, so `finish` still returns only after it ran, and its
+    /// time (from the capture stopping to the callback returning) reaches the timing line.
+    private func endSession(_ newState: State) async {
+        if let callback = captureStoppedCallback {
+            captureStoppedCallback = nil
+            stageTimings?.onCaptureStopped = await callback.value
+        }
+        state = newState
     }
 
     private func noteModelWarmAtStart(_ resident: Bool, epoch: Int) {
@@ -1147,6 +1314,7 @@ actor DictationController {
         markStopRequested(trigger)
         stopInProgress = true
         defer { stopInProgress = false }
+        prewarmConnections(cleanup: false)
         guard await recordReleaseTail() else { return nil }
         let captureStopStart = now()
         state = .transcribing
@@ -1157,7 +1325,7 @@ actor DictationController {
         let capture = await recorder.stopRecordingAndWaitForFinish()
         let recordingFileURL = capture.url
         recordingFinishedCleanly = capture.finishedSuccessfully
-        await noteCaptureStopped(since: captureStopStart, then: onCaptureStopped)
+        noteCaptureStopped(since: captureStopStart, then: onCaptureStopped)
         if autoMuteEnabled {
             SystemAudioController.shared.endRecordingHold()
         }
@@ -1196,13 +1364,13 @@ actor DictationController {
             stageTimings?.vocabulary = contextStart - vocabularyStart
             stageTimings?.outcome = "transcriptOnly"
 
-            let selected = resolveSelectedTextForSession()
-            let activeTextField = resolveActiveTextFieldForSession()
-            activeTextFieldForHistory = activeTextField
+            let textContext = await textContextForSession()
+            let selected = textContext.selectedText
+            activeTextFieldForHistory = textContext.activeTextField?.text
             stageTimings?.contextGather = now() - contextStart
 
             let pair = screenContext.frontmostAppNameAndBundle()
-            state = .idle
+            await endSession(.idle)
             return TranscriptionOnlyResult(
                 fileURL: recordingFileURL ?? currentRecordingURL,
                 appName: pair.0,
@@ -1220,7 +1388,7 @@ actor DictationController {
             let ns = error as NSError
             AppLog.dictation.error("Transcription-only pipeline error: \(ns.localizedDescription, privacy: .public)")
             stageTimings?.outcome = "error"
-            state = .error(error.localizedDescription)
+            await endSession(.error(error.localizedDescription))
             throw error
         }
     }
@@ -1251,12 +1419,12 @@ actor DictationController {
         if let url = currentRecordingURL { try? FileManager.default.removeItem(at: url) }
         currentRecordingURL = nil
         logStageTimings(outcome: "cancelled", recordingURL: nil)
-        // Reset any pre-captured context
+        // Reset any pre-captured context, and stop the screen capture if it is still running.
         preCapturedScreenText = nil
         preCapturedScreenMethod = nil
-        preCapturedActiveTextField = nil
         clipboardSnapshotForSession = nil
-        screenContextCaptureGeneration += 1
+        stopScreenContextCapture()
+        discardSessionPreparation()
         Task { await clipboardMonitor.clear() }
         // Return to idle; no processing/transcription/insertion/history occurs
         state = .idle
@@ -1439,96 +1607,153 @@ actor DictationController {
 
 // MARK: - Pre-capture helpers
 extension DictationController {
-    private func resolveSelectedTextForSession() -> String? {
-        guard selectedTextEnabled else { return nil }
-
-        if let cached = preCapturedSelectedText?.trimmingCharacters(in: .whitespacesAndNewlines), !cached.isEmpty {
-            if cached != preCapturedSelectedText {
-                preCapturedSelectedText = cached
-            }
-            return cached
+    /// Starts reading the selection and the focused field for this recording, off the actor
+    /// (the read can take most of a second when it has to fall back to a copy).
+    private func startTextContextPreCapture() {
+        let wantsSelection = selectedTextEnabled
+        let wantsField = activeTextFieldEnabled
+        guard wantsSelection || wantsField else {
+            textContextCapture = .resolved(DictationTextContext())
+            return
         }
-
-        if let live = screenContext.selectedText()?.trimmingCharacters(in: .whitespacesAndNewlines), !live.isEmpty {
-            preCapturedSelectedText = live
-            return live
+        let screenContext = self.screenContext
+        let epoch = sessionEpoch
+        let read = Task.detached(priority: .userInitiated) {
+            DictationController.readTextContext(
+                from: screenContext, selection: wantsSelection, field: wantsField
+            )
         }
-
-        return nil
+        textContextCapture = .inFlight(read)
+        Task {
+            let context = await read.value
+            self.noteTextContext(context, epoch: epoch)
+        }
     }
 
-    private func resolveActiveTextFieldForSession() -> String? {
-        guard activeTextFieldEnabled else { return nil }
-        if let selected = preCapturedSelectedText?.trimmingCharacters(in: .whitespacesAndNewlines), !selected.isEmpty {
-            AppLog.dictation.log("Active text field: skipped because selected text present (\(selected.count) chars)")
-            return nil
+    /// Forgets this session's read and cancels it if it is still queued or running. The read of
+    /// the selection can borrow the clipboard and send Command-C; once its dictation is over
+    /// (Escape, an error, the end of the session) it must do neither, and it checks for this
+    /// cancellation before each of them.
+    private func cancelTextContextCapture() {
+        if case .inFlight(let read) = textContextCapture { read.cancel() }
+        textContextCapture = .unstarted
+    }
+
+    /// One read of the selection, then of the focused field unless there is a selection (the
+    /// selection is then what the user is talking about). A cancelled task reads nothing more.
+    static func readTextContext(
+        from screenContext: any DictationScreenContextProviding,
+        selection: Bool,
+        field: Bool
+    ) -> DictationTextContext {
+        var context = DictationTextContext()
+        guard !Task.isCancelled else { return context }
+        if selection,
+           let selected = screenContext.selectedText()?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !selected.isEmpty {
+            context.selectedText = selected
         }
-        if let cached = preCapturedActiveTextField {
-            AppLog.dictation.log("Active text field: using pre-captured (\(cached.count) chars)")
-            return cached
+        guard !Task.isCancelled else { return DictationTextContext() }
+        if context.selectedText == nil, field,
+           let focused = screenContext.activeTextField(), !focused.text.isEmpty {
+            context.activeTextField = focused
         }
-        if let live = screenContext.activeTextField() {
-            preCapturedActiveTextField = live
-            AppLog.dictation.log("Active text field: captured live (\(live.count) chars)")
-            return live
+        return context
+    }
+
+    private func noteTextContext(_ context: DictationTextContext, epoch: Int) {
+        guard epoch == sessionEpoch, case .inFlight = textContextCapture else { return }
+        textContextCapture = .resolved(context)
+        AppLog.dictation.log("Text context read at start: selected=\(context.selectedText?.count ?? 0, privacy: .public) activeField=\(context.activeTextField?.text.count ?? 0, privacy: .public)")
+    }
+
+    /// The selection and the focused field for this dictation, from the read that began with
+    /// the recording. A read still running is waited for; a finished one is final even when it
+    /// found nothing, so the stop path never goes back to Accessibility or the copy fallback.
+    private func textContextForSession() async -> DictationTextContext {
+        switch textContextCapture {
+        case .unstarted:
+            return DictationTextContext()
+        case .resolved(let context):
+            return enabledParts(of: context)
+        case .inFlight(let read):
+            let epoch = sessionEpoch
+            let context = await read.value
+            noteTextContext(context, epoch: epoch)
+            return enabledParts(of: context)
         }
-        let pair = screenContext.frontmostAppNameAndBundle()
-        let trusted = AXIsProcessTrusted()
-        AppLog.dictation.log("Active text field: unavailable (nil) app=\(pair.1 ?? pair.0 ?? "unknown") axTrusted=\(trusted)")
-        return nil
+    }
+
+    /// What the read at recording start found, if it has finished. Never waits or reads.
+    private func resolvedTextContext() -> DictationTextContext {
+        guard case .resolved(let context) = textContextCapture else { return DictationTextContext() }
+        return enabledParts(of: context)
+    }
+
+    private func enabledParts(of context: DictationTextContext) -> DictationTextContext {
+        DictationTextContext(
+            selectedText: selectedTextEnabled ? context.selectedText : nil,
+            activeTextField: activeTextFieldEnabled ? context.activeTextField : nil
+        )
+    }
+
+    /// Does the slow parts of the paste (clipboard snapshot, paste key, paste script) while the
+    /// user is still talking. It starts after the text read because that read's copy fallback
+    /// borrows the clipboard.
+    private func startInsertionPreparation() {
+        insertionPreparationTask?.cancel()
+        let inserter = self.inserter
+        let capture = textContextCapture
+        let targetBundleIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        insertionPreparationTask = Task.detached(priority: .utility) {
+            if case .inFlight(let read) = capture { _ = await read.value }
+            guard !Task.isCancelled else { return }
+            inserter.prepareInsertion(targetBundleIdentifier: targetBundleIdentifier)
+        }
     }
 
     private func preCaptureScreenContext(generation: Int) async {
         defer {
             if generation == screenContextCaptureGeneration {
                 screenContextCaptureTask = nil
+                resumeScreenContextWaiter()
             }
         }
-        if !screenContextEnabled { return }
-        guard generation == screenContextCaptureGeneration else { return }
+        guard screenContextEnabled, generation == screenContextCaptureGeneration else { return }
 
-        if selectedTextEnabled {
-            _ = resolveSelectedTextForSession()
+        // The quick terms are stored the moment the screen has been read; the refined result
+        // replaces them only if it is back before the transcript is.
+        let result = await screenContext.captureFullScreenContextTerms(
+            preferAccurate: true,
+            onLocalTerms: { [weak self] local in
+                Task { await self?.noteScreenContextTerms(local, generation: generation, isFinal: false) }
+            }
+        )
+        if let result {
+            noteScreenContextTerms(result, generation: generation, isFinal: true)
         }
+    }
 
-        let hasSelectedText = preCapturedSelectedText?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .isEmpty == false
-
-        // Always capture screen text for OCR context
-        self.preCapturedScreenText = nil
-        self.preCapturedScreenMethod = nil
-        self.preCapturedActiveTextField = nil
-
-        // Capture active text field unless there is already selected text.
-        if !hasSelectedText,
-           activeTextFieldEnabled,
-           let focused = screenContext.activeTextField(),
-           !focused.isEmpty {
-            self.preCapturedActiveTextField = focused
-        }
-
-        if let result = await screenContext.captureFullScreenContextTerms(preferAccurate: true),
-           !result.contextText.isEmpty {
-            guard generation == screenContextCaptureGeneration else { return }
-            self.preCapturedScreenText = result.contextText
-            self.preCapturedScreenMethod = result.method.rawValue
-            AppLog.dictation.log("Screen context terms captured via \(result.method.rawValue, privacy: .public): \(result.contextText.count, privacy: .public) chars")
-        }
+    private func noteScreenContextTerms(
+        _ result: ScreenContextPreprocessingResult,
+        generation: Int,
+        isFinal: Bool
+    ) {
+        guard generation == screenContextCaptureGeneration, !result.contextText.isEmpty else { return }
+        // Quick terms that arrive after the final result never replace it.
+        guard isFinal || preCapturedScreenText == nil else { return }
+        preCapturedScreenText = result.contextText
+        preCapturedScreenMethod = result.method.rawValue
+        AppLog.dictation.log("Screen context terms captured via \(result.method.rawValue, privacy: .public): \(result.contextText.count, privacy: .public) chars")
+        resumeScreenContextWaiter()
     }
 
     func updateSelectedTextEnabled(_ enabled: Bool) async {
         selectedTextEnabled = enabled
-        if !enabled {
-            preCapturedSelectedText = nil
-        }
     }
 
     func updateActiveTextFieldEnabled(_ enabled: Bool) async {
         activeTextFieldEnabled = enabled
-        if !enabled {
-            preCapturedActiveTextField = nil
-        }
     }
 }
 

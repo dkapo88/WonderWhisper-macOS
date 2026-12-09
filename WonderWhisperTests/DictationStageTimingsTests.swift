@@ -66,8 +66,9 @@ struct DictationStageTimingsTests {
     timings.releaseTail = 0.200
     timings.captureStop = 0.015
     timings.captureStopped = 20.380
+    // Runs alongside the stages below, so it is on the line but not in their sum.
     timings.onCaptureStopped = 0.006
-    timings.audioPrep = 0.004
+    timings.audioPrep = 0.010
     timings.asr = 0.250
     timings.vocabulary = 0.001
     timings.contextGather = 0.040
@@ -86,7 +87,7 @@ struct DictationStageTimingsTests {
     let line = completeTimeline().logLine()
     for field in [
       "keyUpToStopEnterMs=165", "releaseTailMs=200", "captureStopMs=15",
-      "keyUpToCaptureStoppedMs=380", "onCaptureStoppedMs=6", "audioPrepMs=4", "asrMs=250",
+      "keyUpToCaptureStoppedMs=380", "onCaptureStoppedMs=6", "audioPrepMs=10", "asrMs=250",
       "vocabMs=1", "contextGatherMs=40", "screenContextWaitMs=75",
       "screenContextState=readyAfterWait", "screenContextTier=LocalKeywordTerms", "llmMs=600",
       "pasteMs=44", "pasteMethod=axMenu", "keyUpToPasteIssuedMs=1400", "unaccountedMs=0"
@@ -109,6 +110,14 @@ struct DictationStageTimingsTests {
     var missingStage = complete
     missingStage.llm = nil
     #expect(abs(try #require(missingStage.unaccounted) - 0.600) < 0.000_001)
+
+    // The capture-stopped callback overlaps transcription, so however long it takes it is
+    // neither a stage nor unaccounted time.
+    var slowCallback = complete
+    slowCallback.onCaptureStopped = 0.900
+    #expect(abs(try #require(slowCallback.unaccounted)) < 0.000_001)
+    #expect(slowCallback.logLine().contains("onCaptureStoppedMs=900"))
+    #expect(!slowCallback.stopToPasteStages.contains(0.900))
   }
 
   /// Only a paste that was sent is called `pasteIssued`; the other insertion results have
