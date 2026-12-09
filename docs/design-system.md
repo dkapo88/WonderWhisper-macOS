@@ -78,7 +78,8 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 | `CardSurface` / `.cardSurface()` | `CardSurface.swift` | A card outside a `Form` |
 | `SectionHeader` | `CardSurface.swift` | A section title outside a `Form` |
 | `PillChip` | `PillChip.swift` | One key fact (key, date, app), optionally a button |
-| `IntegrationsTabBar` | `IntegrationsTabBar.swift` | Sub-pages of one Settings page (Integrations: Beeper / MCP server): equal tabs on a quiet track, selection a lighter tone with semibold text, never the accent |
+| `NeutralTabBar` | `NeutralTabBar.swift` | Sub-pages of one surface: equal tabs on a quiet track, selection a lighter tone with semibold text, never the accent. `IntegrationsTabBar` (Beeper / MCP server) and Prompt Details use it |
+| `CopyButton` | `CopyButton.swift` | A small outline Copy beside a block of text; reads "Copied" with a tick for a moment |
 | `EmptyStateView` | `EmptyStateView.swift` | Symbol, short title, at most one line, optional action |
 | `SidebarItem` / `.sidebarSurface()` | `SidebarItem.swift` | A row in the main window or Settings sidebar, and the black sidebar list under it |
 | `.neutralListSelection()` / `.neutralRowBackground(isSelected:)` | `NeutralSelection.swift` | Neutral selection for any selectable `List`: the list keeps native selection, rows draw the tone |
@@ -107,8 +108,8 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   and Settings live in its More menu. The Timeline is a 680 wide column: the first day has a
   large title, the day's counts and the engine with the template picker; later days a smaller
   title over a hairline. Entries show time, three lines of text and one metadata line; the open
-  entry is a card with Copy (filled), Reprocess (outline) and a menu for Compare Models, View
-  Prompt and Show Audio; the time opens and closes it. Dictation, Command and Vocabulary are
+  entry is a card with Copy (filled), Reprocess (outline) and a menu for Compare Models,
+  Prompt Details and Show Audio; the time opens and closes it. Dictation, Command and Vocabulary are
   `SettingsPage` forms.
 - **Pages opened from the Timeline** (a meeting; Compare Models from an entry) replace it and
   start with a Back link (⌘[) naming where it returns: "Meetings" or the day. They use the
@@ -119,6 +120,12 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
   chips, "with" and the attendees, and Notes / Transcript on one row over a hairline, then the
   notes. Export to Obsidian is the filled action; Resume, Regenerate, Copy as Markdown,
   webhooks, Show Audio and Delete are in the menu.
+- **Prompt Details:** a 760 × 640 sheet from an entry's menu. The title, the entry's facts as
+  `PillChip`s (app, time, models) and a round close button; a metrics strip on a card
+  (transcription, processing and total time, words and characters, only those the entry has);
+  Prompt / Output / Context / JSON as a `NeutralTabBar` over a hairline; then monospaced text
+  blocks on cards, each with a `CopyButton`, or an `EmptyStateView` when there is nothing (no
+  prompt was sent, no context captured).
 - **Compare Models:** raw text beside the model list (stacked when narrow), Parallel /
   Sequential and Compare at the top right, then one card per result. 812 wide.
 - **Floating overlays:** the streaming preview draws from `OverlayPalette` (a dark surface that
@@ -141,7 +148,8 @@ TEST_RUNNER_WW_RENDER_DIR=/path/to/out xcodebuild -project WonderWhisper.xcodepr
 
 `renderMainWindow` (in the same suite) renders every main-window page at the default
 (1100 × 720) and minimum (780 × 500) sizes with made-up history, vocabulary and meetings,
-beside the Settings window. `renderOverlays` and `LiveMeetingRenderTests` render the floating overlays
+beside the Settings window. `renderPromptDetails` renders each Prompt Details section for a made-up entry and the
+empty states for one with no prompt. `renderOverlays` and `LiveMeetingRenderTests` render the floating overlays
 and each live meeting tab at its default and minimum sizes, with made-up data and no overlay
 controller running.
 

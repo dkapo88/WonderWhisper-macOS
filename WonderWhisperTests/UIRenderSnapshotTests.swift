@@ -368,6 +368,37 @@ struct UIRenderSnapshotTests {
     )
   }
 
+  /// Prompt Details for made-up entries, one image per section, plus an entry with no prompt:
+  /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderPromptDetails()`.
+  @Test(.enabled(if: outputDirectory != nil))
+  func renderPromptDetails() async throws {
+    let directory = try #require(Self.outputDirectory)
+    try FileManager.default.createDirectory(
+      atPath: directory,
+      withIntermediateDirectories: true
+    )
+    for section in PromptDetailsView.Section.allCases {
+      try await render(
+        AnyView(PromptDetailsView(
+          entry: PromptDetailsFixture.processed(), initialSection: section, copy: { _ in }
+        )),
+        size: PromptDetailsView.size,
+        to: directory,
+        name: "prompt-details-\(section.rawValue)"
+      )
+    }
+    for section in [PromptDetailsView.Section.prompt, .context] {
+      try await render(
+        AnyView(PromptDetailsView(
+          entry: PromptDetailsFixture.unprocessed(), initialSection: section, copy: { _ in }
+        )),
+        size: PromptDetailsView.size,
+        to: directory,
+        name: "prompt-details-empty-\(section.rawValue)"
+      )
+    }
+  }
+
   /// The floating overlays (streaming preview, Beeper response panel and its minimised pill) on a plain window background, with made-up text only. Builds the views
   /// directly, never the overlay controllers, so nothing shows on screen and no view model runs:
   /// `-only-testing:WonderWhisperTests/UIRenderSnapshotTests/renderOverlays()`.
