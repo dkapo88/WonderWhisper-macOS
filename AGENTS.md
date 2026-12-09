@@ -26,7 +26,9 @@ the hops from the hotkey callback), `releaseTailMs`, `captureStopMs`, `audioPrep
 `vocabMs`, `contextGatherMs` (waiting for the selected text and active field read that started
 with the recording, normally nothing, plus building the prompt), `screenContextWaitMs` with
 `screenContextState` (`disabled`, `ready`, `noTerms`, `readyAfterWait`, `noTermsAfterWait`,
-`timeout`) and `screenContextTier` (the term method), `llmMs`, `pasteMs` with `pasteMethod`
+`timeout`) and `screenContextTier` (the term method), `llmMs` (with `llmTtftMs`, the first
+generated token of the request that answered; `llmHedged`; and `llmOutcome`: `ok`,
+`noFirstToken`, `stalled`, `endedEarly`, `truncated`, `error`), `pasteMs` with `pasteMethod`
 (`DictationPasteMethod`: `axMenu`, `appleScript`, `cgEvent`, `axValue`, `firstResponder`,
 `notTrusted`, `qaGuard`, `none`; returned by `DictationTextInserting.insert`), and `unaccountedMs`:
 key-up to paste issued minus every stage above, so a stall no stage measures is visible. A new
@@ -62,8 +64,30 @@ Each chat request (`OpenRouterHTTPClient.postChat` and `streamChat`) also logs o
 reads timings): `dnsMs`, `tcpMs`, `tlsMs`, `requestMs`, `ttfbMs` (HTTP time to first byte: request
 start to first response byte, which an error response has too), `totalMs`, `reused`, protocol,
 status and the gateway class (`openrouter`, `vercel`, `local`, `custom`). It never carries the
-URL, host, headers, key or any text. `ttftMs` is reserved for the first generated token of a
-streamed answer and is not logged yet.
+URL, host, headers, key or any text. `ttftMs` is the first generated token of a streamed answer
+(`ChatFirstTokenMark`, monotonic, from the request being sent); it is `-` for a request that is
+not streamed or produced no token.
+
+Dictation cleanup is streamed (issue #166): `OpenRouterLLMProvider.processStreamed` →
+`OpenRouterHTTPClient.completeStreamedChat` (`OpenRouterStreamedChat.swift`). The answer is
+returned at `finish_reason` and the stream is read on to `[DONE]` (at most
+`ChatStreamDeadlines.drainLimit`, 5 s) so the connection is reused. `ChatStreamDeadlines` limit
+silence only: `firstToken` and `idle` are both the cleanup timeout, and only a `data:` line
+counts as activity. The shared session's whole-request backstop
+(`OpenRouterHTTPClient.sessionResourceLimit`, one hour) is the only limit on a stream that
+keeps arriving. `hedgeAfter` (`ChatFirstTokenBudget`, measured per host and model) starts at
+most one second request; the first to produce a token is kept and the other cancelled. A stream
+that ends without a finish, or finishes with `length` or `content_filter`, is a failure
+(`ChatStreamError`), so the raw transcript is pasted; partial text never is. A 400 that names
+`temperature` or `reasoning` is resent once without that field (`ChatTemperatureSupport`,
+`ChatReasoningSupport`). History reprocess and Beeper cleanup still use `postChat`.
+
+For a streaming engine with cleanup on, `DictationSpeculativeShadow` reads the live transcript
+(`DictationPreviewTranscriptProviding`: Soniox, xAI streaming) at the stop, 150 ms later if the
+release tail is still running, and at capture stop, and `[Timing]` ends with `specHitKeyUp`,
+`specHit150ms` and `specHitCaptureStop`: whether each equalled the final transcript byte for
+byte after the same vocabulary corrections (`-` when not measured). It only reads and logs:
+no request is made from it and nothing it reads is inserted.
 
 A hotkey dictation is a `DictationSessionMachine` session (starting, recording, stopping): the
 hotkey's prompt and ASR/LLM settings are resolved synchronously into a `DictationConfiguration`
@@ -517,6 +541,16 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-10: Post-recording latency Phase 2 (issue #166): dictation cleanup is a streamed
+  request with limits on silence (first token, between chunks) instead of a cap on the whole
+  answer, one hedge request when the first token is late, and `ttftMs`/`llmTtftMs`,
+  `llmHedged` and `llmOutcome` in the logs. A partial answer (ended early, `length`,
+  `content_filter`) pastes the raw transcript. With Reasoning on "Omit" the Dictation prompt
+  asks for reasoning off, with a per-model memory for models that refuse it
+  (`llm.reasoningOff.rejectedModels`); routing "Auto" asks for `latency` up to 150 transcript
+  words and `throughput` above, for dictation cleanup only. The default model and the absence
+  of `max_tokens` are unchanged. `[Timing]` gains `specHitKeyUp`, `specHit150ms` and
+  `specHitCaptureStop` (log only) for Soniox and xAI streaming.
 - 2026-12-09: Post-recording latency Phase 1 (issue #164): the stalls between the transcript and
   the paste that never changed output are gone. The selection and focused field are read once at
   recording start (never again after transcription, and the copy fallback only when Accessibility

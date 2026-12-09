@@ -433,7 +433,14 @@ actor DictationController {
     /// usable. This is the single safety net that guarantees a recorded utterance is never
     /// silently dropped — covering Soniox (which can't transcribe files), websocket drops,
     /// thrown finalizers, and mid-session provider swaps.
-    private func finalizeTranscript(recordingFileURL: URL?, settings: TranscriptionSettings) async throws -> String {
+    ///
+    /// `previewSnapshot`: shadow mode's read of the preview at the capture stop. The stream's
+    /// finalizer starts after it, so that read is always the text from before finalisation.
+    private func finalizeTranscript(
+        recordingFileURL: URL?,
+        settings: TranscriptionSettings,
+        previewSnapshot: Task<String, Never>? = nil
+    ) async throws -> String {
         let streamer = activeStreamingProvider ?? transcriber
 
         // Parakeet streams only when its live session started (`activeStreamingProvider`).
@@ -446,7 +453,7 @@ actor DictationController {
         // the stream and its text is never used.
         var streamFinalize: Task<String, Error>?
         if isStreamingProvider, recordingFileURL != nil, Self.finalizesAlongsideSilenceGate(streamer) {
-            streamFinalize = Task { try await self.endStream(streamer) }
+            streamFinalize = Task { try await self.endStream(streamer, after: previewSnapshot) }
         }
 
         // Audio prep: make sure the recording is complete, then the silence gate. A silent clip
@@ -520,7 +527,7 @@ actor DictationController {
             if let streamFinalize {
                 transcript = try await streamFinalize.value
             } else {
-                transcript = try await endStream(streamer)
+                transcript = try await endStream(streamer, after: previewSnapshot)
             }
         } catch {
             AppLog.dictation.error("Streaming finalize failed: \(error.localizedDescription, privacy: .public); attempting file fallback")
@@ -640,8 +647,13 @@ actor DictationController {
         return (fallback, Self.fileRecoverySettings(from: settings))
     }
 
-    /// Finalizes a live stream and returns its transcript.
-    private func endStream(_ streamer: TranscriptionProvider) async throws -> String {
+    /// Finalizes a live stream and returns its transcript. `previewSnapshot` (shadow mode) is a
+    /// read on the engine's own executor that began when the capture stopped; it is over by
+    /// now in practice, and the finalizer would have queued behind it there anyway.
+    private func endStream(
+        _ streamer: TranscriptionProvider, after previewSnapshot: Task<String, Never>? = nil
+    ) async throws -> String {
+        _ = await previewSnapshot?.value
         if let soniox = streamer as? SonioxStreamingProvider { return try await soniox.endRealtime() }
         if let xaiStreaming = streamer as? XAIStreamingTranscriptionProvider {
             return try await xaiStreaming.endRealtime()
@@ -675,8 +687,15 @@ actor DictationController {
         // A long dictation can outlive the connections opened at its start; the release tail
         // is long enough to open them again. Does nothing when they were opened recently.
         prewarmConnections(cleanup: llmEnabled)
+        // Shadow mode only: reads the streaming preview now and 150 ms from now, on the
+        // engine's executor. Nothing here waits for it.
+        var shadow = speculativeShadowAtStop()
         // Keep recording through the release tail; a cancel during it ends the session here.
-        guard await recordReleaseTail() else { return }
+        guard await recordReleaseTail() else {
+            shadow?.cancel()
+            return
+        }
+        shadow?.releaseTailEnded()
         let captureStopStart = now()
         // Past the tail a cancel can no longer discard this recording.
         state = .transcribing
@@ -692,6 +711,7 @@ actor DictationController {
         let recordingFileURL = capture.url
         recordingFinishedCleanly = capture.finishedSuccessfully
         noteCaptureStopped(since: captureStopStart, then: onCaptureStopped)
+        shadow?.captureStopped()
         if let recordingFileURL {
             AppLog.dictation.log("File recorder finalized file=\(recordingFileURL.lastPathComponent, privacy: .public)")
         } else {
@@ -731,7 +751,10 @@ actor DictationController {
             )
 
             os_signpost(.begin, log: spLog, name: "HW.file.transcribe", signpostID: pipeId)
-            transcript = try await finalizeTranscript(recordingFileURL: recordingFileURL, settings: hotkeySettings)
+            transcript = try await finalizeTranscript(
+                recordingFileURL: recordingFileURL, settings: hotkeySettings,
+                previewSnapshot: shadow?.atCaptureStop
+            )
             await (activeStreamingProvider as? ParakeetTranscriptionProvider)?.endLiveDictation()
             let transcribeDT = Date().timeIntervalSince(t0)
             AppLog.dictation.log("Transcription done in \(transcribeDT, format: .fixed(precision: 3))s")
@@ -740,6 +763,9 @@ actor DictationController {
             transcript = applyVocabularyCorrections(to: transcript)
             let contextStart = now()
             stageTimings?.vocabulary = contextStart - vocabularyStart
+            if let shadow, !looksEmptyOrPunctuation(transcript) {
+                await noteSpeculativeHits(shadow, finalTranscript: transcript)
+            }
 
             // Read when recording started; at most this waits for that read to finish.
             let textContext = await textContextForSession()
@@ -851,7 +877,11 @@ actor DictationController {
                         }
 
                         // Send to LLM with full context
-                        output = try await llm.process(text: fullPrompt, userPrompt: userPrompt, settings: llmSettings, imageAttachment: nil)
+                        let answer = await llm.processStreamed(
+                            text: fullPrompt, userPrompt: userPrompt, settings: llmSettings
+                        )
+                        noteCleanup(answer)
+                        output = try answer.result.get()
 
                         // Store both user and assistant messages
                         await conversationHistoryStore.addMessages(to: prompt.id, messages: [
@@ -865,10 +895,13 @@ actor DictationController {
                         AppLog.dictation.log("Conversation mode: stored \(contextMessages.count) context messages")
                     } else {
                         // Standard non-conversation mode
-                        output = try await llm.process(
-                            text: userMsg, userPrompt: userPrompt, settings: llmSettings, imageAttachment: nil,
-                            isDictationCleanup: Self.isDictationCleanup(currentPrompt)
+                        let answer = await llm.processStreamed(
+                            text: userMsg, userPrompt: userPrompt, settings: llmSettings,
+                            dictation: Self.isDictationCleanup(currentPrompt)
+                                ? DictationCleanupRequest(transcript: transcript) : nil
                         )
+                        noteCleanup(answer)
+                        output = try answer.result.get()
                     }
 
                     llmDT = now() - llmStart
@@ -1225,6 +1258,39 @@ actor DictationController {
         guard let startedAt = releaseTailStartedAt else { return }
         releaseTailStartedAt = nil
         stageTimings?.releaseTail = now() - startedAt
+    }
+
+    /// Records how the cleanup request went: first-token time, whether it was hedged, and how
+    /// it ended. A request that was not streamed (a local model server) has an outcome only.
+    private func noteCleanup(_ answer: StreamedCleanup) {
+        stageTimings?.llmFirstToken = answer.report?.firstToken
+        stageTimings?.llmHedged = answer.report?.hedged
+        stageTimings?.llmOutcome = DictationCleanupOutcome(answer.result)
+    }
+
+    /// Shadow mode for a speculative cleanup request (`DictationSpeculativeShadow`). Only where
+    /// one could ever be sent: cleanup is on, the engine streams and has a preview, and the
+    /// prompt keeps no conversation.
+    private func speculativeShadowAtStop() -> DictationSpeculativeShadow? {
+        guard llmEnabled, currentPrompt?.conversationModeEnabled != true,
+              let source = activeStreamingProvider as? any DictationPreviewTranscriptProviding
+        else { return nil }
+        return DictationSpeculativeShadow(source: source)
+    }
+
+    /// Compares the snapshots with the final transcript and puts the result on the timing
+    /// line. The snapshots get the vocabulary corrections the final transcript got, since a
+    /// speculative request would have been built from the corrected text.
+    private func noteSpeculativeHits(
+        _ shadow: DictationSpeculativeShadow, finalTranscript: String
+    ) async {
+        let vocabulary = AppConfig.defaults.string(forKey: "vocab.custom") ?? ""
+        let hits = await shadow.hits(finalTranscript: finalTranscript) {
+            VocabularyTextCorrector.apply(to: $0, vocabulary: vocabulary)
+        }
+        stageTimings?.specHitKeyUp = hits.keyUp
+        stageTimings?.specHit150ms = hits.afterDelay
+        stageTimings?.specHitCaptureStop = hits.captureStop
     }
 
     /// Marks the capture as stopped and starts the caller's capture-stopped callback. The

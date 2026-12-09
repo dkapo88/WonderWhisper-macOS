@@ -66,6 +66,25 @@ engine menu). Issue #23.
 - The clipboard is restored after a paste from a complete snapshot (every item and type). The
   snapshot may be taken while recording and is used only if the clipboard has not changed since.
 
+### Dictation cleanup request
+
+- Cleanup is a streamed request. The text is pasted only when the answer is complete: an answer
+  that stops early, or that the provider cut off (length or content filter), is discarded and
+  the transcript is pasted as spoken, exactly as when cleanup fails.
+- The cleanup timeout (10 seconds unless changed) limits how long the provider may be silent,
+  before its first token and between chunks. It does not limit the whole answer, so a long
+  dictation that keeps arriving is never cut off.
+- When the first token is later than this model normally takes, one second request is sent and
+  whichever answers first is used. A request that fails outright is not retried.
+- With Reasoning set to "Omit" (the default), the Dictation prompt asks the model not to
+  reason. A level chosen in Settings, or on the prompt itself, is sent as chosen. A model that
+  refuses the field is asked again without it and remembered on this Mac.
+- With provider routing on "Auto" (the default), dictation cleanup asks OpenRouter for the
+  provider with the lowest latency for transcripts up to 150 words and the highest throughput
+  above. "Latency" and "Throughput" are sent as chosen. Other requests on "Auto" send no
+  preference.
+- No output-length cap is sent.
+
 ### Spoken formatting commands
 
 - Applied by the default dictation cleanup rules whenever LLM cleanup runs, whatever the

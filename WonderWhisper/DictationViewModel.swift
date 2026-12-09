@@ -292,7 +292,8 @@ final class DictationViewModel: ObservableObject {
     @Published var clipboardContextEnabled: Bool = AppConfig.defaults.object(forKey: "clipboardContext.enabled") as? Bool ?? true { didSet { persistAndUpdate() } }
 
     @Published var llmModel: String = AppConfig.defaults.string(forKey: "llm.model") ?? AppConfig.defaultLLMModel { didSet { persistAndUpdate() } }
-    // OpenRouter routing preference: "latency" or "throughput"
+    // OpenRouter routing preference: "auto", "latency" or "throughput". "auto" is nothing
+    // chosen: dictation cleanup then sorts by speed (`OpenRouterLLMProvider.dictationRouting`).
     @Published var openrouterRouting: String = AppConfig.defaults.string(forKey: "llm.openrouter.routing") ?? "auto" { didSet { persistAndUpdate() } }
     @Published var openrouterReasoning: OpenRouterReasoningMode = {
         let raw = AppConfig.defaults.string(forKey: "llm.openrouter.reasoning") ?? OpenRouterReasoningMode.omit.rawValue
@@ -1603,7 +1604,17 @@ final class DictationViewModel: ObservableObject {
     }
 
     func resolvedOpenRouterReasoning(for prompt: PromptConfiguration?) -> OpenRouterReasoningMode {
-        prompt?.openrouterReasoningOverride ?? openrouterReasoning
+        Self.resolvedOpenRouterReasoning(global: openrouterReasoning, prompt: prompt)
+    }
+
+    /// A prompt's own reasoning level wins as it is. Without one, the dictation prompt turns
+    /// the unchanged global setting (`omit`) into reasoning off; every other prompt keeps the
+    /// global setting.
+    nonisolated static func resolvedOpenRouterReasoning(
+        global: OpenRouterReasoningMode, prompt: PromptConfiguration?
+    ) -> OpenRouterReasoningMode {
+        if let override = prompt?.openrouterReasoningOverride { return override }
+        return DictationController.isDictationCleanup(prompt) ? global.forDictationCleanup : global
     }
 
     private func persistAndUpdate() {
@@ -3185,7 +3196,7 @@ final class DictationViewModel: ObservableObject {
                 systemPrompt: system,
                 timeout: max(30, min(120, transcriptionTimeoutSeconds)),
                 temperature: llmTemperature,
-                openRouterReasoning: openrouterReasoning
+                openRouterReasoning: openrouterReasoning.forDictationCleanup
             )
             var cleaned = try await provider.process(
                 text: userMessage,
@@ -3618,7 +3629,10 @@ final class DictationViewModel: ObservableObject {
         }
 
         let renderedSystem = systemPromptOverride ?? systemPrompt
-        // Align LLM timeout with the user-configured timeout setting
+        // The configured timeout no longer caps a live dictation's whole answer. That request
+        // is streamed, and the timeout is the longest it may stay silent: before the first
+        // token and between chunks (`OpenRouterLLMProvider.streamDeadlines`). Requests that
+        // are not streamed (a local model server, reprocessing) keep it as their timeout.
         let llmTimeout = max(5, min(120, transcriptionTimeoutSeconds))
         let routingForActivePrompt = resolvedOpenRouterRouting(for: prompt)
         let reasoningForActivePrompt = resolvedOpenRouterReasoning(for: prompt)

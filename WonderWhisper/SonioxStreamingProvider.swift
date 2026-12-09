@@ -22,7 +22,7 @@ struct SonioxRealtimeToken: Equatable, Sendable {
 /// - On stop: finalizes immediately, then briefly waits for catch-up tokens
 /// - Supports vocabulary terms via context.terms and short facts via context.general
 /// - Supports language hints for improved accuracy
-actor SonioxStreamingProvider: TranscriptionProvider {
+actor SonioxStreamingProvider: TranscriptionProvider, DictationPreviewTranscriptProviding {
   struct RealtimeOptions: Sendable {
     let enableEndpointDetection: Bool
     let maxEndpointDelayMs: Int?
@@ -367,6 +367,11 @@ actor SonioxStreamingProvider: TranscriptionProvider {
       markStreamFailed(error.localizedDescription)
       await reportStreamError(error.localizedDescription)
     }
+  }
+
+  /// The transcript so far, exactly as `endRealtime` would return it now.
+  func previewTranscriptSnapshot() -> String {
+    accumulator.getPreviewTranscript()
   }
 
   /// End the streaming session and return the transcript.

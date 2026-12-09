@@ -97,6 +97,37 @@ enum DictationPasteMethod: String, Sendable {
   }
 }
 
+/// How a dictation's cleanup request ended. Anything but `ok` pasted the raw transcript.
+enum DictationCleanupOutcome: String, Sendable {
+  case ok
+  /// No content token before the first-token deadline.
+  case noFirstToken
+  /// The answer started, then nothing arrived for the idle timeout.
+  case stalled
+  /// The stream closed before the answer finished.
+  case endedEarly
+  /// The model stopped before the answer was complete (`finish_reason` such as `length`).
+  case truncated
+  case error
+
+  init(_ result: Result<String, Error>) {
+    switch result {
+    case .success:
+      self = .ok
+    case .failure(ChatStreamError.noFirstToken):
+      self = .noFirstToken
+    case .failure(ChatStreamError.stalled):
+      self = .stalled
+    case .failure(ChatStreamError.truncated):
+      self = .truncated
+    case .failure(OpenRouterStreamParser.StreamError.endedEarly):
+      self = .endedEarly
+    case .failure:
+      self = .error
+    }
+  }
+}
+
 /// Per-dictation stage timeline, logged as one `[Timing]` line when the dictation ends.
 /// The line carries durations, the engine id and the audio length only, never transcript text.
 /// "Paste issued" is when the paste was sent to the target app, not a verified insertion.
@@ -133,6 +164,9 @@ struct DictationStageTimings: Sendable, Equatable {
   var contextGather: TimeInterval?
   var screenContextWait: TimeInterval?
   var llm: TimeInterval?
+  /// Streamed cleanup only: from sending the request to the first content token of the answer
+  /// that was kept. It is part of `llm`, not a stage of its own.
+  var llmFirstToken: TimeInterval?
   var paste: TimeInterval?
   // Context for bucketing measurements.
   var audioSeconds: Double?
@@ -142,6 +176,16 @@ struct DictationStageTimings: Sendable, Equatable {
   /// The method that produced the screen terms (`ScreenContextPreprocessingMethod`).
   var screenContextTier: String?
   var pasteMethod: DictationPasteMethod?
+  /// Whether the streamed cleanup sent its second (hedge) request. Nil when cleanup did not
+  /// run or was not streamed.
+  var llmHedged: Bool?
+  var llmOutcome: DictationCleanupOutcome?
+  /// Shadow mode (`DictationSpeculativeShadow`): whether the streaming engine's preview was
+  /// byte-identical to the final transcript when the stop reached the controller, 150 ms
+  /// later, and when the capture stopped. Nil where no snapshot was taken.
+  var specHitKeyUp: Bool?
+  var specHit150ms: Bool?
+  var specHitCaptureStop: Bool?
   var outcome = "unknown"
 
   init(session: Int, engine: String) {
@@ -194,10 +238,18 @@ struct DictationStageTimings: Sendable, Equatable {
       ("screenContextState", screenContextState?.rawValue ?? "-"),
       ("screenContextTier", screenContextTier ?? "-"),
       ("llmMs", Self.ms(llm)),
+      ("llmTtftMs", Self.ms(llmFirstToken)),
+      ("llmHedged", Self.flag(llmHedged)),
+      ("llmOutcome", llmOutcome?.rawValue ?? "-"),
       ("pasteMs", Self.ms(paste)),
       ("pasteMethod", pasteMethod?.rawValue ?? "-"),
       ("keyUpToPasteIssuedMs", Self.ms(Self.span(keyUp, pasteIssued))),
       ("unaccountedMs", Self.ms(unaccounted))
+    ]
+    fields += [
+      ("specHitKeyUp", Self.flag(specHitKeyUp)),
+      ("specHit150ms", Self.flag(specHit150ms)),
+      ("specHitCaptureStop", Self.flag(specHitCaptureStop))
     ]
     return "[Timing] " + fields.map { "\($0.0)=\($0.1)" }.joined(separator: " ")
   }
