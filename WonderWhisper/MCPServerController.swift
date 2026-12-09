@@ -320,7 +320,7 @@ final class MCPServerController: ObservableObject {
     runFunnelTask { funnel in
       // The session is held in `sessions` from launch, so a Turn Off queued meanwhile stops it
       // even if this result is dropped.
-      let result = await funnel.start(port: port, in: sessions, ticket: ticket)
+      let result = await funnel.start(port: port, in: sessions, ticket: ticket, routes: routes)
       // A start that succeeded removed any persistent route to the port first.
       if case .success = result { routes.clear(port) }
       return {
@@ -331,6 +331,8 @@ final class MCPServerController: ObservableObject {
           self.allowPublicRequests(false)
           if case let .conflict(hostname) = error {
             self.publicAccess = .conflict(hostname: hostname)
+          } else if case .mixed = error {
+            self.publicAccess = .failed(error.message)
           } else {
             self.publicAccess = .failed(error.message)
           }
@@ -522,7 +524,8 @@ final class MCPServerController: ObservableObject {
           try? await Task.sleep(nanoseconds: 50_000_000)
         }
       }
-      return !routes.mayHaveAnyRoute
+      // Only a shutdown that finished (route discovery included) and left no route may quit.
+      return finished.isSet && !routes.mayHaveAnyRoute
     }
   }
 
@@ -550,6 +553,9 @@ final class MCPServerController: ObservableObject {
     case let .conflict(hostname):
       allowPublicRequests(false)
       publicAccess = .conflict(hostname: hostname)
+    case let .mixed(hostname):
+      allowPublicRequests(false)
+      publicAccess = .failed(MCPFunnelError.mixed(hostname: hostname).message)
     case .on:
       // A persistent route outlives the listener, so it is never trusted.
       turnOffPublicAccess()
@@ -783,7 +789,7 @@ final class MCPFunnelRouteTracker: @unchecked Sendable {
   /// Tailscale can't be read (not running, or the command timed out), what was known stays.
   func note(_ state: MCPFunnelState, port: Int) {
     switch state {
-    case .on: lock.withLock { _ = suspected.insert(port) }
+    case .on, .mixed: lock.withLock { _ = suspected.insert(port) }
     case .off, .conflict: clear(port)
     case .unavailable: break
     }

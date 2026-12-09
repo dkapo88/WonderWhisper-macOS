@@ -159,7 +159,11 @@ How it works:
   changes, and tries again. Only Tailscale confirming the route is gone counts; when Tailscale
   can't be read, the app keeps the port. A quit waits for the removal within its 10-second
   limit; if the route is still there, the quit stops and an alert explains why (Keep Running,
-  or Quit Anyway). Status checks run `tailscale status --json` and
+  or Quit Anyway). A public route that forwards to the MCP port next to other services (for
+  example `--set-path=/mcp` beside another app) is never removed by the app, since `off` would
+  remove the rest too: Settings says so, and the app keeps the port and stops a quit the same
+  way until you remove it in Tailscale. A quit that can't finish checking for such routes in
+  time also asks first. Status checks run `tailscale status --json` and
   `tailscale funnel status --json`, with no shell. If port 443 on your tailnet name serves
   something else, the app says so and changes nothing.
 - Tailscale marks every request that comes through Funnel with `Tailscale-Funnel-Request` (and

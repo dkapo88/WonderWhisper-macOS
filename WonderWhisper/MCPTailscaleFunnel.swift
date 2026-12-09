@@ -104,6 +104,9 @@ enum MCPFunnelState: Equatable, Sendable {
   /// Port 443 on this Mac's tailnet name already serves something else, which the app leaves
   /// alone.
   case conflict(hostname: String)
+  /// A public Funnel route forwards to the MCP port alongside other services. Removing it would
+  /// remove those too, so the app leaves it, but treats the port as still reachable.
+  case mixed(hostname: String)
 }
 
 enum MCPFunnelError: Error, Equatable, Sendable {
@@ -111,6 +114,7 @@ enum MCPFunnelError: Error, Equatable, Sendable {
   /// Funnel is not allowed for this tailnet or this Mac (an admin has to turn it on).
   case notEnabled
   case conflict(hostname: String)
+  case mixed(hostname: String)
   case commandFailed(String)
   case notConfirmed
   /// The listener went away (or public access was turned off) before Funnel launched.
@@ -126,6 +130,10 @@ enum MCPFunnelError: Error, Equatable, Sendable {
     case let .conflict(hostname):
       return "https://\(hostname) already serves something else. Turn that off in Tailscale "
         + "first; WonderWhisper won't replace it."
+    case let .mixed(hostname):
+      return "A Funnel route on https://\(hostname) forwards to the MCP server alongside other "
+        + "services. Remove it in Tailscale (see `tailscale funnel status`); WonderWhisper "
+        + "won't change the rest, and keeps the port meanwhile."
     case let .commandFailed(detail):
       return detail.isEmpty ? "The tailscale command failed." : detail
     case .notConfirmed:
@@ -208,16 +216,24 @@ struct MCPTailscaleFunnel: Sendable {
   /// The Funnel process is launched through `slot`, and only while `ticket` is still open: once
   /// the listener goes away the slot is closed, so a start already under way never publishes
   /// the port afterwards.
+  /// Any persistent route it finds is recorded in `routes` before removal is tried, and
+  /// cleared only once the removal is confirmed.
   func start(
-    port: Int, in slot: MCPFunnelSessionSlot, ticket: Int
+    port: Int, in slot: MCPFunnelSessionSlot, ticket: Int, routes: MCPFunnelRouteTracker? = nil
   ) async -> Result<MCPFunnelSession, MCPFunnelError> {
-    switch await readState(port: port) {
+    let found = await readState(port: port)
+    if case let .success(state) = found { routes?.note(state, port: port) }
+    switch found {
     case let .success(.unavailable(reason)):
       return .failure(.unavailable(reason))
     case let .success(.conflict(hostname)):
       return .failure(.conflict(hostname: hostname))
+    case let .success(.mixed(hostname)):
+      return .failure(.mixed(hostname: hostname))
     case .success(.on):
-      if case let .failure(error) = await disable(port: port) { return .failure(error) }
+      let removal = await disable(port: port)
+      routes?.note(removal: removal, port: port)
+      if case let .failure(error) = removal { return .failure(error) }
     case .success(.off):
       break
     case let .failure(error):
@@ -278,6 +294,8 @@ struct MCPTailscaleFunnel: Sendable {
       break
     case .success(.off), .success(.conflict):
       return .success(())
+    case let .success(.mixed(hostname)):
+      return .failure(.mixed(hostname: hostname))
     case let .success(.unavailable(reason)):
       return .failure(.unavailable(reason))
     case let .failure(error):
@@ -344,10 +362,14 @@ struct MCPTailscaleFunnel: Sendable {
     let tcp = (config["TCP"] as? [String: Any])?[String(httpsPort)] as? [String: Any]
     let funnelAllowed = (config["AllowFunnel"] as? [String: Any])
       .flatMap { entry(in: $0, key: key) } as? Bool ?? false
-    let ours = handlers.count == 1
-      && isOurProxy((handlers["/"] as? [String: Any])?["Proxy"] as? String, port: port)
+    let proxies = handlers.values.map { ($0 as? [String: Any])?["Proxy"] as? String }
+    let ours = !proxies.isEmpty && tcp?["TCPForward"] == nil
+      && proxies.allSatisfy { pointsAtPort($0, port: port) }
     if ours {
       return funnelAllowed ? .on(hostname: hostname) : .off(hostname: hostname)
+    }
+    if publicRouteReachesPort(config, port: port) {
+      return .mixed(hostname: hostname)
     }
     if !handlers.isEmpty || tcp?["TCPForward"] != nil {
       return .conflict(hostname: hostname)
@@ -355,11 +377,34 @@ struct MCPTailscaleFunnel: Sendable {
     return .off(hostname: hostname)
   }
 
-  /// Whether a serve proxy target is the MCP server's loopback address and port.
-  static func isOurProxy(_ proxy: String?, port: Int) -> Bool {
-    guard var value = proxy?.lowercased() else { return false }
-    while value.hasSuffix("/") { value.removeLast() }
-    return [proxyTarget(port: port), "http://localhost:\(port)"].contains(value)
+  /// Whether any Funnel-enabled entry, on any host and port, forwards to the MCP port: a web
+  /// handler (whatever its path) or a TCP forward.
+  static func publicRouteReachesPort(_ config: [String: Any], port: Int) -> Bool {
+    let allowed = (config["AllowFunnel"] as? [String: Any] ?? [:])
+      .filter { $0.value as? Bool == true }.keys.map { $0.lowercased() }
+    guard !allowed.isEmpty else { return false }
+    let web = config["Web"] as? [String: Any] ?? [:]
+    for (key, value) in web where allowed.contains(key.lowercased()) {
+      let handlers = (value as? [String: Any])?["Handlers"] as? [String: Any] ?? [:]
+      if handlers.values.contains(where: {
+        pointsAtPort(($0 as? [String: Any])?["Proxy"] as? String, port: port)
+      }) { return true }
+    }
+    let allowedPorts = Set(allowed.compactMap { $0.split(separator: ":").last.map(String.init) })
+    let tcp = config["TCP"] as? [String: Any] ?? [:]
+    return tcp.contains { entry in
+      allowedPorts.contains(entry.key)
+        && pointsAtPort((entry.value as? [String: Any])?["TCPForward"] as? String, port: port)
+    }
+  }
+
+  /// Whether a proxy or forward target is this Mac's loopback at the MCP port, with or without
+  /// a scheme or path.
+  static func pointsAtPort(_ target: String?, port: Int) -> Bool {
+    guard var value = target?.lowercased(), !value.isEmpty else { return false }
+    if !value.contains("://") { value = "tcp://" + value }
+    guard let url = URL(string: value), let host = url.host else { return false }
+    return url.port == port && ["127.0.0.1", "localhost", "::1"].contains(host)
   }
 
   private static func entry(in dictionary: [String: Any], key: String) -> Any? {

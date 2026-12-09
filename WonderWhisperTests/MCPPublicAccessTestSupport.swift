@@ -19,6 +19,8 @@ final class FakeTailscale: MCPProcessRunning, @unchecked Sendable {
   var funnelAllowedInTailnet = true
   /// Something else (not the MCP server) is already served on port 443.
   var otherHandlerOn443 = false
+  /// A public route on 443 serves something else at `/` and this port at `/mcp`.
+  var mixedRoutePort: Int?
   /// The off command is accepted but nothing changes.
   var ignoresOff = false
   /// The foreground Funnel prints nothing and keeps running.
@@ -94,6 +96,12 @@ final class FakeTailscale: MCPProcessRunning, @unchecked Sendable {
 
   private func serveConfig() -> [String: Any] {
     let key = "\(Self.hostname):443"
+    if let port = mixedRoutePort {
+      return ["TCP": ["443": ["HTTPS": true]],
+              "Web": [key: ["Handlers": ["/": ["Proxy": "http://127.0.0.1:3000"],
+                                         "/mcp": ["Proxy": "http://127.0.0.1:\(port)"]]]],
+              "AllowFunnel": [key: true]]
+    }
     if otherHandlerOn443 {
       return ["TCP": ["443": ["HTTPS": true]],
               "Web": [key: ["Handlers": ["/": ["Proxy": "http://127.0.0.1:3000"]]]]]

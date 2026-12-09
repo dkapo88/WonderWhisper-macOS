@@ -279,9 +279,29 @@ struct MCPPublicAccessTests {
     let serveOnly = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7373"}}}}}"#
     #expect(MCPTailscaleFunnel.state(serveConfig: serveOnly, hostname: host, port: 7373)
       == .off(hostname: host))
-    #expect(MCPTailscaleFunnel.isOurProxy("http://localhost:7373", port: 7373))
-    #expect(!MCPTailscaleFunnel.isOurProxy("http://0.0.0.0:7373", port: 7373))
-    #expect(!MCPTailscaleFunnel.isOurProxy("http://127.0.0.1:73730", port: 7373))
+    #expect(MCPTailscaleFunnel.pointsAtPort("http://localhost:7373", port: 7373))
+    #expect(MCPTailscaleFunnel.pointsAtPort("http://127.0.0.1:7373/mcp", port: 7373))
+    #expect(MCPTailscaleFunnel.pointsAtPort("127.0.0.1:7373", port: 7373))
+    #expect(!MCPTailscaleFunnel.pointsAtPort("http://0.0.0.0:7373", port: 7373))
+    #expect(!MCPTailscaleFunnel.pointsAtPort("http://127.0.0.1:73730", port: 7373))
+    #expect(!MCPTailscaleFunnel.pointsAtPort("http://example.com:7373", port: 7373))
+
+    // Only handlers to the MCP port (any path): ours, removable with `off`.
+    let pathOnly = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/mcp":{"Proxy":"http://127.0.0.1:7373"}}}},"AllowFunnel":{"my-mac.tail1234.ts.net:443":true}}"#
+    #expect(MCPTailscaleFunnel.state(serveConfig: pathOnly, hostname: host, port: 7373)
+      == .on(hostname: host))
+    // The MCP port next to something else: still reachable, but not ours to remove.
+    let mixed = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"},"/mcp":{"Proxy":"http://127.0.0.1:7373"}}}},"AllowFunnel":{"my-mac.tail1234.ts.net:443":true}}"#
+    #expect(MCPTailscaleFunnel.state(serveConfig: mixed, hostname: host, port: 7373)
+      == .mixed(hostname: host))
+    // A public route to the MCP port on another Funnel port counts too.
+    let otherPort = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}},"my-mac.tail1234.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7373"}}}},"AllowFunnel":{"my-mac.tail1234.ts.net:8443":true}}"#
+    #expect(MCPTailscaleFunnel.state(serveConfig: otherPort, hostname: host, port: 7373)
+      == .mixed(hostname: host))
+    // Something else only: a conflict that leaves the MCP port alone.
+    let other = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}},"AllowFunnel":{"my-mac.tail1234.ts.net:443":true}}"#
+    #expect(MCPTailscaleFunnel.state(serveConfig: other, hostname: host, port: 7373)
+      == .conflict(hostname: host))
     let node = MCPTailscaleFunnel.parseNode(
       #"{"BackendState":"Running","Self":{"DNSName":"My-Mac.tail1234.ts.net."}}"#
     )
@@ -932,6 +952,71 @@ struct MCPPublicAccessControllerTests {
     fake.ignoresOff = false
     await controller.waitForRetiredListeners()
     #expect(fake.funnelPort == nil)
+  }
+
+  @Test func aRouteFoundByAFailedTurnOnStaysTrackedUntilRemoved() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    controller.routeRetryInterval = 0.05
+    await start(controller)
+    let port = controller.port
+    // Added after the first check, and Tailscale won't remove it yet.
+    fake.funnelPort = port
+    fake.ignoresOff = true
+    controller.turnOnPublicAccess()
+    await controller.waitForPublicAccessWork()
+    #expect(!controller.publicAccess.isOn)
+    #expect(fake.process == nil)
+
+    controller.setEnabled(false)
+    try await Task.sleep(nanoseconds: 300_000_000)
+    let held = MCPRawHTTP.occupy(port: port)
+    if let held { close(held) }
+    #expect(held == nil)
+
+    fake.ignoresOff = false
+    await controller.waitForRetiredListeners()
+    #expect(fake.funnelPort == nil)
+  }
+
+  @Test func aMixedRouteToThePortKeepsItAndStopsAQuit() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    controller.routeRetryInterval = 0.05
+    await start(controller)
+    fake.mixedRoutePort = controller.port
+    controller.refreshPublicAccess()
+    await controller.waitForPublicAccessWork()
+    guard case .failed = controller.publicAccess else {
+      Issue.record("Expected the mixed route to be reported, got \(controller.publicAccess)")
+      return
+    }
+    // The app never runs `off` on it: that would remove the other service too.
+    #expect(!fake.calls.contains(MCPTailscaleFunnel.disableArguments))
+
+    let stuck = try #require(controller.beginQuitShutdown(limit: 0.3))
+    #expect(await stuck.value == false)
+
+    // Once the user removes it in Tailscale, the quit goes ahead.
+    fake.mixedRoutePort = nil
+    let quitting = try #require(controller.beginQuitShutdown())
+    #expect(await quitting.value)
+  }
+
+  @Test func aQuitBeforeRouteDiscoveryFinishesIsNotAllowedSilently() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await start(controller)
+    // A status check that outlasts the quit's limit.
+    fake.statusDelay = 2
+    controller.refreshPublicAccess()
+    let quitting = try #require(controller.beginQuitShutdown(limit: 0.2))
+    #expect(await quitting.value == false)
+    fake.statusDelay = 0
+    await controller.waitForPublicAccessWork()
   }
 
   @Test func aQuitNeverWaitsPastItsLimit() async throws {
