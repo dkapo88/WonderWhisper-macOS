@@ -385,16 +385,18 @@ private final class Stage {
   }
 
   func click(_ point: CGPoint) async {
-    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-      guard let event = NSEvent.mouseEvent(
-        with: type, location: point, modifierFlags: [],
-        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-        context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
-      ) else { continue }
-      window.sendEvent(event)
-      await settle(seconds: 0.15)
+    await SyntheticClickGate.run {
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        guard let event = NSEvent.mouseEvent(
+          with: type, location: point, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+        ) else { continue }
+        window.sendEvent(event)
+        await settle(seconds: 0.15)
+      }
+      await settle()
     }
-    await settle()
   }
 
   /// A key press as the app would route it: key equivalents first, then the first responder.
