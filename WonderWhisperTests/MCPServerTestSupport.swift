@@ -248,6 +248,19 @@ enum MCPRawHTTP {
     return fd
   }
 
+  /// Holds a port the system picks, with no gap in which another socket could take it.
+  static func occupyFreePort() -> (port: Int, socket: Int32)? {
+    guard let fd = occupy(port: 0) else { return nil }
+    var bound = sockaddr_in()
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &bound) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        getsockname(fd, $0, &length)
+      }
+    }
+    return (Int(UInt16(bigEndian: bound.sin_port)), fd)
+  }
+
   /// This Mac's first IPv4 address that is not loopback, if any.
   static func nonLoopbackIPv4() -> String? {
     var pointer: UnsafeMutablePointer<ifaddrs>?
@@ -283,12 +296,16 @@ final class MCPTestServer {
     limits: MCPServerLimits = .standard,
     tailscaleHostname: String? = nil,
     limiter: MCPFailedAuthLimiter = MCPFailedAuthLimiter(),
+    publicLimiter: MCPFailedAuthLimiter = .publicLimiter(),
+    publicRateLimiter: MCPRequestRateLimiter = .publicLimiter(),
+    accessLog: MCPAccessLog? = nil,
     handler: (any MCPRequestHandling)? = nil
   ) async throws {
     authenticator = MCPBearerTokenAuthenticator(token: Self.token)
     // The host policy needs the port, which is only known once the listener is up.
     gate = MCPRequestGate(policy: MCPHostPolicy(port: 0, tailscaleHostname: tailscaleHostname),
-                          authenticator: authenticator, limiter: limiter)
+                          authenticator: authenticator, limiter: limiter,
+                          publicLimiter: publicLimiter, publicRateLimiter: publicRateLimiter)
     let directory = store?.meetingsDirectory ?? FileManager.default.temporaryDirectory
       .appendingPathComponent("WW-MCP-Empty-\(UUID().uuidString)")
     let resolvedHandler = handler ?? MCPProtocolHandler(
@@ -298,7 +315,7 @@ final class MCPTestServer {
     // Wait for the listener to report it is up (or failed), not for a fixed time.
     let started = MCPTestServerStart()
     server = MCPHTTPServer(port: 0, limits: limits, gate: gate, handler: resolvedHandler,
-                           onStateChange: { started.update($0) })
+                           accessLog: accessLog, onStateChange: { started.update($0) })
     server.start()
     let state = await started.settled()
     guard case let .running(value) = state else {

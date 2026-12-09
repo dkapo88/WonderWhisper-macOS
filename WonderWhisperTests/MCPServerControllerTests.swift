@@ -52,7 +52,8 @@ struct MCPServerControllerTests {
     defaults.set(port, forKey: MCPServerController.DefaultsKey.port)
     let store = try MCPTestMeetingStore()
     let controller = MCPServerController(defaults: defaults, tokenStore: MCPInMemoryTokenStore(),
-                                         meetingsDirectory: { store.meetingsDirectory })
+                                         meetingsDirectory: { store.meetingsDirectory },
+                                         funnel: .disabled)
     defer { controller.shutdown() }
     controller.startIfEnabled()
     #expect(controller.isEnabled == false)
@@ -66,7 +67,9 @@ struct MCPServerControllerTests {
 
     controller.setEnabled(false)
     #expect(controller.status == .stopped)
-    try await Task.sleep(nanoseconds: 100_000_000)
+    for _ in 0..<100 where MCPRawHTTP.canConnect(port: port) {
+      try await Task.sleep(nanoseconds: 20_000_000)
+    }
     #expect(!MCPRawHTTP.canConnect(port: port))
   }
 
@@ -78,7 +81,7 @@ struct MCPServerControllerTests {
     let tokens = MCPInMemoryTokenStore()
     let controller = MCPServerController(defaults: defaults, tokenStore: tokens,
                                          meetingsDirectory: { FileManager.default
-                                           .temporaryDirectory })
+                                           .temporaryDirectory }, funnel: .disabled)
     defer { controller.shutdown() }
     controller.setEnabled(true)
     try await waitForStatus(controller) { $0 == .running(port: port) }
@@ -114,7 +117,7 @@ struct MCPServerControllerTests {
     let tokens = MCPInMemoryTokenStore(token: "wwmcp_old-made-up-token")
     let controller = MCPServerController(defaults: defaults, tokenStore: tokens,
                                          meetingsDirectory: { FileManager.default
-                                           .temporaryDirectory })
+                                           .temporaryDirectory }, funnel: .disabled)
     controller.loadToken()
     #expect(controller.token == "wwmcp_old-made-up-token")
     tokens.failSaves = true
@@ -128,7 +131,7 @@ struct MCPServerControllerTests {
     let stuck = MCPInMemoryTokenStore(token: "wwmcp_old-made-up-token")
     let other = MCPServerController(defaults: defaults, tokenStore: stuck,
                                     meetingsDirectory: { FileManager.default
-                                      .temporaryDirectory })
+                                      .temporaryDirectory }, funnel: .disabled)
     other.loadToken()
     stuck.failSaves = true
     stuck.failDeletes = true
@@ -150,7 +153,7 @@ struct MCPServerControllerTests {
     let stuck = MCPInMemoryTokenStore(token: old)
     let directory = { FileManager.default.temporaryDirectory }
     let first = MCPServerController(defaults: defaults, tokenStore: stuck,
-                                    meetingsDirectory: directory)
+                                    meetingsDirectory: directory, funnel: .disabled)
     first.loadToken()
     stuck.failSaves = true
     stuck.failDeletes = true
@@ -160,7 +163,7 @@ struct MCPServerControllerTests {
 
     // The next launch must not bring the old token back while the Keychain still holds it.
     let relaunched = MCPServerController(defaults: defaults, tokenStore: stuck,
-                                         meetingsDirectory: directory)
+                                         meetingsDirectory: directory, funnel: .disabled)
     relaunched.loadToken()
     #expect(relaunched.token == nil)
     #expect(relaunched.tokenError != nil)
@@ -168,7 +171,7 @@ struct MCPServerControllerTests {
     // Once a new token is saved, the old one is replaced and the flag clears.
     stuck.failSaves = false
     let recovered = MCPServerController(defaults: defaults, tokenStore: stuck,
-                                        meetingsDirectory: directory)
+                                        meetingsDirectory: directory, funnel: .disabled)
     recovered.loadToken()
     let fresh = try #require(recovered.token)
     #expect(fresh != old)
@@ -179,13 +182,12 @@ struct MCPServerControllerTests {
   @Test func aTakenPortShowsInUseAndKeepsThePort() async throws {
     let (defaults, suite) = try makeDefaults()
     defer { UserDefaults().removePersistentDomain(forName: suite) }
-    let port = MCPRawHTTP.freePort()
-    let holder = try #require(MCPRawHTTP.occupy(port: port))
+    let (port, holder) = try #require(MCPRawHTTP.occupyFreePort())
     defer { close(holder) }
     defaults.set(port, forKey: MCPServerController.DefaultsKey.port)
     let controller = MCPServerController(defaults: defaults, tokenStore: MCPInMemoryTokenStore(),
                                          meetingsDirectory: { FileManager.default
-                                           .temporaryDirectory })
+                                           .temporaryDirectory }, funnel: .disabled)
     defer { controller.shutdown() }
     controller.setEnabled(true)
     try await waitForStatus(controller) { $0 == .portInUse(port: port) }
@@ -198,7 +200,7 @@ struct MCPServerControllerTests {
     defer { UserDefaults().removePersistentDomain(forName: suite) }
     let controller = MCPServerController(defaults: defaults, tokenStore: MCPInMemoryTokenStore(),
                                          meetingsDirectory: { FileManager.default
-                                           .temporaryDirectory })
+                                           .temporaryDirectory }, funnel: .disabled)
     #expect(controller.setPort(80) == false)
     #expect(controller.setPort(70_000) == false)
     #expect(controller.port == MCPServerController.defaultPort)

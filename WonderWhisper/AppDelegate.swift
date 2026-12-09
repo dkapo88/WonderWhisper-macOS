@@ -41,8 +41,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     vm.recordSync.start()
   }
 
-  /// Quitting mid-dictation must not leave the speakers lowered.
+  /// A running Funnel must end before the app (and its listener) goes away, or Tailscale
+  /// would briefly forward to a free port another program could take. The shutdown always
+  /// runs, so a Turn On still under way can't launch Funnel after this check. If a persistent
+  /// Funnel route to the port can't be removed in time, the quit stops unless the user chooses
+  /// to quit anyway.
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard let ending = MCPServerController.shared.beginQuitShutdown() else {
+      return .terminateNow
+    }
+    Task { @MainActor in
+      let quit = await ending.value || Self.confirmQuitWithFunnelRoute()
+      if !quit { MCPServerController.shared.quitWasCancelled() }
+      sender.reply(toApplicationShouldTerminate: quit)
+    }
+    return .terminateLater
+  }
+
+  private static func confirmQuitWithFunnelRoute() -> Bool {
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "A Tailscale Funnel route may still point at the MCP server"
+    alert.informativeText = "WonderWhisper couldn't remove it, or couldn't confirm in time that "
+      + "none is left. While WonderWhisper runs it keeps the port and refuses public requests; "
+      + "after it quits, another program could take the port and receive what cloud agents "
+      + "send. Check `tailscale funnel status`, or quit anyway."
+    alert.addButton(withTitle: "Keep Running")
+    alert.addButton(withTitle: "Quit Anyway")
+    return alert.runModal() == .alertSecondButtonReturn
+  }
+
+  /// Quitting mid-dictation must not leave the speakers lowered, and a public MCP Funnel must
+  /// not outlive the server.
   func applicationWillTerminate(_ notification: Notification) {
     SystemAudioController.shared.restoreImmediatelyForQuit()
+    MCPServerController.shared.endPublicAccessForQuit()
   }
 }

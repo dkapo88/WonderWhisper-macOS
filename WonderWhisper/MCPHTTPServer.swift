@@ -11,8 +11,8 @@ protocol MCPRequestHandling: Sendable {
 /// private serial queue; request handling runs in a detached task. Nothing here touches the
 /// main thread, so it cannot hold up recording, transcription or the UI.
 final class MCPHTTPServer: @unchecked Sendable {
-  /// The only address the server binds. Remote access goes through Tailscale Serve, which
-  /// forwards to this address.
+  /// The only address the server binds. Remote access goes through Tailscale Serve or Funnel,
+  /// which forward to this address; the server never listens on another interface.
   static let bindHost = "127.0.0.1"
 
   enum State: Equatable, Sendable {
@@ -30,9 +30,12 @@ final class MCPHTTPServer: @unchecked Sendable {
 
   private let queue = DispatchQueue(label: "WonderWhisper.MCPHTTPServer", qos: .utility)
   private let requestedPort: Int
+  /// The port this server listens on (or tried to).
+  var port: Int { requestedPort }
   private let limits: MCPServerLimits
   private let gate: MCPRequestGate
   private let handler: any MCPRequestHandling
+  private let accessLog: MCPAccessLog?
   private let onStateChange: @Sendable (State) -> Void
   private var listener: NWListener?
   private var connections: [ObjectIdentifier: MCPHTTPConnection] = [:]
@@ -43,12 +46,14 @@ final class MCPHTTPServer: @unchecked Sendable {
     limits: MCPServerLimits = .standard,
     gate: MCPRequestGate,
     handler: any MCPRequestHandling,
+    accessLog: MCPAccessLog? = nil,
     onStateChange: @escaping @Sendable (State) -> Void = { _ in }
   ) {
     self.requestedPort = port
     self.limits = limits
     self.gate = gate
     self.handler = handler
+    self.accessLog = accessLog
     self.onStateChange = onStateChange
   }
 
@@ -148,7 +153,8 @@ final class MCPHTTPServer: @unchecked Sendable {
       return
     }
     let connection = MCPHTTPConnection(
-      connection: nwConnection, queue: queue, limits: limits, gate: gate, handler: handler
+      connection: nwConnection, queue: queue, limits: limits, gate: gate, handler: handler,
+      accessLog: accessLog
     ) { [weak self] finished in
       self?.connections.removeValue(forKey: ObjectIdentifier(finished))
     }
@@ -169,6 +175,7 @@ final class MCPHTTPConnection: @unchecked Sendable {
   private let limits: MCPServerLimits
   private let gate: MCPRequestGate
   private let handler: any MCPRequestHandling
+  private let accessLog: MCPAccessLog?
   private let onFinish: (MCPHTTPConnection) -> Void
   private var reader: MCPHTTPRequestReader
   private var headChecked = false
@@ -181,6 +188,7 @@ final class MCPHTTPConnection: @unchecked Sendable {
     limits: MCPServerLimits,
     gate: MCPRequestGate,
     handler: any MCPRequestHandling,
+    accessLog: MCPAccessLog? = nil,
     onFinish: @escaping (MCPHTTPConnection) -> Void
   ) {
     self.connection = connection
@@ -188,6 +196,7 @@ final class MCPHTTPConnection: @unchecked Sendable {
     self.limits = limits
     self.gate = gate
     self.handler = handler
+    self.accessLog = accessLog
     self.onFinish = onFinish
     self.reader = MCPHTTPRequestReader(limits: limits)
   }
@@ -204,11 +213,11 @@ final class MCPHTTPConnection: @unchecked Sendable {
     connection.start(queue: queue)
     queue.asyncAfter(deadline: .now() + limits.headerTimeout) { [weak self] in
       guard let self, !self.closed, self.reader.head == nil else { return }
-      self.respond(.error(408, code: -32600, message: "Request timeout"))
+      self.refuse(.error(408, code: -32600, message: "Request timeout"), .badRequest)
     }
     queue.asyncAfter(deadline: .now() + limits.requestTimeout) { [weak self] in
       guard let self, !self.closed, !self.responding else { return }
-      self.respond(.error(408, code: -32600, message: "Request timeout"))
+      self.refuse(.error(408, code: -32600, message: "Request timeout"), .badRequest)
     }
     queue.asyncAfter(deadline: .now() + limits.connectionLifetime) { [weak self] in
       self?.close()
@@ -237,17 +246,19 @@ final class MCPHTTPConnection: @unchecked Sendable {
     do {
       request = try reader.append(data)
     } catch let failure as MCPHTTPRequestReader.Failure {
-      respond(.error(failure.status, code: -32600, message: "Bad request"))
+      refuse(.error(failure.status, code: -32600, message: "Bad request"), .badRequest)
       return
     } catch {
-      respond(.error(400, code: -32600, message: "Bad request"))
+      refuse(.error(400, code: -32600, message: "Bad request"), .badRequest)
       return
     }
     if !headChecked, let head = reader.head {
       headChecked = true
       // Access is checked on the head alone: a refused client never gets its body buffered.
-      if let refusal = gate.check(head) {
+      let verdict = gate.evaluate(head, countsRequest: false)
+      if let refusal = verdict.refusal {
         respond(refusal)
+        log(head: head, body: nil, status: refusal.status, verdict.outcome, verdict.isPublic)
         return
       }
       if request == nil, head.expectsContinue {
@@ -255,22 +266,55 @@ final class MCPHTTPConnection: @unchecked Sendable {
       }
     }
     guard let request else { return }
-    // Check again now the body is here: the token may have been regenerated meanwhile.
-    if let refusal = gate.check(request.head) {
+    // Check again now the body is here: the token may have been regenerated meanwhile. This
+    // check also counts the request against the rate limit.
+    let verdict = gate.evaluate(request.head)
+    if let refusal = verdict.refusal {
       respond(refusal)
+      log(head: request.head, body: nil, status: refusal.status, verdict.outcome,
+          verdict.isPublic)
       return
     }
     responding = true
     let handler = self.handler
+    let isPublic = verdict.isPublic
     Task.detached(priority: .utility) { [weak self] in
       let response = await handler.handle(request)
-      self?.queue.async { self?.send(response) }
+      self?.queue.async {
+        self?.send(response)
+        self?.log(head: request.head, body: request.body, status: response.status,
+                  Self.outcome(forHandlerStatus: response.status), isPublic)
+      }
+    }
+  }
+
+  static func outcome(forHandlerStatus status: Int) -> MCPAccessOutcome {
+    switch status {
+    case ..<400: return .allowed
+    case 400..<500: return .badRequest
+    default: return .failed
     }
   }
 
   private func respond(_ response: MCPHTTPResponse) {
     responding = true
     send(response)
+  }
+
+  /// Answers before the gate could decide (a malformed request or a timeout) and logs it.
+  private func refuse(_ response: MCPHTTPResponse, _ outcome: MCPAccessOutcome) {
+    respond(response)
+    let head = reader.head
+    log(head: head, body: nil, status: response.status, outcome,
+        head.map(MCPRequestGate.isPublic) ?? false)
+  }
+
+  private func log(
+    head: MCPHTTPRequestHead?, body: Data?, status: Int, _ outcome: MCPAccessOutcome,
+    _ isPublic: Bool
+  ) {
+    accessLog?.record(head: head, body: body, status: status, outcome: outcome,
+                      isPublic: isPublic)
   }
 
   private func send(_ response: MCPHTTPResponse) {

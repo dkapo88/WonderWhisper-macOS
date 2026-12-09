@@ -123,12 +123,12 @@ embeddings or background indexing of the vault.
 
 ## Integrations › MCP server
 
-No Paper page: styled from the existing Settings components. Issue #38. Full guide in
+No Paper page: styled from the existing Settings components. Issues #38 and #39. Full guide in
 [mcp.md](mcp.md).
 
 - A read-only MCP server (Streamable HTTP, stateless, JSON replies) inside the app, off by
   default, on `http://127.0.0.1:<port>/mcp` (default port 7373). It binds 127.0.0.1 only;
-  remote access is Tailscale Serve, set up by the user outside the app.
+  tailnet access is Tailscale Serve, set up by the user outside the app.
 - Tools: `list_meetings`, `get_meeting` (notes, optional paged transcript with me/them speaker
   sides), `search_meetings` (excerpts). Nothing creates, changes, deletes, sends or triggers.
 - Every request needs `Authorization: Bearer <token>`. The token (32 secure random bytes) lives
@@ -142,6 +142,15 @@ No Paper page: styled from the existing Settings components. Issue #38. Full gui
 - Settings: on/off, status (running, stopped, port in use with Try Again), port, local URL with
   Copy, masked token with Reveal, Copy and Regenerate, optional Tailscale hostname with the
   remote URL, and a "How to connect" example with a placeholder token.
+- Public access (#39): Make Publicly Reachable… (confirmation) runs a foreground Tailscale
+  Funnel on port 443 of this Mac's tailnet name, forwarding to 127.0.0.1, as a child process
+  that ends with the app. Refused unless the server is running on its port and a full-strength
+  token is in place. Persistent Funnel routes to the port are removed, never trusted. While on, a "Publicly reachable" warning with Turn Off Public
+  Access sits at the top of the page. Requests marked `Tailscale-Funnel-Request` get 403 unless
+  public access is on, need the token, lock out after 5 failures a minute with doubling waits up
+  to 15 minutes, and are capped at 60 a minute.
+- Access log: the last 200 requests in memory (time, Local/Public, method, MCP method and known
+  tool name, status, outcome), never tokens, addresses or arguments, with Clear.
 
 ## Meetings › Webhooks
 

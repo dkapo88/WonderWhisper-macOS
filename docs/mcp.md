@@ -94,7 +94,15 @@ Unknown versions get 400 with `-32022` and the supported list. GET and DELETE ge
 - **Limits.** Headers up to 16 KB, bodies up to 64 KB, 16 connections at once, 10 s to send the
   headers, 30 s for the whole request, then the connection closes. After 10 failed token
   checks in a minute, requests without the right token get 429 with `Retry-After`; the right
-  token still works.
+  token still works. Accepted requests are capped at 600 a minute. Public requests have
+  stricter limits (see [Public access](#public-access-with-tailscale-funnel)).
+- **Access log.** Settings shows the last 200 requests: time, Local or Public, the HTTP method,
+  the MCP method and tool name, the status and whether the token was accepted. It is in memory
+  only (gone when the app quits) and never holds tokens, header values, addresses, tool
+  arguments or search text. Method and tool names the server doesn't know show as `other`.
+  Identical refused requests in a row fold into one row with a count (×N), and Settings gets
+  at most one pending update however fast requests arrive, so a flood of bad requests can't
+  push out the rest of the log or stall the app.
 - **Read-only store access.** Meeting ids must be UUIDs; paths are built only from the parsed
   UUID and must resolve inside the meeting store (symlinks out are refused). Meeting content is
   returned as data and nothing in the server interprets it. Tool descriptions tell agents to
@@ -104,8 +112,8 @@ Unknown versions get 400 with `-32022` and the supported list. GET and DELETE ge
 
 ## Remote access with Tailscale Serve (manual)
 
-WonderWhisper never runs `tailscale` or changes Tailscale settings. To reach the server from
-other devices on your tailnet:
+WonderWhisper doesn't set up Serve for you (only public access below runs `tailscale`). To
+reach the server from other devices on your tailnet:
 
 1. Find this Mac's tailnet name, for example `my-mac.tail1234.ts.net` (Tailscale menu, or
    `tailscale status`).
@@ -116,8 +124,89 @@ other devices on your tailnet:
    server then accepts that `Host`, and the section shows the **Remote URL**
    (`https://my-mac.tail1234.ts.net/mcp`) to give your agents.
 
-Do not use Tailscale Funnel: it publishes the server to the internet. To stop remote access,
-turn Serve off (`tailscale serve reset` or the equivalent) or clear the hostname.
+Serve keeps the server on your tailnet. To stop remote access, turn Serve off
+(`tailscale serve reset` or the equivalent) or clear the hostname. For agents that run in the
+cloud, use public access below instead.
+
+## Public access with Tailscale Funnel
+
+Cloud-hosted agents, such as a Claude.ai custom connector, can't join your tailnet. Public
+access gives them a public HTTPS address with Tailscale Funnel. Issue #39.
+
+How it works:
+
+- The MCP server still listens on `127.0.0.1` only. Tailscale serves HTTPS on port 443 of this
+  Mac's tailnet name (`https://my-mac.tail1234.ts.net`) and forwards it to
+  `http://127.0.0.1:<port>`. It uses the CLI inside `/Applications/Tailscale.app`, or
+  `tailscale` in `/opt/homebrew/bin` or `/usr/local/bin`.
+- **The public route lives only as long as the app.** The app runs
+  `tailscale funnel --https=443 http://127.0.0.1:<port>` in the foreground (no `--bg`) as its
+  own child process, and Tailscale drops a foreground route as soon as that process ends. A
+  small fixed `/bin/sh` watchdog ends it when the app goes away: it holds a pipe that only the
+  app can write to, and the path and port are passed to it as arguments, never as script text.
+  On a normal quit the app waits (up to 10 seconds, killing Funnel at that point) until Funnel
+  has ended before it lets go of the port. After a crash the end is best-effort: the operating
+  system frees the port and the watchdog ends Funnel (SIGTERM, then SIGKILL within 3 seconds)
+  independently, so the route can briefly outlast the listener. Turn Off ends the process.
+- **Funnel never outlives the listener.** When the server is turned off, its port changes or it
+  fails, a Turn On still under way can no longer launch Funnel. While a Funnel is running, the
+  old listener stays bound (refusing public requests) until that Funnel has ended, and a
+  restart on the same port waits for it.
+- **Persistent routes are removed, never trusted.** A `--bg` Funnel to the MCP port (set up by
+  hand, for example) would outlive the app. When the app finds one, it removes it with
+  `tailscale funnel --https=443 off`. Until that removal is confirmed, the app keeps the
+  port bound (refusing public requests) even when the server is turned off or its port
+  changes, and tries again. Only Tailscale confirming the route is gone counts; when Tailscale
+  can't be read, the app keeps the port. A quit waits for the removal within its 10-second
+  limit; if the route is still there, the quit stops and an alert explains why (Keep Running,
+  or Quit Anyway). A public route that forwards to the MCP port next to other services (for
+  example `--set-path=/mcp` beside another app) is never removed by the app, since `off` would
+  remove the rest too; nor is another process's foreground `tailscale funnel` to the port.
+  Settings says so, and until you remove it in Tailscale the app keeps the port but refuses
+  every request (a raw TCP forward carries no Funnel header, so its requests would look
+  local), and stops a quit the same way. A port kept only for a route being removed also
+  refuses every request. A quit that can't finish checking for such routes in
+  time also asks first. Status checks run `tailscale status --json` and
+  `tailscale funnel status --json`, with no shell. If port 443 on your tailnet name serves
+  something else, the app says so and changes nothing.
+- Tailscale marks every request that comes through Funnel with `Tailscale-Funnel-Request` (and
+  removes any copy a client sent). The server treats those requests as public:
+  - they get 403 unless public access is on in Settings, so a Funnel set up by hand outside the
+    app serves nothing;
+  - they always need the access token, like every request;
+  - after 5 failed token checks in a minute they get 429 for a minute, then 2, 4 and so on up
+    to 15 minutes while the failures continue (the right token still works);
+  - accepted public requests are capped at 60 a minute.
+- Public access can only be turned on while the server is on and a full-strength token (the
+  one Settings makes) is in place. If the token is lost or can't be saved, or the server is
+  turned off or moved to another port, the app turns Funnel off.
+- Public access is never turned back on by itself. After a quit or restart, choose Make
+  Publicly Reachable again. If Tailscale quits or signs out while it is on, Settings says
+  Funnel stopped.
+
+Turn it on:
+
+1. Install Tailscale, sign in, and turn on MagicDNS and HTTPS certificates for your tailnet
+   (Tailscale admin console › DNS).
+2. Allow Funnel for this Mac in the tailnet policy (admin console › Access controls; the
+   `funnel` node attribute). If it isn't allowed, Settings says so.
+3. In Settings › Integrations › MCP server, switch on the server, then under **Public access**
+   choose **Make Publicly Reachable…** and confirm. A **Publicly reachable** warning with
+   **Turn Off Public Access** stays at the top of the page while it is on.
+4. Copy the **Public URL** (`https://my-mac.tail1234.ts.net/mcp`).
+
+### Claude.ai custom connector
+
+1. Claude.ai › Settings › Connectors › Add custom connector.
+2. URL: the Public URL. Sign-in method: **API key**, then paste the access token and choose
+   **Send as: Authorization: Bearer**.
+3. Save. Claude.ai reaches the server from Anthropic's addresses on port 443.
+
+This uses the same static bearer token as local agents. The server has no OAuth, so connectors
+that only offer OAuth (for example ChatGPT's) can't connect yet. Anyone who has the token can
+read your meetings while public access is on: regenerate it if it may have leaked, and turn
+public access off when you don't need it. Funnel hostnames appear in public certificate logs,
+so expect unauthenticated requests from strangers in the access log.
 
 ## Settings
 
@@ -128,7 +217,8 @@ turn Serve off (`tailscale serve reset` or the equivalent) or clear the hostname
 | `mcp.server.tailscaleHostname` | `""` | |
 | `mcp.server.retiredTokenPending` | absent | Set only when Regenerate could not save a new token or confirm the old one was removed; while set, no stored token is used. Not a secret |
 
-These stay on this Mac (not synced). The token is the Keychain item `MCP_SERVER_TOKEN`.
+These stay on this Mac (not synced). The token is the Keychain item `MCP_SERVER_TOKEN`. Public
+access has no setting of its own: it is on only while the app's Funnel process runs.
 
 ## Checking it by hand
 

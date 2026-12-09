@@ -136,24 +136,6 @@
       ]
     },
     {
-      "file": "WonderWhisper/MCPHTTPMessage.swift",
-      "hint": "unused",
-      "kind": "function.method.instance",
-      "name": "header(_:)",
-      "usrs": [
-        "s:13WonderWhisper15MCPHTTPResponseV6headerySSSgSSF"
-      ]
-    },
-    {
-      "file": "WonderWhisper/MCPMeetingTools.swift",
-      "hint": "unused",
-      "kind": "var.static",
-      "name": "names",
-      "usrs": [
-        "s:13WonderWhisper15MCPMeetingToolsV5namesSaySSGvpZ"
-      ]
-    },
-    {
       "file": "WonderWhisper/MCPProtocolHandler.swift",
       "hint": "unused",
       "kind": "var.static",

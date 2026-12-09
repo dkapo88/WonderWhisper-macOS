@@ -9,18 +9,39 @@ struct MCPServerSettingsForm: View {
   @State private var isTokenRevealed = false
   @State private var isConfirmingRegenerate = false
   @State private var portError: String?
+  @State private var isConfirmingPublic = false
+
+  /// Accessibility identifiers of the public access controls, for VoiceOver and tests.
+  enum ControlID {
+    static let turnOffPublic = "mcp.public.turnOff"
+    static let turnOnPublic = "mcp.public.turnOn"
+    static let checkPublic = "mcp.public.check"
+    static let clearLog = "mcp.accessLog.clear"
+  }
+
+  /// The access log rows shown; the log itself keeps more.
+  static let visibleLogEntries = 50
 
   var body: some View {
     SettingsPage {
+      if let publicURL = controller.publicURL {
+        publicWarningSection(publicURL)
+      }
       serverSection
       tokenSection
       remoteSection
+      publicSection
+      accessLogSection
       helpSection
     }
     .onAppear {
       portText = String(controller.port)
       hostnameText = controller.tailscaleHostname
       controller.loadToken()
+      if controller.status == .running(port: controller.port),
+         controller.publicAccess == .unknown {
+        controller.refreshPublicAccess()
+      }
     }
     .onDisappear { isTokenRevealed = false }
   }
@@ -198,8 +219,148 @@ struct MCPServerSettingsForm: View {
         "Remote access",
         info: "For agents on your other devices, run Tailscale Serve on this Mac to forward "
           + "https://<hostname> to port \(String(controller.port)). WonderWhisper doesn't "
-          + "change your Tailscale settings. Only devices on your tailnet can reach it."
+          + "change Serve settings. Only devices on your tailnet can reach it. For cloud "
+          + "agents, see Public access."
       )
+    }
+  }
+
+  // MARK: - Public access
+
+  /// Shown at the top of the page whenever the server is reachable from the internet.
+  private func publicWarningSection(_ publicURL: String) -> some View {
+    Section {
+      HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Spacing.xSmall) {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxSmall) {
+          StatusBadge(.warning, "Publicly reachable")
+          Text("Anyone on the internet can reach \(publicURL). Requests still need the "
+            + "access token.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: DesignTokens.Spacing.xSmall)
+        Button("Turn Off Public Access") { controller.turnOffPublicAccess() }
+          .accessibilityIdentifier(ControlID.turnOffPublic)
+          .hitTestAnchor(ControlID.turnOffPublic)
+      }
+    }
+  }
+
+  private var publicSection: some View {
+    Section {
+      LabeledContent("Tailscale Funnel") {
+        HStack(spacing: DesignTokens.Spacing.xSmall) {
+          publicStatusBadge
+          Button("Check Again") { controller.refreshPublicAccess() }
+            .disabled(isPublicWorking)
+            .accessibilityIdentifier(ControlID.checkPublic)
+            .hitTestAnchor(ControlID.checkPublic)
+        }
+      }
+
+      if let publicURL = controller.publicURL {
+        LabeledContent("Public URL") {
+          HStack(spacing: DesignTokens.Spacing.xSmall) {
+            Text(publicURL)
+              .font(.callout.monospaced())
+              .textSelection(.enabled)
+              .lineLimit(1)
+              .truncationMode(.middle)
+            Button("Copy") { controller.copyToPasteboard(publicURL) }
+              .accessibilityLabel("Copy public URL")
+          }
+        }
+      } else {
+        SettingsRow(
+          "Public access",
+          subtitle: controller.publicAccessBlocker ?? "Off. Only this Mac and your tailnet.",
+          info: "Cloud agents such as Claude.ai connectors can't join your tailnet. Funnel "
+            + "gives them a public HTTPS address that forwards to this Mac."
+        ) {
+          Button("Make Publicly Reachable…") { isConfirmingPublic = true }
+            .disabled(controller.publicAccessBlocker != nil || isPublicWorking)
+            .accessibilityIdentifier(ControlID.turnOnPublic)
+            .hitTestAnchor(ControlID.turnOnPublic)
+            .confirmationDialog(
+              "Make the MCP server reachable from the internet?",
+              isPresented: $isConfirmingPublic
+            ) {
+              Button("Make Publicly Reachable", role: .destructive) {
+                controller.turnOnPublicAccess()
+              }
+            } message: {
+              Text("Tailscale Funnel publishes https://<this Mac's tailnet name>/mcp. Anyone "
+                + "with the access token can read your meetings. You can turn it off at any "
+                + "time.")
+            }
+        }
+      }
+    } header: {
+      SettingsSectionTitle(
+        "Public access",
+        info: "Uses Tailscale Funnel: Tailscale serves HTTPS on port 443 of this Mac's tailnet "
+          + "name and forwards to 127.0.0.1. The server itself still listens only on this "
+          + "Mac. Every request needs the access token, and public requests have stricter "
+          + "limits. It ends when WonderWhisper quits. Needs Tailscale signed in and Funnel "
+          + "allowed for your tailnet."
+      )
+    }
+  }
+
+  private var isPublicWorking: Bool {
+    switch controller.publicAccess {
+    case .working, .checking: return true
+    default: return false
+    }
+  }
+
+  @ViewBuilder
+  private var publicStatusBadge: some View {
+    switch controller.publicAccess {
+    case .unknown:
+      StatusBadge(.neutral, "Not checked")
+    case .checking:
+      StatusBadge(.info, "Checking…")
+    case let .unavailable(reason):
+      StatusBadge(.neutral, reason)
+    case .off:
+      StatusBadge(.neutral, "Off")
+    case .on:
+      StatusBadge(.warning, "On: publicly reachable")
+    case let .conflict(hostname):
+      StatusBadge(.error, "https://\(hostname) already serves something else.")
+    case let .working(turningOn):
+      StatusBadge(.info, turningOn ? "Turning on…" : "Turning off…")
+    case let .failed(message):
+      StatusBadge(.error, message)
+    }
+  }
+
+  // MARK: - Access log
+
+  private var accessLogSection: some View {
+    Section {
+      if controller.accessLog.isEmpty {
+        Text("No requests since the app started.")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+      } else {
+        ForEach(controller.accessLog.prefix(Self.visibleLogEntries)) { entry in
+          MCPAccessLogRow(entry: entry)
+        }
+      }
+    } header: {
+      SettingsSectionTitle(
+        "Access log",
+        info: "The last \(MCPAccessLog.defaultCapacity) requests, kept in memory only. It "
+          + "never holds tokens, addresses or what agents searched for."
+      ) {
+        Button("Clear") { controller.clearAccessLog() }
+          .disabled(controller.accessLog.isEmpty)
+          .accessibilityIdentifier(ControlID.clearLog)
+          .hitTestAnchor(ControlID.clearLog)
+      }
     }
   }
 
@@ -211,7 +372,7 @@ struct MCPServerSettingsForm: View {
       "mcpServers": {
         "wonderwhisper": {
           "type": "http",
-          "url": "\(controller.remoteURL ?? controller.localURL)",
+          "url": "\(controller.publicURL ?? controller.remoteURL ?? controller.localURL)",
           "headers": { "Authorization": "Bearer <your-token>" }
         }
       }
@@ -245,6 +406,56 @@ struct MCPServerSettingsForm: View {
           + "Replace <your-token> with the access token. Tools: list_meetings, get_meeting, "
           + "search_meetings."
       )
+    }
+  }
+}
+
+/// One access log line: time, where it came from, what was asked and how it ended.
+struct MCPAccessLogRow: View {
+  let entry: MCPAccessLogEntry
+
+  var body: some View {
+    HStack(spacing: DesignTokens.Spacing.xSmall) {
+      Text(entry.date, format: .dateTime.hour().minute().second())
+        .font(.callout.monospacedDigit())
+        .foregroundStyle(.secondary)
+      Text(entry.isPublic ? "Public" : "Local")
+        .font(.caption)
+        .foregroundStyle(entry.isPublic ? DesignTokens.Palette.warning : .secondary)
+      Text(entry.summary)
+        .font(.callout.monospaced())
+        .lineLimit(1)
+        .truncationMode(.tail)
+      if entry.repeats > 1 {
+        Text("×\(entry.repeats)")
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+      Spacer(minLength: DesignTokens.Spacing.xSmall)
+      StatusBadge(Self.kind(entry.outcome), "\(Self.label(entry.outcome)) (\(entry.status))")
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  static func kind(_ outcome: MCPAccessOutcome) -> StatusBadge.Kind {
+    switch outcome {
+    case .allowed: return .ok
+    case .badRequest, .publicAccessOff: return .neutral
+    case .unauthorized, .forbidden, .rateLimited, .lockedOut: return .warning
+    case .failed: return .error
+    }
+  }
+
+  static func label(_ outcome: MCPAccessOutcome) -> String {
+    switch outcome {
+    case .allowed: return "OK"
+    case .unauthorized: return "Wrong token"
+    case .lockedOut: return "Locked out"
+    case .rateLimited: return "Rate limited"
+    case .forbidden: return "Refused"
+    case .publicAccessOff: return "Public access off"
+    case .badRequest: return "Bad request"
+    case .failed: return "Error"
     }
   }
 }

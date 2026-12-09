@@ -3,6 +3,20 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-09: Public MCP access with Tailscale Funnel (issue #39)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Tailscale Funnel run by the app, server still on 127.0.0.1 | Binding another interface, or a tunnel of our own | Tailscale already terminates TLS on port 443 with a real certificate; the server never listens beyond loopback. |
+| Static bearer token, sent by Claude.ai's "API key" sign-in as `Authorization: Bearer` | OAuth 2.1 with dynamic client registration in the app | The simplest option the major cloud connector accepts. An authorization server in a menu bar app is a large new attack surface; OAuth-only connectors (ChatGPT) wait for a follow-up. |
+| Public requests identified by `Tailscale-Funnel-Request` | By `Host`, or treating everything as public while Funnel is on | Tailscale sets the header on Funnel traffic and strips client copies, so a public client cannot pass as local; tailnet and local agents keep the normal limits. |
+| 403 for Funnel requests unless public access is on in the app | Trusting any Funnel that exists | A Funnel set up by hand, or left from an earlier session the app could not confirm, serves nothing until the user turns public access on here. |
+| Foreground Funnel as a child of the app, under a `/bin/sh` watchdog | `tailscale funnel --bg` | A `--bg` route outlives the app: after a quit or crash another local account could bind the freed port and catch the connector's token (Codex security review). A foreground route ends with its process. A normal quit waits for it with the listener still bound; after a crash the watchdog ends it on a best-effort basis, seconds at most after the port is freed. |
+| Persistent routes to the MCP port are removed, never trusted; no stored "public" setting | Showing a found route as on, or re-running Funnel at launch | Public access is never turned on except by the user in this session. |
+| Doubling lockout for public failures, right token still passes | A lockout that blocks everyone | Funnel names are in certificate logs, so strangers will knock; a global hard lockout would let them shut out the real agent. |
+| Access log in memory, known names only | A file log, or logging arguments | Nothing secret or user-written reaches disk or the UI; it resets on quit. |
+| Only a route to the MCP port is removed | `tailscale funnel reset` | Never undoes the user's other Serve or Funnel set-ups. |
+
 ## 2026-12-08: Dictation start no longer waits for the speaker mute (issue #98)
 
 | Choice | Rejected | Why |
