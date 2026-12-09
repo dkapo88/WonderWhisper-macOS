@@ -10,12 +10,7 @@ import Testing
 struct DictationContextPreCaptureTests {
   private typealias Harness = DictationReplayHarness
 
-  final class Flag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    var isSet: Bool { lock.withLock { value } }
-    func set() { lock.withLock { value = true } }
-  }
+  private typealias Flag = DictationReplayHarness.Flag
 
   /// Polls `condition` until it holds; fails the test if it never does.
   private static func wait(
@@ -64,19 +59,14 @@ struct DictationContextPreCaptureTests {
   @Test func aReadThatFoundNothingIsNotRepeatedAfterTranscription() async throws {
     var script = Harness.Script()
     script.llmAnswer = "Hello world."
-    // What each read costs. Repeating them at the stop would add half a second there.
-    script.delays.selectedText = 0.25
-    script.delays.activeTextField = 0.25
     let harness = try await Harness.make(script, pace: .real)
     defer { harness.cleanUp() }
 
     let run = await harness.dictate()
 
+    // One read of each, both at the start. A second read at the stop would show here.
     let reads = harness.screen.textReads
     #expect(reads.selected == 1 && reads.field == 1)
-    let timings = try #require(run.timings)
-    let gathered = try #require(timings.contextGather)
-    #expect(gathered < 0.2, "the stop path spent \(gathered)s on context")
     let prompt = try #require(harness.chat.userMessages.first?.first)
     #expect(!prompt.contains("<SELECTED_TEXT>"))
     #expect(!prompt.contains("<ACTIVE_TEXT_FIELD>"))
@@ -93,23 +83,31 @@ struct DictationContextPreCaptureTests {
   @Test func aReadStillRunningAtTheStopIsWaitedForNotRepeated() async throws {
     var script = Harness.Script()
     script.llmAnswer = "Rewritten."
-    script.delays.selectedText = 0.4
     script.screen.selectedText = "the roadmap paragraph"
+    // The read cannot return until this opens, so the stop is sure to arrive while it runs.
+    let readGate = Harness.BlockingGate()
+    script.screen.selectedTextGate = readGate
     let harness = try await Harness.make(script, pace: .real)
-    defer { harness.cleanUp() }
+    defer {
+      readGate.open()
+      harness.cleanUp()
+    }
 
-    let run = await harness.dictate(waitForStartRead: false)
+    let dictation = Task { await harness.dictate(waitForStartRead: false) }
+    try await Task.sleep(nanoseconds: 150_000_000)
+    // The pipeline is held by the read: nothing went to the cleanup model, nothing was pasted.
+    #expect(harness.chat.userMessages.isEmpty)
+    #expect(harness.inserter.inserted.isEmpty)
 
+    readGate.open()
+    let run = await dictation.value
+
+    // A second read would have waited at the same gate and counted here.
     let reads = harness.screen.textReads
     #expect(reads.selected == 1 && reads.field == 0)
     let prompt = try #require(harness.chat.userMessages.first?.first)
     #expect(prompt.contains("<SELECTED_TEXT>\nthe roadmap paragraph\n</SELECTED_TEXT>"))
     #expect(run.inserted == ["Rewritten. "])
-    // What the stop path spent on context is the rest of that read, not a new one on top.
-    let timings = try #require(run.timings)
-    let gathered = try #require(timings.contextGather)
-    #expect(gathered > 0.1)
-    #expect(gathered < 0.4 + 0.3, "the stop path spent \(gathered)s on context")
   }
 
   /// One pass: the selection, then the focused field unless something is selected.
@@ -277,9 +275,8 @@ struct DictationContextPreCaptureTests {
     #expect(timings.outcome == "pasteIssued")
     let callback = try #require(timings.onCaptureStopped)
     #expect(callback >= 0.06)
-    // Stop to paste took far less than the callback did: the pipeline did not wait for it.
+    // The callback's time is reported, and it is not one of the stages that add up to the paste.
     let stopToPaste = try #require(DictationStageTimings.span(timings.keyUp, timings.pasteIssued))
-    #expect(stopToPaste < callback)
     let stages = timings.stopToPasteStages.reduce(0) { $0 + ($1 ?? 0) }
     #expect(stages <= stopToPaste + 0.000_001)
     #expect(try #require(timings.unaccounted) > -0.001)

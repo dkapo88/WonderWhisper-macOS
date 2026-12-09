@@ -100,10 +100,40 @@ struct DictationReplayHarness {
     }
   }
 
+  /// A flag a test sets from one task and reads from another.
+  final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+  }
+
+  /// A gate for a stand-in that answers synchronously: `wait` holds its thread until `open`.
+  final class BlockingGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var isOpen = false
+
+    func wait() {
+      condition.lock()
+      while !isOpen { condition.wait() }
+      condition.unlock()
+    }
+
+    func open() {
+      condition.lock()
+      isOpen = true
+      condition.broadcast()
+      condition.unlock()
+    }
+  }
+
   /// What the frontmost app and the screen answer.
   struct Screen: Sendable {
     var enabled = false
     var selectedText: String?
+    /// When set, the read of the selection does not return until the gate opens.
+    var selectedTextGate: BlockingGate?
     var activeTextField: String?
     /// Where the insertion point is in `activeTextField` (UTF-16 offset).
     var activeTextFieldCursor: Int?
@@ -303,6 +333,7 @@ struct DictationReplayHarness {
 
     func selectedText() -> String? {
       pace.spend(delays.selectedText)
+      screen.selectedTextGate?.wait()
       lock.withLock { selectedReads += 1 }
       return screen.selectedText
     }

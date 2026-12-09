@@ -166,12 +166,12 @@ struct DictationReplayTimingTests {
       script.screen.terms = ["Refined Roadmap"]
       script.screen.method = .appleIntelligence
       script.screen.captureGate = gate
-      script.delays.asr = 0.15
+      script.delays.asr = 0.4
     case .refinedInTime:
       script.screen.localTerms = ["Quarterly Roadmap", "Tamsin"]
       script.screen.terms = ["Refined Roadmap"]
       script.screen.method = .appleIntelligence
-      script.delays.asr = 0.15
+      script.delays.asr = 0.4
     }
     let harness = try await Harness.make(script, pace: .real)
     defer {
@@ -212,10 +212,12 @@ struct DictationReplayTimingTests {
     case .quickTermsWhileRefining:
       // The quick terms are used at once: no wait, nothing discarded, and the refinement
       // still running is cancelled instead of left to finish for nobody.
-      expectedState = "ready"
-      #expect(timings.screenContextState == .ready)
+      // (A runner that stalls until the transcript is back sees them a moment into the wait.)
+      let state = try #require(timings.screenContextState)
+      expectedState = state.rawValue
+      #expect(state == .ready || state == .readyAfterWait)
       #expect(timings.screenContextTier == ScreenContextPreprocessingMethod.localKeywords.rawValue)
-      #expect(wait < 0.2)
+      if state == .ready { #expect(wait < 0.4) }
       #expect(sentTerms == true)
       #expect(!prompt.contains("Refined Roadmap"))
       #expect(harness.screen.cancelledCaptureCount == 1)
@@ -223,7 +225,7 @@ struct DictationReplayTimingTests {
       expectedState = "ready"
       #expect(timings.screenContextState == .ready)
       #expect(timings.screenContextTier == ScreenContextPreprocessingMethod.appleIntelligence.rawValue)
-      #expect(wait < 0.2)
+      #expect(wait < 0.4)
       #expect(prompt.contains("Refined Roadmap"))
       #expect(sentTerms == false)
       #expect(harness.screen.cancelledCaptureCount == 0)

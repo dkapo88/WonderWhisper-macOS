@@ -99,17 +99,18 @@ struct ConnectionPrewarmTests {
   @Test func warmingDoesNotWaitForTheAnswer() async throws {
     let prewarmer = ConnectionPrewarmer(minimumInterval: 20)
     let endpoint = try Self.url("https://prewarm-slow.invalid/api")
-    let started = DictationClock.now()
-    // A session whose creation alone takes 300 ms, on the warming task.
+    // The warming task is held here until `warm` has returned. Had `warm` waited for its task,
+    // the hold would run out instead and `returnedFirst` would stay false.
+    let warmReturned = DispatchSemaphore(value: 0)
+    let returnedFirst = DictationReplayHarness.Flag()
     let task = prewarmer.warm(endpoint) {
-      Thread.sleep(forTimeInterval: 0.3)
+      if warmReturned.wait(timeout: .now() + 10) == .success { returnedFirst.set() }
       return RecordingProtocol.session()
     }
-    let returnedAfter = DictationClock.now() - started
+    warmReturned.signal()
     #expect(task != nil)
-    #expect(returnedAfter < 0.15, "warm took \(returnedAfter)s to return")
     await task?.value
-    #expect(DictationClock.now() - started >= 0.3)
+    #expect(returnedFirst.isSet)
   }
 
   @Test func aDisabledPrewarmerSendsNothing() throws {

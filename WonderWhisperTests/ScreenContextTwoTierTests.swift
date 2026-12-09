@@ -19,12 +19,7 @@ struct ScreenContextTwoTierTests {
     func add(_ value: Value) { lock.withLock { stored.append(value) } }
   }
 
-  final class Flag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    var isSet: Bool { lock.withLock { value } }
-    func set() { lock.withLock { value = true } }
-  }
+  private typealias Flag = DictationReplayHarness.Flag
 
   final class Clock: @unchecked Sendable {
     private let lock = NSLock()
@@ -189,7 +184,7 @@ struct ScreenContextTwoTierTests {
             started.open()
             // A capture that takes "forever" unless it is cancelled.
             do {
-              try await Task.sleep(nanoseconds: 20_000_000_000)
+              try await Task.sleep(nanoseconds: 3_600_000_000_000)
             } catch {
               sawCancellation.set()
             }
@@ -209,14 +204,13 @@ struct ScreenContextTwoTierTests {
     }
 
     await started.wait()
-    let cancelledAt = DictationClock.now()
     caller.cancel()
+    // Returning at all is the proof: left alone, the capture sleeps for an hour.
     let result = await caller.value
 
     #expect(result == nil)
     #expect(sawCancellation.isSet)
     #expect(!laterStageRan.isSet)
-    #expect(DictationClock.now() - cancelledAt < 5)
   }
 
   @Test func withoutACancelTheWorkRunsToItsResult() async {
