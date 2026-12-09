@@ -612,8 +612,6 @@ final class MCPServerController: ObservableObject {
     }
     startWhenRetired = false
     loadToken()
-    // Look again once it runs: an external route may have gone while the server was off.
-    if externalRoute { publicAccess = .unknown }
     let gate = MCPRequestGate(policy: hostPolicy, authenticator: authenticator,
                               limiter: limiter, publicLimiter: publicLimiter,
                               rateLimiter: rateLimiter, publicRateLimiter: publicRateLimiter)
@@ -691,8 +689,9 @@ final class MCPServerController: ObservableObject {
       status = .starting
     case let .running(port):
       status = .running(port: Int(port))
-      // At launch, and after a restart, show (or take down) a Funnel left from before.
-      if publicAccess == .unknown { refreshPublicAccess() }
+      // Every time a listener starts, look again: a Funnel route may have been set up while it
+      // was off. A persistent one is taken down, an external one makes it refuse requests.
+      refreshPublicAccess()
     case let .failed(.portInUse(port)):
       status = .portInUse(port: Int(port))
       server = nil

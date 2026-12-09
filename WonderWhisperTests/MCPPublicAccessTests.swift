@@ -1070,6 +1070,24 @@ struct MCPPublicAccessControllerTests {
     #expect(await MCPRawHTTP.exchange(port: port, raw: local)?.status == 200)
   }
 
+  @Test func aRouteSetUpWhileTheServerWasOffIsFoundWhenItStartsAgain() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await start(controller)
+    #expect(controller.publicAccess == .off)
+    let port = controller.port
+    controller.setEnabled(false)
+    await controller.waitForRetiredListeners()
+    fake.funnelPort = port
+
+    await start(controller)
+    // The persistent route is never trusted: it is found and removed.
+    #expect(fake.calls.contains(MCPTailscaleFunnel.disableArguments))
+    #expect(fake.funnelPort == nil)
+    #expect(controller.publicAccess == .off)
+  }
+
   @Test func aQuitBeforeRouteDiscoveryFinishesIsNotAllowedSilently() async throws {
     let fake = FakeTailscale()
     let (controller, cleanUp) = try makeController(fake: fake)
