@@ -441,7 +441,15 @@ final class MCPServerController: ObservableObject {
       runFunnelTask(supersedes: false) { funnel in
         let result = await funnel.disable(port: port)
         routes.note(removal: result, port: port)
-        return {}
+        return { [weak self] in
+          guard let self, case .success = result, port == self.port, self.externalRoute else {
+            return
+          }
+          // The route is gone: serve again, and show the state afresh (the restarted
+          // listener checks once it runs).
+          self.externalRoute = false
+          self.quitWasCancelled()
+        }
       }
       await waitForPublicAccessWork()
       guard routes.mayHaveRoute(to: port) else { return }
@@ -491,6 +499,7 @@ final class MCPServerController: ObservableObject {
 
   /// After the user called a quit off: show Funnel's real state again. The quit dropped the
   /// results of Tailscale work still running, so a check could otherwise look busy forever.
+  /// Also used once an external route is confirmed gone.
   func quitWasCancelled() {
     publicAccess = .unknown
     if status == .running(port: port) { refreshPublicAccess() }
@@ -603,6 +612,8 @@ final class MCPServerController: ObservableObject {
     }
     startWhenRetired = false
     loadToken()
+    // Look again once it runs: an external route may have gone while the server was off.
+    if externalRoute { publicAccess = .unknown }
     let gate = MCPRequestGate(policy: hostPolicy, authenticator: authenticator,
                               limiter: limiter, publicLimiter: publicLimiter,
                               rateLimiter: rateLimiter, publicRateLimiter: publicRateLimiter)

@@ -306,6 +306,10 @@ struct MCPPublicAccessTests {
     let serveOnlyAndPublic = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7373"}}},"my-mac.tail1234.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7373"}}}},"AllowFunnel":{"my-mac.tail1234.ts.net:8443":true}}"#
     #expect(MCPTailscaleFunnel.state(serveConfig: serveOnlyAndPublic, hostname: host, port: 7373)
       == .external(hostname: host))
+    // Nor does the app's own removable 443 route hide a public TCP forward on 8443.
+    let ownedAndTCP = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7373"}}}},"TCP":{"8443":{"TCPForward":"127.0.0.1:7373"}},"AllowFunnel":{"my-mac.tail1234.ts.net:443":true,"my-mac.tail1234.ts.net:8443":true}}"#
+    #expect(MCPTailscaleFunnel.state(serveConfig: ownedAndTCP, hostname: host, port: 7373)
+      == .external(hostname: host))
     // Removing several handlers would otherwise wait for a confirmation nobody can give.
     #expect(MCPTailscaleFunnel.disableArguments.contains("--yes"))
     // Something else only: a conflict that leaves the MCP port alone.
@@ -1037,6 +1041,33 @@ struct MCPPublicAccessControllerTests {
     fake.mixedRoutePort = nil
     let quitting = try #require(controller.beginQuitShutdown())
     #expect(await quitting.value)
+  }
+
+  @Test func aServerRestartedAfterAnExternalRouteIsGoneServesAgain() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    controller.routeRetryInterval = 0.05
+    await start(controller)
+    let port = controller.port
+    let token = try #require(controller.token)
+    let local = MCPRawHTTP.request(
+      port: port, headers: MCPTestServer.jsonHeaders + [("Authorization", "Bearer \(token)")],
+      body: MCPTestServer.initialize
+    )
+    fake.mixedRoutePort = port
+    controller.refreshPublicAccess()
+    await controller.waitForPublicAccessWork()
+
+    // Turned off and on again while the route is there: the port is held, then reused.
+    controller.setEnabled(false)
+    controller.setEnabled(true)
+    fake.mixedRoutePort = nil
+    await controller.waitForRetiredListeners()
+    await waitUntil { controller.status == .running(port: port) }
+    await controller.waitForPublicAccessWork()
+    #expect(controller.publicAccess == .off)
+    #expect(await MCPRawHTTP.exchange(port: port, raw: local)?.status == 200)
   }
 
   @Test func aQuitBeforeRouteDiscoveryFinishesIsNotAllowedSilently() async throws {

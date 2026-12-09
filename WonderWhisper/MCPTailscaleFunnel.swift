@@ -376,20 +376,23 @@ struct MCPTailscaleFunnel: Sendable {
     let proxies = handlers.values.map { ($0 as? [String: Any])?["Proxy"] as? String }
     let ours = !proxies.isEmpty && tcp?["TCPForward"] == nil
       && proxies.allSatisfy { pointsAtPort($0, port: port) }
-    if ours && funnelAllowed {
-      return .on(hostname: hostname)
+    // Every other public entry is scanned before the route is called removable or off: one
+    // the app can't remove keeps the port reachable. Routes of foreground Funnels (another
+    // `tailscale funnel` process, or the app's own while it runs) are kept under `Foreground`,
+    // one config per session.
+    var others = config
+    if ours, var webEntries = config["Web"] as? [String: Any] {
+      webEntries = webEntries.filter { $0.key.lowercased() != key }
+      others["Web"] = webEntries
     }
-    // Every other public entry is scanned before anything is called off. Routes of foreground
-    // Funnels (another `tailscale funnel` process, or the app's own while it runs) are kept
-    // under `Foreground`, one config per session.
     let foreground = (config["Foreground"] as? [String: Any] ?? [:]).values
       .compactMap { $0 as? [String: Any] }
-    if publicRouteReachesPort(config, port: port)
+    if publicRouteReachesPort(others, port: port)
         || foreground.contains(where: { publicRouteReachesPort($0, port: port) }) {
       return .external(hostname: hostname)
     }
     if ours {
-      return .off(hostname: hostname)
+      return funnelAllowed ? .on(hostname: hostname) : .off(hostname: hostname)
     }
     if !handlers.isEmpty || tcp?["TCPForward"] != nil {
       return .conflict(hostname: hostname)
