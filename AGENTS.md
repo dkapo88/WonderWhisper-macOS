@@ -73,7 +73,9 @@ Dictation cleanup is streamed (issue #166): `OpenRouterLLMProvider.processStream
 returned at `finish_reason` and the stream is read on to `[DONE]` (at most
 `ChatStreamDeadlines.drainLimit`, 5 s) so the connection is reused. `ChatStreamDeadlines` limit
 silence only: `firstToken` and `idle` are both the cleanup timeout, and only a `data:` line
-counts as activity. `hedgeAfter` (`ChatFirstTokenBudget`, measured per host and model) starts at
+counts as activity. The shared session's whole-request backstop
+(`OpenRouterHTTPClient.sessionResourceLimit`, one hour) is the only limit on a stream that
+keeps arriving. `hedgeAfter` (`ChatFirstTokenBudget`, measured per host and model) starts at
 most one second request; the first to produce a token is kept and the other cancelled. A stream
 that ends without a finish, or finishes with `length` or `content_filter`, is a failure
 (`ChatStreamError`), so the raw transcript is pasted; partial text never is. A 400 that names

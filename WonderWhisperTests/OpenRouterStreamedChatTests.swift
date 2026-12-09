@@ -364,6 +364,35 @@ struct OpenRouterStreamedChatTests {
     #expect(DictationClock.now() - start >= 2.2)
   }
 
+  /// URLSession's resource limit applies to the whole response, however steadily it is
+  /// arriving: under a one-second limit a healthy stream fails (and gives no partial text).
+  /// The shared session's own limit is therefore kept far above any answer's length.
+  @Test func sessionResourceLimitIsTheOnlyCapOnAHealthyStream() async throws {
+    var steps: [Server.Step] = []
+    for index in 0..<12 {
+      steps += [.send(Server.delta("w\(index) ")), .wait(0.2)]
+    }
+    steps += [.send(Server.finish() + Server.done), .end]
+    let (server, url) = try await Self.server(.stream(steps))
+    defer { server.stop() }
+    let capped = URLSessionConfiguration.ephemeral
+    capped.timeoutIntervalForResource = 1
+    let client = OpenRouterHTTPClient(
+      apiKeyProvider: { "streamed-chat-placeholder-key" },
+      session: URLSession(configuration: capped)
+    )
+
+    let streamed = await client.completeStreamedChat(
+      to: url, body: Self.request(), deadlines: Self.deadlines()
+    )
+
+    #expect(throws: (any Error).self) { try streamed.result.get() }
+    #expect(DictationCleanupOutcome(streamed.result) == .error)
+    #expect(OpenRouterHTTPClient.sessionResourceLimit >= 3_600)
+    #expect(OpenRouterHTTPClient.session.configuration.timeoutIntervalForResource
+      == OpenRouterHTTPClient.sessionResourceLimit)
+  }
+
   /// The 10-second cap on the whole answer is gone: with the deadlines a 10-second timeout
   /// gives, an answer that takes longer than 10 seconds to arrive is still complete.
   @Test(.timeLimit(.minutes(1)))

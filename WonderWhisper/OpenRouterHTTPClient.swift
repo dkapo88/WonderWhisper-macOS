@@ -25,12 +25,16 @@ struct OpenRouterHTTPClient {
         self.reasoningDefaults = reasoningDefaults
     }
 
+    /// The longest any one request on the shared session may take, whatever it is doing.
+    /// Each request enforces its own timeout; this is only the backstop behind them, and
+    /// URLSession applies it to the whole response, a healthy stream included. A streamed
+    /// dictation cleanup is limited by silence and not by length (`ChatStreamDeadlines`), so
+    /// the backstop stays far above the longest answer one can produce.
+    static let sessionResourceLimit: TimeInterval = 3_600
+
     static let session: URLSession = {
         let cfg = NetworkConfiguration.createConfiguration(timeout: 15, maxConnections: 8)
-        // Individual requests still enforce their own timeout. Keep the session-wide resource
-        // limit above the longest supported LLM request so it cannot cut a 120-second meeting
-        // summary request short.
-        cfg.timeoutIntervalForResource = 300
+        cfg.timeoutIntervalForResource = sessionResourceLimit
         return URLSession(configuration: cfg)
     }()
 
