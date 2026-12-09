@@ -53,6 +53,7 @@ struct DictationSpeculativeShadow {
 
   /// The session ended without a transcript to compare with.
   func cancel() {
+    atKeyUp.cancel()
     afterDelay.cancel()
   }
 

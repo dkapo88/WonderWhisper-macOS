@@ -534,14 +534,19 @@ enum OpenRouterStreamParser {
         let choice = chunk.choices?.first
         let text = choice?.delta?.content ?? ""
         if let reason = choice?.finish_reason, !reason.isEmpty {
-            if reason == "error" {
-                return .failure(status: 502, message: "The provider stopped the answer with an error.")
+            if reason == Self.errorFinishReason {
+                return .failure(status: 502, message: Self.errorFinishMessage)
             }
             return .finished(text, reason: reason)
         }
         guard !text.isEmpty else { return .ignore }
         return .delta(text)
     }
+
+    /// The `finish_reason` of an answer the provider gave up on. Whatever text came with it
+    /// is not an answer, in a stream or in a one-piece body.
+    private static let errorFinishReason = "error"
+    private static let errorFinishMessage = "The provider stopped the answer with an error."
 
     /// Whether `line` carries stream data. Comments (": OPENROUTER PROCESSING") and blank
     /// lines do not: a gateway sends them to keep the connection open while nothing arrives.
@@ -592,7 +597,8 @@ enum OpenRouterStreamParser {
 
     /// The answer in a body that is one JSON chat completion instead of an event stream: an
     /// endpoint that ignored `stream`. Nil when the body is not that (so the stream simply
-    /// ended early); throws the body's own error when it carries one.
+    /// ended early); throws the body's own error when it carries one, and for a
+    /// `finish_reason` of `error`, exactly as a stream's does.
     static func plainAnswer(in body: String) throws -> (text: String, finishReason: String?)? {
         guard let data = body.data(using: .utf8),
               let answer = try? JSONDecoder().decode(PlainAnswer.self, from: data) else { return nil }
@@ -601,7 +607,11 @@ enum OpenRouterStreamParser {
                 status: error.code?.value ?? 500, body: error.message ?? "Provider error"
             )
         }
-        guard let choice = answer.choices?.first, let text = choice.message?.content else { return nil }
+        let choice = answer.choices?.first
+        if choice?.finish_reason == errorFinishReason {
+            throw ProviderError.http(status: 502, body: errorFinishMessage)
+        }
+        guard let choice, let text = choice.message?.content else { return nil }
         return (text, choice.finish_reason)
     }
 

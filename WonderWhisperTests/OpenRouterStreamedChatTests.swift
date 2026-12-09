@@ -164,6 +164,166 @@ struct OpenRouterStreamedChatTests {
     #expect(status == 429)
   }
 
+  /// A one-piece body whose `finish_reason` is `error` is a failure, as it is in a stream:
+  /// the text that came with it is never the answer, with or without content.
+  @Test(arguments: [
+    #"{"choices":[{"index":0,"message":{"role":"assistant","content":"Clean te"},"finish_reason":"error"}]}"#,
+    #"{"choices":[{"index":0,"message":{"role":"assistant","content":null},"finish_reason":"error"}]}"#
+  ])
+  func onePieceAnswerThatFinishedWithAnErrorIsAFailure(_ reply: String) async throws {
+    let wire = try LocalWireServer(mode: .http(responseBody: Data(reply.utf8)))
+    let port = try await wire.start()
+    defer { wire.stop() }
+    let url = try #require(URL(string: "http://127.0.0.1:\(port)/v1/chat/completions"))
+
+    let streamed = await Self.client().completeStreamedChat(
+      to: url, body: Self.request(), deadlines: Self.deadlines()
+    )
+
+    guard case .failure(ProviderError.http(let status, let message)) = streamed.result else {
+      Issue.record("expected the provider error, not \(streamed.result)")
+      return
+    }
+    #expect(status == 502)
+    #expect(!message.contains("Clean te"))
+    #expect(DictationCleanupOutcome(streamed.result) == .error)
+
+    // The same answer as a stream fails the same way.
+    let (server, streamURL) = try await Self.server(
+      .stream([.send(Server.delta("Clean te")), .send(Server.finish("error")), .send(Server.done), .end])
+    )
+    defer { server.stop() }
+    let asStream = await Self.client().completeStreamedChat(
+      to: streamURL, body: Self.request(), deadlines: Self.deadlines()
+    )
+    guard case .failure(ProviderError.http(let streamStatus, let streamMessage)) = asStream.result else {
+      Issue.record("expected the provider error from the stream")
+      return
+    }
+    #expect(streamStatus == status)
+    #expect(streamMessage == message)
+  }
+
+  /// A model that refused reasoning off is remembered only once the request without the field
+  /// has produced an answer. A one-piece body that finished with `error` is not one: nothing
+  /// is persisted, and the cleanup fails instead of returning the text that came with it.
+  @Test func onePieceErrorFinishAfterARefusalRemembersNothing() async throws {
+    let refusal =
+      #"{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled.","code":400}}"#
+    let failed =
+      #"{"choices":[{"index":0,"message":{"role":"assistant","content":"Clean te"},"finish_reason":"error"}]}"#
+    let whole =
+      #"{"choices":[{"index":0,"message":{"role":"assistant","content":"Clean text."},"finish_reason":"stop"}]}"#
+    let suite = "com.danekapoor.hermeswhisper.tests.streamed-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { UserDefaults().removePersistentDomain(forName: suite) }
+    func provider() -> OpenRouterLLMProvider {
+      OpenRouterLLMProvider(
+        client: OpenRouterHTTPClient(
+          apiKeyProvider: { "streamed-chat-placeholder-key" },
+          session: URLSession(configuration: .ephemeral),
+          reasoningDefaults: defaults
+        ),
+        routingPrefProvider: { "auto" }
+      )
+    }
+    func cleanup(_ url: URL, model: String) async -> StreamedCleanup {
+      await provider().processStreamed(
+        text: "tidy this up", userPrompt: "",
+        settings: LLMSettings(endpoint: url, model: model, openRouterReasoning: .off),
+        dictation: DictationCleanupRequest(transcriptWords: 3)
+      )
+    }
+
+    let (server, url) = try await Self.server(.error(400, refusal), .stream([.send(failed), .end]))
+    defer { server.stop() }
+    let model = "vendor/one-piece-error-\(UUID().uuidString)"
+
+    let answer = await cleanup(url, model: model)
+
+    guard case .failure(ProviderError.http(let status, _)) = answer.result else {
+      Issue.record("expected the provider error, not \(answer.result)")
+      return
+    }
+    #expect(status == 502)
+    #expect(server.requests.count == 2)
+    #expect(!ChatReasoningSupport.rejectsOff(url: url, model: model, defaults: defaults))
+    #expect(defaults.stringArray(forKey: ChatReasoningSupport.defaultsKey) == nil)
+
+    // The control: the same refusal followed by a whole one-piece answer is remembered.
+    let (good, goodURL) = try await Self.server(.error(400, refusal), .stream([.send(whole), .end]))
+    defer { good.stop() }
+    let goodModel = "vendor/one-piece-whole-\(UUID().uuidString)"
+    let cleaned = await cleanup(goodURL, model: goodModel)
+    #expect(try cleaned.result.get() == "Clean text.")
+    #expect(ChatReasoningSupport.rejectsOff(url: goodURL, model: goodModel, defaults: defaults))
+  }
+
+  /// An answer that came as one JSON body was not streamed, so it has no first token: the
+  /// moment the whole body arrived is not reported as one, in the report or in `[LLMNet]`.
+  @Test func onePieceAnswerHasNoFirstTokenTime() async throws {
+    let reply =
+      #"{"choices":[{"index":0,"message":{"role":"assistant","content":"Clean text."},"finish_reason":"stop"}]}"#
+    let wire = try LocalWireServer(mode: .http(responseBody: Data(reply.utf8)))
+    let port = try await wire.start()
+    defer { wire.stop() }
+    let url = try #require(URL(string: "http://127.0.0.1:\(port)/v1/chat/completions"))
+    let sink = Sink()
+
+    let streamed = await Self.client(sink).completeStreamedChat(
+      to: url, body: Self.request(), deadlines: Self.deadlines()
+    )
+
+    #expect(try streamed.result.get() == "Clean text.")
+    #expect(streamed.report.firstToken == nil)
+    #expect(streamed.report.requestFirstToken == nil)
+    #expect(!streamed.report.hedged)
+    let metrics = try #require(await sink.wait(count: 1).first)
+    #expect(metrics.kind == .stream)
+    #expect(metrics.ttfb != nil)
+    #expect(metrics.ttft == nil)
+    #expect(metrics.logLine().contains(" ttftMs=- "))
+  }
+
+  /// The hedge delay is learned from streamed first tokens only. Eight one-piece answers
+  /// leave it at the fallback; eight streamed ones from the same kind of server move it.
+  @Test func onePieceAnswersDoNotTrainTheHedgeDelay() async throws {
+    let reply =
+      #"{"choices":[{"index":0,"message":{"role":"assistant","content":"Clean text."},"finish_reason":"stop"}]}"#
+    let provider = OpenRouterLLMProvider(
+      client: Self.client(), routingPrefProvider: { "auto" }
+    )
+    func cleanups(_ url: URL, model: String) async throws -> [StreamedCleanup] {
+      var answers: [StreamedCleanup] = []
+      for _ in 0..<ChatFirstTokenBudget.minimumSamples {
+        let answer = await provider.processStreamed(
+          text: "tidy this up", userPrompt: "",
+          settings: LLMSettings(endpoint: url, model: model),
+          dictation: DictationCleanupRequest(transcriptWords: 3)
+        )
+        #expect(try answer.result.get() == "Clean text.")
+        answers.append(answer)
+      }
+      return answers
+    }
+
+    let (plain, plainURL) = try await Self.server(.stream([.send(reply), .end]))
+    defer { plain.stop() }
+    let plainModel = "vendor/one-piece-\(UUID().uuidString)"
+    let onePiece = try await cleanups(plainURL, model: plainModel)
+    #expect(onePiece.allSatisfy { $0.report?.firstToken == nil })
+    #expect(ChatFirstTokenBudget.hedgeDelay(url: plainURL, model: plainModel)
+      == ChatFirstTokenBudget.fallback)
+
+    let (stream, streamURL) = try await Self.server(.stream(Self.answer))
+    defer { stream.stop() }
+    let streamModel = "vendor/streamed-\(UUID().uuidString)"
+    let streamed = try await cleanups(streamURL, model: streamModel)
+    #expect(streamed.allSatisfy { $0.report?.firstToken != nil })
+    #expect(ChatFirstTokenBudget.hedgeDelay(url: streamURL, model: streamModel)
+      < ChatFirstTokenBudget.fallback)
+  }
+
   /// A request that is not streamed has no first token to report.
   @Test func nonStreamedRequestHasNoFirstTokenTime() async throws {
     let reply = #"{"choices":[{"index":0,"message":{"role":"assistant","content":"Clean text."}}]}"#

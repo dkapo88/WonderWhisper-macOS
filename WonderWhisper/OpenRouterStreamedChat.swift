@@ -17,7 +17,8 @@ struct ChatStreamDeadlines: Sendable, Equatable {
 
 /// What a streamed chat request did, in durations and flags only.
 struct ChatStreamReport: Sendable, Equatable {
-  /// First request sent to the kept answer's first content token.
+  /// First request sent to the kept answer's first content token. Nil when no token was
+  /// streamed, which includes an answer that came as one JSON body.
   var firstToken: TimeInterval?
   /// When the second request started, from the first one; nil when there was none.
   var hedgeStartedAfter: TimeInterval?
@@ -293,8 +294,9 @@ extension OpenRouterHTTPClient {
         }
       }
       if !ended, !isEventStream, let answer = try OpenRouterStreamParser.plainAnswer(in: plainBody) {
-        // Whole or not at all: this only decodes when the body arrived complete.
-        add(answer.text)
+        // Whole or not at all: this only decodes when the body arrived complete. Nothing was
+        // streamed, so there is no first token: the answer's arrival is not noted as one.
+        text = answer.text
         end(reason: answer.finishReason)
       }
       if !ended { throw OpenRouterStreamParser.StreamError.endedEarly }
