@@ -111,6 +111,39 @@ struct DictationStageTimingsTests {
     #expect(abs(try #require(missingStage.unaccounted) - 0.600) < 0.000_001)
   }
 
+  /// Only a paste that was sent is called `pasteIssued`; the other insertion results have
+  /// their own outcome.
+  @Test func pasteOutcomeSeparatesAPasteFromABlockedUntrustedOrSkippedOne() {
+    let sent: [DictationPasteMethod] = [.firstResponder, .axValue, .axMenu, .appleScript, .cgEvent]
+    for method in sent {
+      #expect(method.issuedPaste, "\(method)")
+      #expect(method.outcome == "pasteIssued", "\(method)")
+    }
+    let notSent: [(DictationPasteMethod, String)] = [
+      (.qaGuard, "pasteBlocked"), (.notTrusted, "pasteUntrusted"), (.none, "pasteSkipped")
+    ]
+    for (method, outcome) in notSent {
+      #expect(!method.issuedPaste, "\(method)")
+      #expect(method.outcome == outcome, "\(method)")
+    }
+  }
+
+  /// A dictation whose paste was not sent keeps its insertion time and method on the line, with
+  /// no paste-issued span and nothing counted as unaccounted.
+  @Test func blockedPasteLineHasNoPasteIssuedSpan() {
+    var blocked = completeTimeline()
+    blocked.pasteMethod = .qaGuard
+    blocked.outcome = DictationPasteMethod.qaGuard.outcome
+    blocked.pasteIssued = nil
+
+    let line = blocked.logLine()
+    #expect(line.contains(" outcome=pasteBlocked "))
+    for field in ["pasteMs=44", "pasteMethod=qaGuard", "keyUpToPasteIssuedMs=-", "unaccountedMs=-"] {
+      #expect(line.contains(field), "\(field) missing from \(line)")
+    }
+    #expect(!line.contains("outcome=pasteIssued"))
+  }
+
   @Test func unaccountedNeedsBothEndsOfTheTimeline() {
     var noPaste = completeTimeline()
     noPaste.pasteIssued = nil

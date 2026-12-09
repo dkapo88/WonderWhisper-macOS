@@ -14,10 +14,18 @@ struct DictationReplayHarness {
   final class ScriptedClock: @unchecked Sendable {
     private let lock = NSLock()
     private var value: TimeInterval
+    private var readCount = 0
 
     init(start: TimeInterval = 5_000) { value = start }
 
-    var now: TimeInterval { lock.withLock { value } }
+    var now: TimeInterval {
+      lock.withLock {
+        readCount += 1
+        return value
+      }
+    }
+    /// How many times the clock has been read: a rise shows the controller has begun a step.
+    var reads: Int { lock.withLock { readCount } }
     func advance(_ seconds: TimeInterval) { lock.withLock { value += seconds } }
   }
 

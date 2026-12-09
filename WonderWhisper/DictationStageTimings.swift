@@ -76,6 +76,25 @@ enum DictationPasteMethod: String, Sendable {
   case notTrusted
   /// A QA build refused to paste outside its designated target app.
   case qaGuard
+
+  /// Whether a paste was sent to the target app. Only then does the dictation have a
+  /// paste-issued time.
+  var issuedPaste: Bool {
+    switch self {
+    case .none, .notTrusted, .qaGuard: return false
+    case .firstResponder, .axValue, .axMenu, .appleScript, .cgEvent: return true
+    }
+  }
+
+  /// The `[Timing]` outcome of a dictation that reached the insertion step.
+  var outcome: String {
+    switch self {
+    case .none: return "pasteSkipped"
+    case .notTrusted: return "pasteUntrusted"
+    case .qaGuard: return "pasteBlocked"
+    case .firstResponder, .axValue, .axMenu, .appleScript, .cgEvent: return "pasteIssued"
+    }
+  }
 }
 
 /// Per-dictation stage timeline, logged as one `[Timing]` line when the dictation ends.
@@ -95,6 +114,7 @@ struct DictationStageTimings: Sendable, Equatable {
   /// and the hops from the hotkey callback.
   var stopEntered: TimeInterval?
   var captureStopped: TimeInterval?
+  /// Set only when a paste was sent (`DictationPasteMethod.issuedPaste`).
   var pasteIssued: TimeInterval?
   // Stage durations, seconds, in pipeline order.
   var releaseTail: TimeInterval?
@@ -142,7 +162,7 @@ struct DictationStageTimings: Sendable, Equatable {
     return total - stopToPasteStages.reduce(0) { $0 + ($1 ?? 0) }
   }
 
-  /// `[Timing] session=3 engine=parakeet-local outcome=pasted audioMs=3120 ...`
+  /// `[Timing] session=3 engine=parakeet-local outcome=pasteIssued audioMs=3120 ...`
   func logLine() -> String {
     var fields: [(String, String)] = [
       ("session", "\(session)"),

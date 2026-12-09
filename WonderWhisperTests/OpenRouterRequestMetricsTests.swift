@@ -80,7 +80,7 @@ struct OpenRouterRequestMetricsTests {
     )
     #expect(metrics.connectionReused == false)
     #expect(metrics.logLine() == "[LLMNet] kind=chat route=openrouter status=200 proto=h2 "
-      + "reused=0 transactions=1 dnsMs=12 tcpMs=30 tlsMs=45 requestMs=2 ttftMs=380 totalMs=640")
+      + "reused=0 transactions=1 dnsMs=12 tcpMs=30 tlsMs=45 requestMs=2 ttfbMs=380 totalMs=640")
   }
 
   @Test func reusedConnectionHasNoSetupPhases() {
@@ -93,7 +93,7 @@ struct OpenRouterRequestMetricsTests {
     )
     #expect(metrics.dns == nil && metrics.tcp == nil && metrics.tls == nil)
     #expect(metrics.logLine() == "[LLMNet] kind=stream route=vercel status=200 proto=h2 "
-      + "reused=1 transactions=1 dnsMs=- tcpMs=- tlsMs=- requestMs=2 ttftMs=380 totalMs=410")
+      + "reused=1 transactions=1 dnsMs=- tcpMs=- tlsMs=- requestMs=2 ttfbMs=380 totalMs=410")
   }
 
   @Test func requestThatNeverConnectedStillReportsItsTotal() {
@@ -101,7 +101,23 @@ struct OpenRouterRequestMetricsTests {
       kind: .chat, route: "custom", transaction: nil, transactions: 0, total: 1.5
     )
     #expect(metrics.logLine() == "[LLMNet] kind=chat route=custom status=- proto=- reused=- "
-      + "transactions=0 dnsMs=- tcpMs=- tlsMs=- requestMs=- ttftMs=- totalMs=1500")
+      + "transactions=0 dnsMs=- tcpMs=- tlsMs=- requestMs=- ttfbMs=- totalMs=1500")
+  }
+
+  /// The first response byte is HTTP time to first byte. `ttftMs` stays free for the first
+  /// generated token, which a streamed answer can deliver later.
+  @Test func firstResponseByteIsReportedAsTimeToFirstByte() throws {
+    let metrics = OpenRouterRequestMetrics(
+      kind: .stream,
+      route: "openrouter",
+      transaction: Self.transaction(at: Date(timeIntervalSince1970: 1_000), reused: true),
+      transactions: 1,
+      total: 0.410
+    )
+    #expect(abs(try #require(metrics.ttfb) - 0.380) < 0.000_001)
+    let line = metrics.logLine()
+    #expect(line.contains(" ttfbMs=380 "))
+    #expect(!line.lowercased().contains("ttft"))
   }
 
   @Test func routeNamesTheGatewayClassNeverTheHost() throws {
@@ -145,7 +161,7 @@ struct OpenRouterRequestMetricsTests {
     #expect(try #require(metrics.tcp) >= 0)
     #expect(metrics.tls == nil)
     #expect(try #require(metrics.request) >= 0)
-    let firstByte = try #require(metrics.ttft)
+    let firstByte = try #require(metrics.ttfb)
     #expect(firstByte >= 0 && firstByte <= metrics.total)
     Self.expectNoRequestDetails(in: metrics.logLine(), port: port)
     #expect(sink.all.count == 1)
@@ -184,7 +200,7 @@ struct OpenRouterRequestMetricsTests {
     let metrics = try #require(await sink.first())
     #expect(metrics.kind == .stream)
     #expect(metrics.status == 200)
-    #expect(try #require(metrics.ttft) >= 0)
+    #expect(try #require(metrics.ttfb) >= 0)
     Self.expectNoRequestDetails(in: metrics.logLine(), port: port)
   }
 
@@ -203,6 +219,9 @@ struct OpenRouterRequestMetricsTests {
 
     let metrics = try #require(await sink.first())
     #expect(metrics.status == 503)
+    // An error response has a first byte too, which is why the field is not called first token.
+    #expect(try #require(metrics.ttfb) >= 0)
+    #expect(metrics.logLine().contains(" ttfbMs="))
     #expect(!metrics.logLine().contains("overloaded"))
   }
 }

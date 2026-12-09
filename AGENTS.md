@@ -32,11 +32,21 @@ and active field read after transcription, plus building the prompt), `screenCon
 key-up to paste issued minus every stage above, so a stall no stage measures is visible. A new
 stage on that path must be added to `DictationStageTimings.stopToPasteStages`.
 
+`outcome=pasteIssued` means a paste was sent. An insertion that sent none has its own outcome
+(`pasteBlocked` for the QA guard, `pasteUntrusted` when Accessibility is not trusted,
+`pasteSkipped` for empty output) and no paste-issued time, so `keyUpToPasteIssuedMs` and
+`unaccountedMs` read `-` while `pasteMs` and `pasteMethod` are still logged. A cancel during the
+release tail records `releaseTailMs` itself before it logs `outcome=cancelled`; the stop it
+interrupted writes its tail only while its own session is still the current one
+(`sessionEpoch`), never into a newer session.
+
 Each chat request (`OpenRouterHTTPClient.postChat` and `streamChat`) also logs one `[LLMNet]` line
 (`OpenRouterRequestMetrics`, from `URLSessionTaskMetrics` through a per-task delegate that only
-reads timings): `dnsMs`, `tcpMs`, `tlsMs`, `requestMs`, `ttftMs` (request start to first response
-byte), `totalMs`, `reused`, protocol, status and the gateway class (`openrouter`, `vercel`,
-`local`, `custom`). It never carries the URL, host, headers, key or any text.
+reads timings): `dnsMs`, `tcpMs`, `tlsMs`, `requestMs`, `ttfbMs` (HTTP time to first byte: request
+start to first response byte, which an error response has too), `totalMs`, `reused`, protocol,
+status and the gateway class (`openrouter`, `vercel`, `local`, `custom`). It never carries the
+URL, host, headers, key or any text. `ttftMs` is reserved for the first generated token of a
+streamed answer and is not logged yet.
 
 A hotkey dictation is a `DictationSessionMachine` session (starting, recording, stopping): the
 hotkey's prompt and ASR/LLM settings are resolved synchronously into a `DictationConfiguration`

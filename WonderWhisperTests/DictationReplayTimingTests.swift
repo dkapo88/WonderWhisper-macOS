@@ -262,6 +262,86 @@ struct DictationReplayTimingTests {
     #expect(timings.unaccounted == nil)
   }
 
+  /// An insertion that was blocked or could not be sent is not reported as a paste: it has its
+  /// own outcome and no paste-issued time, while the time spent trying is still on the line.
+  @Test(arguments: [DictationPasteMethod.qaGuard, .notTrusted])
+  func insertionThatSendsNoPasteIsNotReportedAsOne(_ method: DictationPasteMethod) async throws {
+    var script = Harness.Script()
+    script.transcript = "plain words"
+    script.delays.asr = 0.100
+    script.delays.paste = 0.035
+    script.pasteMethod = method
+    let harness = try await Harness.make(script, pace: .scripted(Harness.ScriptedClock()))
+    defer { harness.cleanUp() }
+
+    let run = await harness.dictate()
+
+    #expect(run.state == .idle)
+    let timings = try #require(run.timings)
+    #expect(timings.outcome == (method == .qaGuard ? "pasteBlocked" : "pasteUntrusted"))
+    #expect(timings.pasteMethod == method)
+    #expect(Self.milliseconds(timings.paste) == 35)
+    #expect(timings.pasteIssued == nil)
+    #expect(timings.unaccounted == nil)
+    let line = timings.logLine()
+    for field in ["pasteMs=35", "pasteMethod=\(method.rawValue)", "keyUpToPasteIssuedMs=-",
+                  "unaccountedMs=-", "asrMs=100"] {
+      #expect(line.contains(field), "\(field) missing from \(line)")
+    }
+    #expect(!line.contains("outcome=pasteIssued"))
+  }
+
+  /// A cancel during the release tail ends that session with the tail's own length on its
+  /// line. The stop it interrupted resumes later, and by then the next session may have begun:
+  /// it must not write its tail there.
+  @Test func cancelledReleaseTailIsTimedOnItsOwnSessionOnly() async throws {
+    var script = Harness.Script()
+    // Long enough that only the cancel ends the tail.
+    script.releaseTail = 30
+    let clock = Harness.ScriptedClock()
+    let harness = try await Harness.make(script, pace: .scripted(clock))
+    defer { harness.cleanUp() }
+    let controller = harness.controller
+
+    for round in 1...10 {
+      await controller.toggle(userPrompt: "")
+      let readsBeforeStop = clock.reads
+      let stop = Task { await controller.finish(userPrompt: "") }
+      // The stop reads the clock as it begins and first suspends inside the tail, so once a
+      // read shows up, the next call into the controller finds the tail in progress.
+      let deadline = Date().addingTimeInterval(20)
+      while clock.reads == readsBeforeStop, Date() < deadline {
+        try await Task.sleep(nanoseconds: 1_000_000)
+      }
+      try #require(clock.reads > readsBeforeStop, "round \(round): the stop never began")
+      #expect(await controller.currentState() == .recording)
+
+      clock.advance(0.080)
+      await controller.cancel()
+      let cancelled = try #require(harness.reports.stageTimings.last)
+      #expect(cancelled.outcome == "cancelled", "round \(round)")
+      #expect(Self.milliseconds(cancelled.releaseTail) == 80, "round \(round)")
+      #expect(cancelled.captureStopped == nil && cancelled.pasteIssued == nil, "round \(round)")
+
+      // The next session starts while the interrupted stop may still be unwinding. It never
+      // has a tail of its own, so any tail time on its line came from the old session.
+      clock.advance(4)
+      await controller.toggle(userPrompt: "")
+      await stop.value
+      await controller.cancel()
+      let next = try #require(harness.reports.stageTimings.last)
+      #expect(next.session == cancelled.session + 1, "round \(round)")
+      #expect(next.outcome == "cancelled", "round \(round)")
+      #expect(next.releaseTail == nil, "round \(round)")
+      #expect(next.logLine().contains("releaseTailMs=-"), "round \(round)")
+    }
+
+    #expect(harness.reports.stageTimings.count == 20)
+    #expect(harness.inserter.inserted.isEmpty)
+    #expect(harness.recorder.recordedFiles.isEmpty)
+    #expect(await controller.currentState() == .idle)
+  }
+
   /// The replay touches only its scratch folder and its stubbed endpoint.
   @Test func replayStaysOfflineAndInsideTheTemporaryFolder() async throws {
     var script = Harness.Script()

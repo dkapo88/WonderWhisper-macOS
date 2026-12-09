@@ -41,9 +41,10 @@ struct OpenRouterRequestMetrics: Sendable, Equatable {
   var tls: TimeInterval?
   /// Sending the request: first to last byte written.
   var request: TimeInterval?
-  /// Request start to the first response byte. On a streamed answer the first token arrives
-  /// with or just after it.
-  var ttft: TimeInterval?
+  /// HTTP time to first byte: request start to the first response byte. It is not the first
+  /// generated token: an error response has one too, and a streamed answer's first token can
+  /// arrive later. `ttftMs` is kept free for that.
+  var ttfb: TimeInterval?
   /// The whole task, from creation to completion.
   var total: TimeInterval
 
@@ -62,7 +63,7 @@ struct OpenRouterRequestMetrics: Sendable, Equatable {
     )
     tls = Self.span(transaction.secureConnectionStart, transaction.secureConnectionEnd)
     request = Self.span(transaction.requestStart, transaction.requestEnd)
-    ttft = Self.span(transaction.requestStart, transaction.responseStart)
+    ttfb = Self.span(transaction.requestStart, transaction.responseStart)
   }
 
   /// The last exchange describes the connection the answer came over. `taskStatus` is the
@@ -117,7 +118,7 @@ struct OpenRouterRequestMetrics: Sendable, Equatable {
       ("tcpMs", Self.ms(tcp)),
       ("tlsMs", Self.ms(tls)),
       ("requestMs", Self.ms(request)),
-      ("ttftMs", Self.ms(ttft)),
+      ("ttfbMs", Self.ms(ttfb)),
       ("totalMs", Self.ms(total))
     ]
     return "[LLMNet] " + fields.map { "\($0.0)=\($0.1)" }.joined(separator: " ")

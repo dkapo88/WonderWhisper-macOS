@@ -132,6 +132,8 @@ actor DictationController {
     static let digitalSilenceNoticeSeconds: TimeInterval = 0.4
     private let releaseTail: TimeInterval
     private var releaseTailTask: Task<Void, Error>?
+    /// When the release tail in progress began; nil once its length is recorded.
+    private var releaseTailStartedAt: TimeInterval?
     /// Set while a stop is finishing, so repeated stop requests finalise once.
     private var stopInProgress = false
     /// Bumped by every start and cancel; a stop that resumes into a newer epoch does nothing.
@@ -816,10 +818,12 @@ actor DictationController {
                 )
             }
             let pasteEnd = now()
-            stageTimings?.pasteIssued = pasteEnd
             stageTimings?.paste = pasteEnd - pasteStart
             stageTimings?.pasteMethod = pasteMethod
-            stageTimings?.outcome = "pasteIssued"
+            // A blocked, untrusted or skipped insertion is not a paste: it gets its own outcome
+            // and no paste-issued time, so it never counts as a stop-to-paste measurement.
+            stageTimings?.outcome = pasteMethod.outcome
+            if pasteMethod.issuedPaste { stageTimings?.pasteIssued = pasteEnd }
             os_signpost(.end, log: spLog, name: "HW.insert.total", signpostID: pipeId)
             // Not awaited: Idle reaches the bar only via a later status poll, so this lands first.
             if let onInserted, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1022,8 +1026,10 @@ actor DictationController {
     /// (`DictationReleaseTail`: 200 ms, up to 600 ms while speech continues); otherwise it is fixed.
     private func recordReleaseTail() async -> Bool {
         let epoch = sessionEpoch
-        let tailStart = now()
-        defer { stageTimings?.releaseTail = now() - tailStart }
+        releaseTailStartedAt = now()
+        // A cancel ends the session during the tail and records the tail itself. By the time
+        // this resumes, a newer session may own the timings, so a stale tail writes nothing.
+        defer { if epoch == sessionEpoch { noteReleaseTailEnded() } }
         if releaseTail > 0 {
             let nanoseconds = UInt64(releaseTail * 1_000_000_000)
             let frames = releaseTail == Self.defaultReleaseTail ? recorder.releaseTailFrames : nil
@@ -1062,6 +1068,13 @@ actor DictationController {
         let entered = now()
         stageTimings?.keyUp = trigger?.keyEvent ?? trigger?.callback ?? entered
         stageTimings?.stopEntered = entered
+    }
+
+    /// Records the length of the release tail in progress, once, for the session it belongs to.
+    private func noteReleaseTailEnded() {
+        guard let startedAt = releaseTailStartedAt else { return }
+        releaseTailStartedAt = nil
+        stageTimings?.releaseTail = now() - startedAt
     }
 
     /// Marks the capture as stopped, then runs the caller's capture-stopped callback and times it.
@@ -1216,6 +1229,9 @@ actor DictationController {
         // Cancel only applies to active recording; do not emit any output or history
         guard state == .recording else { return }
         // Ends a release tail in progress too: its stop resumes into a newer epoch and returns.
+        // The tail is timed here, before the line below is logged, because that stop no longer
+        // owns this session's timings when it resumes.
+        noteReleaseTailEnded()
         sessionEpoch += 1
         releaseTailTask?.cancel()
         releaseTailTask = nil
