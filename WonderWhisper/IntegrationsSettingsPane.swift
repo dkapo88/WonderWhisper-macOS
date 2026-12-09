@@ -1,39 +1,26 @@
 import SwiftUI
 
-/// Settings → Integrations: Beeper and the MCP server, one at a time.
+/// Settings → Integrations: Beeper and the MCP server, one at a time, switched by the tab bar at
+/// the top. The whole pane sits on the page surface like every other Settings page, so the tab
+/// bar reads as part of the page rather than a band above it.
 struct IntegrationsSettingsPane: View {
   @ObservedObject var vm: DictationViewModel
-  @ObservedObject var router: SettingsRouter
+  @Binding var selection: SettingsTab.Integration
+  /// The MCP server shown on its tab; tests pass a made-up one.
+  var mcpController: MCPServerController = .shared
 
   var body: some View {
     VStack(spacing: 0) {
-      Picker("Integration", selection: $router.selectedIntegration) {
-        ForEach(SettingsTab.Integration.allCases) { integration in
-          Text(integration.title).tag(integration)
-        }
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .fixedSize()
-      .padding(.top, DesignTokens.Spacing.medium)
-      .accessibilityLabel("Integration")
+      IntegrationsTabBar(selection: $selection)
+        .padding(.top, DesignTokens.Spacing.small)
 
-      // Beeper is experimental, so the explanation is shown once above it.
-      if router.selectedIntegration.isExperimental {
-        Text(ExperimentalBadge.explanation)
-          .settingsFootnote()
-          .multilineTextAlignment(.center)
-          .padding(.top, DesignTokens.Spacing.xSmall)
-          .padding(.horizontal, DesignTokens.Spacing.medium)
-      }
-
-      switch router.selectedIntegration {
+      switch selection {
       case .beeper:
         BeeperSettingsForm(vm: vm)
       case .mcp:
-        MCPServerSettingsForm(controller: .shared)
+        MCPServerSettingsForm(controller: mcpController)
       }
     }
-    .background(Color(nsColor: .windowBackgroundColor))
+    .background(DesignTokens.Palette.windowBackground)
   }
 }

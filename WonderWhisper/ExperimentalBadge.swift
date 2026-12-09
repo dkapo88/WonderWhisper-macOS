@@ -14,14 +14,19 @@ struct ExperimentalBadge: View {
   }
 }
 
-/// A section or row title followed by the experimental badge.
+/// A section or row title followed by the experimental badge and, when given, an info button
+/// holding the longer explanation (one click away instead of a footnote on the page).
 struct ExperimentalTitle: View {
   let title: String
+  var info: String?
 
   var body: some View {
     HStack(spacing: DesignTokens.Spacing.xSmall) {
       Text(title)
       ExperimentalBadge()
+      if let info {
+        InfoButton(title, message: info)
+      }
     }
   }
 }

@@ -72,9 +72,8 @@ struct UIRenderSnapshotTests {
       try await render(view, size: settingsSize, to: directory, name: name)
     }
     for integration in SettingsTab.Integration.allCases {
-      router.selectedIntegration = integration
       try await render(
-        AnyView(IntegrationsSettingsPane(vm: vm, router: router)),
+        AnyView(IntegrationsSettingsPane(vm: vm, selection: .constant(integration))),
         size: settingsSize,
         to: directory,
         name: "settings-7-integrations-\(integration.rawValue)"

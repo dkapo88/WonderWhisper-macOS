@@ -78,6 +78,7 @@ grouped `Form` draws Settings cards; `CardSurface` draws them everywhere else.
 | `CardSurface` / `.cardSurface()` | `CardSurface.swift` | A card outside a `Form` |
 | `SectionHeader` | `CardSurface.swift` | A section title outside a `Form` |
 | `PillChip` | `PillChip.swift` | One key fact (key, date, app), optionally a button |
+| `IntegrationsTabBar` | `IntegrationsTabBar.swift` | Sub-pages of one Settings page (Integrations: Beeper / MCP server): equal tabs on a quiet track, selection a lighter tone with semibold text, never the accent |
 | `EmptyStateView` | `EmptyStateView.swift` | Symbol, short title, at most one line, optional action |
 | `SidebarItem` / `.sidebarSurface()` | `SidebarItem.swift` | A row in the main window or Settings sidebar, and the black sidebar list under it |
 | `.neutralListSelection()` / `.neutralRowBackground(isSelected:)` | `NeutralSelection.swift` | Neutral selection for any selectable `List`: the list keeps native selection, rows draw the tone |
