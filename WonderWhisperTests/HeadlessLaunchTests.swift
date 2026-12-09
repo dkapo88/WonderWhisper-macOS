@@ -19,6 +19,8 @@ struct HeadlessLaunchTests {
     #expect(AppConfig.runsHeadless)
     #expect(NSApp.activationPolicy() == .prohibited)
     #expect(!NSApp.isActive)
-    #expect(NSApp.windows.allSatisfy { !$0.isVisible })
+    // Click tests and renders order in borderless stage windows far off every display while
+    // they run (in parallel with this test); only a window on a screen could reach the user.
+    #expect(NSApp.windows.allSatisfy { !$0.isVisible || $0.screen == nil })
   }
 }
