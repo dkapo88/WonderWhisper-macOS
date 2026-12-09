@@ -5,6 +5,22 @@
     <description>Most recent updates to WonderWhisper</description>
     <language>en</language>
     <item>
+      <title>2026-12-09.1</title>
+      <pubDate>Wed, 09 Dec 2026 09:15:24 +0000</pubDate>
+      <sparkle:version>2026120901</sparkle:version>
+      <sparkle:shortVersionString>2026-12-09.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul>
+<li>Fixed iCloud record sync so synced history and meeting records publish under the date read with them.</li>
+<li>Soniox v6 dictation and meetings now receive general context for better transcription accuracy.</li>
+<li>Added public MCP server access for cloud agents via Tailscale Funnel (with access logging and request gating).</li>
+<li>Added update availability status and a Check for Updates button in the main sidebar footer.</li>
+<li>Aligned the Settings &gt; Integrations header and tab bar with the redesigned Settings window.</li>
+<li>Updated the Sparkle update feed and release pipeline for the Smash-Dash repository.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/Smash-Dash/WonderWhisper-macOS/releases/download/2026-12-09.1/WonderWhisper-2026-12-09.1.dmg" sparkle:edSignature="jTAO6nHxrihNY0lBRB/6zYKcZFIwon/+gIrzCfrdOEnnlaJVEgv4bv4mgqmALDsqEc6MSB12yNeY1oLJLVQFCA==" length="29337410" type="application/octet-stream" />
+    </item>
+    <item>
       <title>2026-12-08.7</title>
       <pubDate>Tue, 08 Dec 2026 12:38:49 +0000</pubDate>
       <sparkle:version>2026120807</sparkle:version>
