@@ -58,7 +58,9 @@ final class UpdateAvailability: ObservableObject {
     case .updateAvailable:
       driver.showUpdate()
     case .idle, .upToDate, .unavailable:
+      // Feedback from an earlier check ends here, with its reset timer, so it can never stay up.
       clearFeedback()
+      status = .idle
       // Sparkle is already mid-check or showing its own window: bring that forward instead of
       // starting a check it would ignore.
       guard driver.canCheck else {

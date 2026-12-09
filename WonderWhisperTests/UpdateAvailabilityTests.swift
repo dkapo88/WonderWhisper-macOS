@@ -114,6 +114,40 @@ struct UpdateAvailabilityTests {
     #expect(updates.status == .idle)
   }
 
+  /// QA on #153: a click while Sparkle ran a silent check cancelled the feedback's reset and
+  /// left "up to date" (or the warning) showing for good.
+  @Test(arguments: [false, true])
+  func clickWhileSparkleIsBusyNeverLeavesFeedbackStuck(failed: Bool) async throws {
+    let (updates, driver) = make(feedback: .milliseconds(50))
+    updates.performPrimaryAction()
+    if failed {
+      updates.handle(.cycleFinished(failed: true))
+    } else {
+      updates.handle(.notFound)
+    }
+    #expect(updates.status == (failed ? .unavailable : .upToDate))
+
+    // A scheduled check starts; Sparkle reports it cannot start another.
+    driver.canCheck = false
+    updates.performPrimaryAction()
+    #expect(updates.status == .idle, "the click clears the earlier feedback at once")
+    #expect(driver.shownUpdates == 1)
+    #expect(driver.backgroundChecks == 1)
+
+    // Well past the feedback duration, nothing brings it back.
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(updates.status == .idle)
+
+    // The silent check's answer arrives: it stays silent, and the next click checks again.
+    updates.handle(.notFound)
+    updates.handle(.cycleFinished(failed: false))
+    #expect(updates.status == .idle)
+    driver.canCheck = true
+    updates.performPrimaryAction()
+    #expect(updates.status == .checking)
+    #expect(driver.backgroundChecks == 2)
+  }
+
   @Test func sparkleBridgeOptsScheduledChecksIntoGentleReminders() {
     let bridge = SparkleUpdateBridge()
     #expect(bridge.supportsGentleScheduledUpdateReminders)
