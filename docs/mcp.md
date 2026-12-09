@@ -161,8 +161,11 @@ How it works:
   limit; if the route is still there, the quit stops and an alert explains why (Keep Running,
   or Quit Anyway). A public route that forwards to the MCP port next to other services (for
   example `--set-path=/mcp` beside another app) is never removed by the app, since `off` would
-  remove the rest too: Settings says so, and the app keeps the port and stops a quit the same
-  way until you remove it in Tailscale. A quit that can't finish checking for such routes in
+  remove the rest too; nor is another process's foreground `tailscale funnel` to the port.
+  Settings says so, and until you remove it in Tailscale the app keeps the port but refuses
+  every request (a raw TCP forward carries no Funnel header, so its requests would look
+  local), and stops a quit the same way. A port kept only for a route being removed also
+  refuses every request. A quit that can't finish checking for such routes in
   time also asks first. Status checks run `tailscale status --json` and
   `tailscale funnel status --json`, with no shell. If port 443 on your tailnet name serves
   something else, the app says so and changes nothing.

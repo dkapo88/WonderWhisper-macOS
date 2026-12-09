@@ -104,9 +104,10 @@ enum MCPFunnelState: Equatable, Sendable {
   /// Port 443 on this Mac's tailnet name already serves something else, which the app leaves
   /// alone.
   case conflict(hostname: String)
-  /// A public Funnel route forwards to the MCP port alongside other services. Removing it would
-  /// remove those too, so the app leaves it, but treats the port as still reachable.
-  case mixed(hostname: String)
+  /// A public Funnel route the app can't remove forwards to the MCP port: one shared with other
+  /// services (removing it would remove those too), or another process's foreground Funnel
+  /// (only that process can end it). The app leaves it, but treats the port as reachable.
+  case external(hostname: String)
 }
 
 enum MCPFunnelError: Error, Equatable, Sendable {
@@ -114,7 +115,7 @@ enum MCPFunnelError: Error, Equatable, Sendable {
   /// Funnel is not allowed for this tailnet or this Mac (an admin has to turn it on).
   case notEnabled
   case conflict(hostname: String)
-  case mixed(hostname: String)
+  case external(hostname: String)
   case commandFailed(String)
   case notConfirmed
   /// The listener went away (or public access was turned off) before Funnel launched.
@@ -130,10 +131,11 @@ enum MCPFunnelError: Error, Equatable, Sendable {
     case let .conflict(hostname):
       return "https://\(hostname) already serves something else. Turn that off in Tailscale "
         + "first; WonderWhisper won't replace it."
-    case let .mixed(hostname):
-      return "A Funnel route on https://\(hostname) forwards to the MCP server alongside other "
-        + "services. Remove it in Tailscale (see `tailscale funnel status`); WonderWhisper "
-        + "won't change the rest, and keeps the port meanwhile."
+    case let .external(hostname):
+      return "A Funnel route WonderWhisper didn't create on https://\(hostname) forwards to the "
+        + "MCP server (shared with other services, or another running `tailscale funnel`). "
+        + "Remove it in Tailscale (see `tailscale funnel status`); WonderWhisper keeps the port "
+        + "but refuses every MCP request meanwhile."
     case let .commandFailed(detail):
       return detail.isEmpty ? "The tailscale command failed." : detail
     case .notConfirmed:
@@ -198,7 +200,9 @@ struct MCPTailscaleFunnel: Sendable {
     ["funnel", "--https=\(httpsPort)", proxyTarget(port: port)]
   }
 
-  static let disableArguments = ["funnel", "--https=\(httpsPort)", "off"]
+  /// `--yes` skips Tailscale's prompt when several handlers are removed; the app only removes
+  /// a route whose handlers all point at the MCP port.
+  static let disableArguments = ["funnel", "--https=\(httpsPort)", "--yes", "off"]
   static let statusArguments = ["status", "--json"]
   static let serveStatusArguments = ["funnel", "status", "--json"]
 
@@ -228,8 +232,8 @@ struct MCPTailscaleFunnel: Sendable {
       return .failure(.unavailable(reason))
     case let .success(.conflict(hostname)):
       return .failure(.conflict(hostname: hostname))
-    case let .success(.mixed(hostname)):
-      return .failure(.mixed(hostname: hostname))
+    case let .success(.external(hostname)):
+      return .failure(.external(hostname: hostname))
     case .success(.on):
       let removal = await disable(port: port)
       routes?.note(removal: removal, port: port)
@@ -289,13 +293,20 @@ struct MCPTailscaleFunnel: Sendable {
   /// route the user set up for something else is never removed. When Tailscale's state can't
   /// be read, it fails rather than claim the route is gone.
   func disable(port: Int) async -> Result<Void, MCPFunnelError> {
-    switch await readState(port: port) {
+    var found = await readState(port: port)
+    // The app's own foreground route can outlive its process for a moment.
+    for _ in 0..<4 {
+      guard case .success(.external) = found else { break }
+      try? await Task.sleep(nanoseconds: 500_000_000)
+      found = await readState(port: port)
+    }
+    switch found {
     case .success(.on):
       break
     case .success(.off), .success(.conflict):
       return .success(())
-    case let .success(.mixed(hostname)):
-      return .failure(.mixed(hostname: hostname))
+    case let .success(.external(hostname)):
+      return .failure(.external(hostname: hostname))
     case let .success(.unavailable(reason)):
       return .failure(.unavailable(reason))
     case let .failure(error):
@@ -365,11 +376,20 @@ struct MCPTailscaleFunnel: Sendable {
     let proxies = handlers.values.map { ($0 as? [String: Any])?["Proxy"] as? String }
     let ours = !proxies.isEmpty && tcp?["TCPForward"] == nil
       && proxies.allSatisfy { pointsAtPort($0, port: port) }
-    if ours {
-      return funnelAllowed ? .on(hostname: hostname) : .off(hostname: hostname)
+    if ours && funnelAllowed {
+      return .on(hostname: hostname)
     }
-    if publicRouteReachesPort(config, port: port) {
-      return .mixed(hostname: hostname)
+    // Every other public entry is scanned before anything is called off. Routes of foreground
+    // Funnels (another `tailscale funnel` process, or the app's own while it runs) are kept
+    // under `Foreground`, one config per session.
+    let foreground = (config["Foreground"] as? [String: Any] ?? [:]).values
+      .compactMap { $0 as? [String: Any] }
+    if publicRouteReachesPort(config, port: port)
+        || foreground.contains(where: { publicRouteReachesPort($0, port: port) }) {
+      return .external(hostname: hostname)
+    }
+    if ours {
+      return .off(hostname: hostname)
     }
     if !handlers.isEmpty || tcp?["TCPForward"] != nil {
       return .conflict(hostname: hostname)

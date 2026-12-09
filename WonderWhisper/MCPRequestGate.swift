@@ -313,6 +313,7 @@ final class MCPRequestGate: @unchecked Sendable {
   private let lock = NSLock()
   private var policy: MCPHostPolicy
   private var allowsPublic = false
+  private var serves = true
   let authenticator: any MCPAuthenticating
   let limiter: MCPFailedAuthLimiter
   let publicLimiter: MCPFailedAuthLimiter
@@ -344,6 +345,14 @@ final class MCPRequestGate: @unchecked Sendable {
     set { lock.withLock { allowsPublic = newValue } }
   }
 
+  /// False refuses every request, local or public. Used while a listener is only kept to hold
+  /// its port, and while a route the app can't remove may forward to it: a raw TCP forward
+  /// carries no Funnel header, so its requests can't be told from local ones.
+  var servesRequests: Bool {
+    get { lock.withLock { serves } }
+    set { lock.withLock { serves = newValue } }
+  }
+
   static func isPublic(_ head: MCPHTTPRequestHead) -> Bool {
     !head.headerValues(funnelHeader).isEmpty
   }
@@ -356,6 +365,10 @@ final class MCPRequestGate: @unchecked Sendable {
     let isPublic = Self.isPublic(head)
     func refuse(_ response: MCPHTTPResponse, _ outcome: MCPAccessOutcome) -> MCPGateVerdict {
       MCPGateVerdict(refusal: response, outcome: outcome, isPublic: isPublic)
+    }
+    guard servesRequests else {
+      return refuse(.error(503, code: -32603, message: "The MCP server is unavailable"),
+                    .forbidden)
     }
     let policy = hostPolicy
     let hosts = head.headerValues("Host")

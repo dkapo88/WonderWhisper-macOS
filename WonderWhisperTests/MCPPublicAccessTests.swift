@@ -293,11 +293,21 @@ struct MCPPublicAccessTests {
     // The MCP port next to something else: still reachable, but not ours to remove.
     let mixed = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"},"/mcp":{"Proxy":"http://127.0.0.1:7373"}}}},"AllowFunnel":{"my-mac.tail1234.ts.net:443":true}}"#
     #expect(MCPTailscaleFunnel.state(serveConfig: mixed, hostname: host, port: 7373)
-      == .mixed(hostname: host))
+      == .external(hostname: host))
     // A public route to the MCP port on another Funnel port counts too.
     let otherPort = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}},"my-mac.tail1234.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7373"}}}},"AllowFunnel":{"my-mac.tail1234.ts.net:8443":true}}"#
     #expect(MCPTailscaleFunnel.state(serveConfig: otherPort, hostname: host, port: 7373)
-      == .mixed(hostname: host))
+      == .external(hostname: host))
+    // Another process's foreground Funnel to the MCP port: reachable, and not ours to end.
+    let foreground = #"{"Foreground":{"session-1":{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7373"}}}},"AllowFunnel":{"my-mac.tail1234.ts.net:443":true}}}}"#
+    #expect(MCPTailscaleFunnel.state(serveConfig: foreground, hostname: host, port: 7373)
+      == .external(hostname: host))
+    // A tailnet-only 443 route to the port doesn't hide a public 8443 one to it.
+    let serveOnlyAndPublic = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7373"}}},"my-mac.tail1234.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7373"}}}},"AllowFunnel":{"my-mac.tail1234.ts.net:8443":true}}"#
+    #expect(MCPTailscaleFunnel.state(serveConfig: serveOnlyAndPublic, hostname: host, port: 7373)
+      == .external(hostname: host))
+    // Removing several handlers would otherwise wait for a confirmation nobody can give.
+    #expect(MCPTailscaleFunnel.disableArguments.contains("--yes"))
     // Something else only: a conflict that leaves the MCP port alone.
     let other = #"{"Web":{"my-mac.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}},"AllowFunnel":{"my-mac.tail1234.ts.net:443":true}}"#
     #expect(MCPTailscaleFunnel.state(serveConfig: other, hostname: host, port: 7373)
@@ -337,6 +347,11 @@ struct MCPPublicAccessTests {
     // A public client cannot pass as local through a loopback Host: still public, still 401.
     let spoofed = gate.evaluate(.post(port: 7373, token: nil, isPublic: true))
     #expect(spoofed.isPublic)
+    // A gate that serves nothing refuses even a local request with the right token.
+    gate.servesRequests = false
+    #expect(gate.evaluate(.post(port: 7373, token: token)).refusal?.status == 503)
+    gate.servesRequests = true
+    #expect(gate.evaluate(.post(port: 7373, token: token)).refusal == nil)
     #expect(spoofed.refusal?.status == 401)
   }
 
@@ -452,8 +467,12 @@ struct MCPPublicAccessTests {
     _ = await server.post(#"{"jsonrpc":"2.0","id":3,"method":"made/up","params":{}}"#,
                           headers: [("MCP-Protocol-Version", "2025-11-25")])
 
+    // A request is logged as its connection ends, which can be just after the reply arrives.
+    for _ in 0..<1000 where log.entries.count < 4 {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
     let entries = log.entries
-    #expect(entries.count == 4)
+    try #require(entries.count == 4)
     let newestFirst = entries.map(\.summary)
     #expect(newestFirst == ["other", "tools/call other", "POST", "tools/call list_meetings"])
     #expect(entries.map(\.isPublic) == [false, true, false, false])
@@ -986,7 +1005,13 @@ struct MCPPublicAccessControllerTests {
     defer { cleanUp() }
     controller.routeRetryInterval = 0.05
     await start(controller)
-    fake.mixedRoutePort = controller.port
+    let port = controller.port
+    let token = try #require(controller.token)
+    let local = MCPRawHTTP.request(
+      port: port, headers: MCPTestServer.jsonHeaders + [("Authorization", "Bearer \(token)")],
+      body: MCPTestServer.initialize
+    )
+    fake.mixedRoutePort = port
     controller.refreshPublicAccess()
     await controller.waitForPublicAccessWork()
     guard case .failed = controller.publicAccess else {
@@ -995,6 +1020,15 @@ struct MCPPublicAccessControllerTests {
     }
     // The app never runs `off` on it: that would remove the other service too.
     #expect(!fake.calls.contains(MCPTailscaleFunnel.disableArguments))
+    // A raw TCP forward carries no Funnel header, so nothing is served while the route is there.
+    #expect(await MCPRawHTTP.exchange(port: port, raw: local)?.status == 503)
+    fake.mixedRoutePort = nil
+    controller.refreshPublicAccess()
+    await controller.waitForPublicAccessWork()
+    #expect(await MCPRawHTTP.exchange(port: port, raw: local)?.status == 200)
+    fake.mixedRoutePort = port
+    controller.refreshPublicAccess()
+    await controller.waitForPublicAccessWork()
 
     let stuck = try #require(controller.beginQuitShutdown(limit: 0.3))
     #expect(await stuck.value == false)
@@ -1016,7 +1050,11 @@ struct MCPPublicAccessControllerTests {
     let quitting = try #require(controller.beginQuitShutdown(limit: 0.2))
     #expect(await quitting.value == false)
     fake.statusDelay = 0
+
+    // The user keeps the app running: the controls must not stay stuck on that check.
+    controller.quitWasCancelled()
     await controller.waitForPublicAccessWork()
+    #expect(controller.publicAccess == .off)
   }
 
   @Test func aQuitNeverWaitsPastItsLimit() async throws {

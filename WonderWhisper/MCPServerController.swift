@@ -86,6 +86,11 @@ final class MCPServerController: ObservableObject {
   /// How long to wait before trying again to remove a persistent route Tailscale still reports.
   var routeRetryInterval: TimeInterval = 5
   private var funnelGeneration = 0
+  /// Whether Tailscale last reported a public route to the MCP port that the app can't remove.
+  /// The listener then refuses every request until the route is gone.
+  private var externalRoute = false {
+    didSet { gate?.servesRequests = !externalRoute }
+  }
   private var gate: MCPRequestGate?
   private var server: MCPHTTPServer?
   /// Listeners kept bound until the Funnel that forwarded to them has ended, so Funnel never
@@ -326,12 +331,14 @@ final class MCPServerController: ObservableObject {
       return {
         switch result {
         case let .success(session):
+          self.externalRoute = false
           self.finishTurningOn(session: session, port: port)
         case let .failure(error):
           self.allowPublicRequests(false)
           if case let .conflict(hostname) = error {
             self.publicAccess = .conflict(hostname: hostname)
-          } else if case .mixed = error {
+          } else if case .external = error {
+            self.externalRoute = true
             self.publicAccess = .failed(error.message)
           } else {
             self.publicAccess = .failed(error.message)
@@ -357,11 +364,13 @@ final class MCPServerController: ObservableObject {
       return {
         switch result {
         case .success:
+          self.externalRoute = false
           self.publicAccess = .off
         case .failure(.unavailable) where session != nil:
           // Our Funnel ended with its process, and start() leaves no persistent route.
           self.publicAccess = .off
         case let .failure(error):
+          if case .external = error { self.externalRoute = true }
           // Requests through Funnel still get 403: the app refuses them while this is off.
           self.publicAccess = .failed("Couldn't turn Funnel off: \(error.message) Public "
             + "requests are refused meanwhile.")
@@ -480,6 +489,13 @@ final class MCPServerController: ObservableObject {
     sessions.close().forEach { $0.stopNow() }
   }
 
+  /// After the user called a quit off: show Funnel's real state again. The quit dropped the
+  /// results of Tailscale work still running, so a check could otherwise look busy forever.
+  func quitWasCancelled() {
+    publicAccess = .unknown
+    if status == .running(port: port) { refreshPublicAccess() }
+  }
+
   /// Whether a Funnel process (running, or still being stopped) is alive.
   var hasRunningFunnel: Bool { sessions.hasRunning }
 
@@ -544,6 +560,11 @@ final class MCPServerController: ObservableObject {
       return
     }
     switch state {
+    case .unavailable: break
+    case .external: externalRoute = true
+    case .off, .conflict, .on: externalRoute = false
+    }
+    switch state {
     case let .unavailable(reason):
       allowPublicRequests(false)
       publicAccess = .unavailable(reason)
@@ -553,9 +574,9 @@ final class MCPServerController: ObservableObject {
     case let .conflict(hostname):
       allowPublicRequests(false)
       publicAccess = .conflict(hostname: hostname)
-    case let .mixed(hostname):
+    case let .external(hostname):
       allowPublicRequests(false)
-      publicAccess = .failed(MCPFunnelError.mixed(hostname: hostname).message)
+      publicAccess = .failed(MCPFunnelError.external(hostname: hostname).message)
     case .on:
       // A persistent route outlives the listener, so it is never trusted.
       turnOffPublicAccess()
@@ -586,6 +607,7 @@ final class MCPServerController: ObservableObject {
                               limiter: limiter, publicLimiter: publicLimiter,
                               rateLimiter: rateLimiter, publicRateLimiter: publicRateLimiter)
     gate.publicAccessAllowed = publicAccessAllowed
+    gate.servesRequests = !externalRoute
     let reader = MCPMeetingReader(rootDirectory: meetingsDirectory())
     let handler = MCPProtocolHandler(tools: MCPMeetingTools(reader: reader))
     generation += 1
@@ -614,6 +636,7 @@ final class MCPServerController: ObservableObject {
     // Includes Funnels a Turn Off is still ending.
     let ending = sessions.close()
     let old = server
+    let oldGate = gate
     server = nil
     gate = nil
     status = .stopped
@@ -627,7 +650,8 @@ final class MCPServerController: ObservableObject {
       return
     }
     // Also hold the port through queued Tailscale work and the removal of any persistent
-    // route to it: such a route never enters `sessions`.
+    // route to it: such a route never enters `sessions`. Held only, it serves nothing.
+    oldGate?.servesRequests = false
     retiringServers.append(old)
     Task { @MainActor [weak self] in
       for session in ending { await session.stop() }
@@ -789,7 +813,7 @@ final class MCPFunnelRouteTracker: @unchecked Sendable {
   /// Tailscale can't be read (not running, or the command timed out), what was known stays.
   func note(_ state: MCPFunnelState, port: Int) {
     switch state {
-    case .on, .mixed: lock.withLock { _ = suspected.insert(port) }
+    case .on, .external: lock.withLock { _ = suspected.insert(port) }
     case .off, .conflict: clear(port)
     case .unavailable: break
     }

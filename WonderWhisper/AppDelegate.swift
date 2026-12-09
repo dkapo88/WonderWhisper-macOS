@@ -51,8 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       return .terminateNow
     }
     Task { @MainActor in
-      let mayQuit = await ending.value
-      sender.reply(toApplicationShouldTerminate: mayQuit || Self.confirmQuitWithFunnelRoute())
+      let quit = await ending.value || Self.confirmQuitWithFunnelRoute()
+      if !quit { MCPServerController.shared.quitWasCancelled() }
+      sender.reply(toApplicationShouldTerminate: quit)
     }
     return .terminateLater
   }
@@ -60,11 +61,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private static func confirmQuitWithFunnelRoute() -> Bool {
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "A Tailscale Funnel route still points at the MCP server"
-    alert.informativeText = "WonderWhisper couldn't remove it. While WonderWhisper runs it "
-      + "keeps the port and refuses public requests; after it quits, another program could "
-      + "take the port and receive what cloud agents send. Run "
-      + "`tailscale funnel --https=443 off`, or quit anyway."
+    alert.messageText = "A Tailscale Funnel route may still point at the MCP server"
+    alert.informativeText = "WonderWhisper couldn't remove it, or couldn't confirm in time that "
+      + "none is left. While WonderWhisper runs it keeps the port and refuses public requests; "
+      + "after it quits, another program could take the port and receive what cloud agents "
+      + "send. Check `tailscale funnel status`, or quit anyway."
     alert.addButton(withTitle: "Keep Running")
     alert.addButton(withTitle: "Quit Anyway")
     return alert.runModal() == .alertSecondButtonReturn
