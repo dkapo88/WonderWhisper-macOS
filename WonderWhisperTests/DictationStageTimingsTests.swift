@@ -37,7 +37,7 @@ struct DictationStageTimingsTests {
     timings.audioPrep = 0.004
     timings.asr = 0.180
     timings.vocabulary = 0.001
-    timings.pasteIssue = 0.030
+    timings.paste = 0.030
     timings.pasteIssued = 13.500
     timings.audioSeconds = 3.2
     timings.modelWarmAtStart = true
@@ -54,7 +54,117 @@ struct DictationStageTimingsTests {
     #expect(line.contains("keyUpToCaptureStoppedMs=250"))
     #expect(line.contains("asrMs=180"))
     #expect(line.contains("llmMs=-"))
+    #expect(line.contains("pasteMs=30"))
     #expect(line.contains("keyUpToPasteIssuedMs=500"))
+  }
+
+  /// A full stop-to-paste timeline: every stage is on the line and nothing is unaccounted.
+  private func completeTimeline() -> DictationStageTimings {
+    var timings = DictationStageTimings(session: 9, engine: "soniox-streaming")
+    timings.keyUp = 20.000
+    timings.stopEntered = 20.165
+    timings.releaseTail = 0.200
+    timings.captureStop = 0.015
+    timings.captureStopped = 20.380
+    timings.onCaptureStopped = 0.006
+    timings.audioPrep = 0.004
+    timings.asr = 0.250
+    timings.vocabulary = 0.001
+    timings.contextGather = 0.040
+    timings.screenContextWait = 0.075
+    timings.screenContextState = .readyAfterWait
+    timings.screenContextTier = "LocalKeywordTerms"
+    timings.llm = 0.600
+    timings.paste = 0.044
+    timings.pasteMethod = .axMenu
+    timings.pasteIssued = 21.400
+    timings.outcome = "pasteIssued"
+    return timings
+  }
+
+  @Test func timingLineCarriesEveryStopToPasteStage() {
+    let line = completeTimeline().logLine()
+    for field in [
+      "keyUpToStopEnterMs=165", "releaseTailMs=200", "captureStopMs=15",
+      "keyUpToCaptureStoppedMs=380", "onCaptureStoppedMs=6", "audioPrepMs=4", "asrMs=250",
+      "vocabMs=1", "contextGatherMs=40", "screenContextWaitMs=75",
+      "screenContextState=readyAfterWait", "screenContextTier=LocalKeywordTerms", "llmMs=600",
+      "pasteMs=44", "pasteMethod=axMenu", "keyUpToPasteIssuedMs=1400", "unaccountedMs=0"
+    ] {
+      #expect(line.contains(field), "\(field) missing from \(line)")
+    }
+  }
+
+  @Test func unaccountedIsTheTotalMinusTheRecordedStages() throws {
+    let complete = completeTimeline()
+    #expect(abs(try #require(complete.unaccounted)) < 0.000_001)
+
+    // A stall no stage measures shows up as unaccounted time.
+    var stalled = complete
+    stalled.pasteIssued = 21.720
+    #expect(abs(try #require(stalled.unaccounted) - 0.320) < 0.000_001)
+    #expect(stalled.logLine().contains("unaccountedMs=320"))
+
+    // A stage that was never recorded counts as zero, so its time is unaccounted too.
+    var missingStage = complete
+    missingStage.llm = nil
+    #expect(abs(try #require(missingStage.unaccounted) - 0.600) < 0.000_001)
+  }
+
+  /// Only a paste that was sent is called `pasteIssued`; the other insertion results have
+  /// their own outcome.
+  @Test func pasteOutcomeSeparatesAPasteFromABlockedUntrustedOrSkippedOne() {
+    let sent: [DictationPasteMethod] = [.firstResponder, .axValue, .axMenu, .appleScript, .cgEvent]
+    for method in sent {
+      #expect(method.issuedPaste, "\(method)")
+      #expect(method.outcome == "pasteIssued", "\(method)")
+    }
+    let notSent: [(DictationPasteMethod, String)] = [
+      (.qaGuard, "pasteBlocked"), (.notTrusted, "pasteUntrusted"), (.none, "pasteSkipped")
+    ]
+    for (method, outcome) in notSent {
+      #expect(!method.issuedPaste, "\(method)")
+      #expect(method.outcome == outcome, "\(method)")
+    }
+  }
+
+  /// A dictation whose paste was not sent keeps its insertion time and method on the line, with
+  /// no paste-issued span and nothing counted as unaccounted.
+  @Test func blockedPasteLineHasNoPasteIssuedSpan() {
+    var blocked = completeTimeline()
+    blocked.pasteMethod = .qaGuard
+    blocked.outcome = DictationPasteMethod.qaGuard.outcome
+    blocked.pasteIssued = nil
+
+    let line = blocked.logLine()
+    #expect(line.contains(" outcome=pasteBlocked "))
+    for field in ["pasteMs=44", "pasteMethod=qaGuard", "keyUpToPasteIssuedMs=-", "unaccountedMs=-"] {
+      #expect(line.contains(field), "\(field) missing from \(line)")
+    }
+    #expect(!line.contains("outcome=pasteIssued"))
+  }
+
+  @Test func unaccountedNeedsBothEndsOfTheTimeline() {
+    var noPaste = completeTimeline()
+    noPaste.pasteIssued = nil
+    #expect(noPaste.unaccounted == nil)
+    #expect(noPaste.logLine().contains("unaccountedMs=-"))
+
+    let empty = DictationStageTimings(session: 1, engine: "parakeet-local").logLine()
+    for field in [
+      "keyUpToStopEnterMs=-", "onCaptureStoppedMs=-", "contextGatherMs=-",
+      "screenContextWaitMs=-", "screenContextState=-", "screenContextTier=-", "pasteMs=-",
+      "pasteMethod=-", "unaccountedMs=-"
+    ] {
+      #expect(empty.contains(field), "\(field)")
+    }
+  }
+
+  @Test func timingLineHasOneValuePerFieldAndNoFreeText() {
+    let line = completeTimeline().logLine()
+    let fields = line.dropFirst("[Timing] ".count).split(separator: " ")
+    #expect(fields.allSatisfy { $0.split(separator: "=").count == 2 })
+    #expect(Set(fields.map { $0.split(separator: "=")[0] }).count == fields.count)
   }
 
   @Test func timingLineWithoutKeyEventMeasuresFromCallback() {

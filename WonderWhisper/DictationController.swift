@@ -22,6 +22,17 @@ struct DictationConfiguration {
     var autoMuteEnabled: Bool
 }
 
+/// What a dictation reads from the frontmost app and the screen. `ScreenContextService` is the
+/// live implementation; the replay tests substitute scripted answers.
+protocol DictationScreenContextProviding {
+    func frontmostAppNameAndBundle() -> (name: String?, bundleId: String?)
+    func selectedText() -> String?
+    func activeTextField() -> String?
+    func captureFullScreenContextTerms(preferAccurate: Bool) async -> ScreenContextPreprocessingResult?
+}
+
+extension ScreenContextService: DictationScreenContextProviding {}
+
 actor DictationController {
     private let spLog = OSLog(subsystem: AppConfig.bundleIdentifier, category: "Dictation-SP")
     enum State: Equatable { case idle, recording, transcribing, processing, inserting, error(String) }
@@ -54,7 +65,7 @@ actor DictationController {
     private var llm: OpenRouterLLMProvider
     private var llmSettings: LLMSettings
     private let inserter: DictationTextInserting
-    private let screenContext: ScreenContextService
+    private let screenContext: any DictationScreenContextProviding
     private let history: HistoryStore?
     private let conversationHistoryStore: ConversationHistoryStore
     /// Holds `dictation.deterministicFormatting.enabled`; tests pass their own suite.
@@ -109,6 +120,10 @@ actor DictationController {
     /// Stage timeline of the dictation in progress, logged as one `[Timing]` line when it ends.
     private var stageTimings: DictationStageTimings?
     private var timingSessionCounter = 0
+    /// Monotonic clock for every stage time (`DictationClock.now`); tests pass a scripted one.
+    private let now: @Sendable () -> TimeInterval
+    /// Receives each dictation's finished stage timeline, as it is logged.
+    private var onStageTimings: (@Sendable (DictationStageTimings) -> Void)?
 
     /// Recording keeps running this long after a release or toggle stop, so the last word is not
     /// clipped. Cancel (Escape) during the tail stops at once.
@@ -117,6 +132,8 @@ actor DictationController {
     static let digitalSilenceNoticeSeconds: TimeInterval = 0.4
     private let releaseTail: TimeInterval
     private var releaseTailTask: Task<Void, Error>?
+    /// When the release tail in progress began; nil once its length is recorded.
+    private var releaseTailStartedAt: TimeInterval?
     /// Set while a stop is finishing, so repeated stop requests finalise once.
     private var stopInProgress = false
     /// Bumped by every start and cancel; a stop that resumes into a newer epoch does nothing.
@@ -130,14 +147,16 @@ actor DictationController {
          llm: OpenRouterLLMProvider,
          llmSettings: LLMSettings,
          inserter: DictationTextInserting,
-         screenContext: ScreenContextService = ScreenContextService(),
+         screenContext: any DictationScreenContextProviding = ScreenContextService(),
          history: HistoryStore? = nil,
          fileFallbackTranscriber: TranscriptionProvider? = nil,
          releaseTail: TimeInterval = DictationController.defaultReleaseTail,
          formattingDefaults: UserDefaults = AppConfig.defaults,
          sonioxSessionFacts: @escaping SonioxSessionFacts =
-            DictationController.liveSonioxSessionFacts) {
+            DictationController.liveSonioxSessionFacts,
+         clock: @escaping @Sendable () -> TimeInterval = DictationClock.now) {
         self.recorder = recorder
+        self.now = clock
         self.sonioxSessionFacts = sonioxSessionFacts
         self.releaseTail = releaseTail
         self.transcriber = transcriber
@@ -176,6 +195,10 @@ actor DictationController {
         onInserted = callback
     }
 
+    func setOnStageTimings(_ callback: @escaping @Sendable (DictationStageTimings) -> Void) {
+        onStageTimings = callback
+    }
+
     private func reportRecoveryFailure(_ message: String) async {
         await onUserFacingError?(message)
     }
@@ -203,7 +226,7 @@ actor DictationController {
             timingSessionCounter += 1
             var timings = DictationStageTimings(session: timingSessionCounter, engine: transcriberSettings.model)
             timings.physicalKeyDown = trigger?.keyEvent
-            timings.hotkeyCallback = trigger?.callback ?? DictationClock.now()
+            timings.hotkeyCallback = trigger?.callback ?? now()
             do {
                 AppLog.dictation.log("Recording start")
                 insertionTargetProcessIdentifier = Self.currentExternalFrontmostProcessIdentifier()
@@ -219,7 +242,7 @@ actor DictationController {
                 // Update state IMMEDIATELY after starting recording for instant UI feedback
                 let url = try recorder.startRecording()
                 state = .recording
-                timings.recorderStarted = DictationClock.now()
+                timings.recorderStarted = now()
                 stageTimings = timings
 
                 let recordingStart = Date()
@@ -365,10 +388,10 @@ actor DictationController {
         // is never transcribed: no ASR, no fallback, no LLM, no insertion. The backup recording is
         // kept (it goes to history) so it can still be recovered.
         if let fileURL = recordingFileURL {
-            let prepStart = DictationClock.now()
+            let prepStart = now()
             await waitForCompleteRecording(fileURL)
             let analysis = DictationSilenceGate.analyze(fileURL: fileURL)
-            stageTimings?.audioPrep = DictationClock.now() - prepStart
+            stageTimings?.audioPrep = now() - prepStart
             if let duration = analysis?.durationSeconds, duration > 0 { stageTimings?.audioSeconds = duration }
             if let analysis, !analysis.isSilent {
                 let level = analysis.loudestWindowDBFS
@@ -400,8 +423,8 @@ actor DictationController {
             }
             AppLog.dictation.log("Transcription start (file) provider=\(String(describing: type(of: self.transcriber)), privacy: .public) model=\(settings.model, privacy: .public) file=\(fileURL.lastPathComponent, privacy: .public)")
             stageTimings?.modelWarmAtASR = await modelResidency(settings: settings)
-            let asrStart = DictationClock.now()
-            defer { stageTimings?.asr = DictationClock.now() - asrStart }
+            let asrStart = now()
+            defer { stageTimings?.asr = now() - asrStart }
             do {
                 return try await transcriber.transcribe(fileURL: fileURL, settings: settings)
             } catch let qwenError as QwenASRError where qwenError.shouldFallBack {
@@ -413,8 +436,8 @@ actor DictationController {
 
         // Streaming providers: finalize, but never let a thrown finalizer lose the utterance —
         // fall through to the file fallback instead.
-        let asrStart = DictationClock.now()
-        defer { stageTimings?.asr = DictationClock.now() - asrStart }
+        let asrStart = now()
+        defer { stageTimings?.asr = now() - asrStart }
         var transcript = ""
         do {
             if let soniox = streamer as? SonioxStreamingProvider {
@@ -558,6 +581,7 @@ actor DictationController {
         defer { stopInProgress = false }
         // Keep recording through the release tail; a cancel during it ends the session here.
         guard await recordReleaseTail() else { return }
+        let captureStopStart = now()
         // Past the tail a cancel can no longer discard this recording.
         state = .transcribing
         AppLog.dictation.log("Stop requested provider=\(String(describing: type(of: self.transcriber)), privacy: .public) model=\(self.transcriberSettings.model, privacy: .public)")
@@ -571,8 +595,7 @@ actor DictationController {
         let capture = await recorder.stopRecordingAndWaitForFinish() // Always have file as backup
         let recordingFileURL = capture.url
         recordingFinishedCleanly = capture.finishedSuccessfully
-        stageTimings?.captureStopped = DictationClock.now()
-        await onCaptureStopped?()
+        await noteCaptureStopped(since: captureStopStart, then: onCaptureStopped)
         if let recordingFileURL {
             AppLog.dictation.log("File recorder finalized file=\(recordingFileURL.lastPathComponent, privacy: .public)")
         } else {
@@ -617,13 +640,15 @@ actor DictationController {
             let transcribeDT = Date().timeIntervalSince(t0)
             AppLog.dictation.log("Transcription done in \(transcribeDT, format: .fixed(precision: 3))s")
             os_signpost(.end, log: spLog, name: "HW.file.transcribe", signpostID: pipeId)
-            let vocabularyStart = DictationClock.now()
+            let vocabularyStart = now()
             transcript = applyVocabularyCorrections(to: transcript)
-            stageTimings?.vocabulary = DictationClock.now() - vocabularyStart
+            let contextStart = now()
+            stageTimings?.vocabulary = contextStart - vocabularyStart
 
             let selected = resolveSelectedTextForSession()
             let activeTextField = resolveActiveTextFieldForSession()
             activeTextFieldForHistory = activeTextField
+            stageTimings?.contextGather = now() - contextStart
 
             // Skip LLM and insertion if transcript is still empty after all fallbacks
             if looksEmptyOrPunctuation(transcript) {
@@ -660,7 +685,13 @@ actor DictationController {
             }
 
             if llmEnabled && screenContextEnabled {
-                await waitForScreenContextAfterTranscription()
+                let waitStart = now()
+                let screenState = await waitForScreenContextAfterTranscription()
+                stageTimings?.screenContextWait = now() - waitStart
+                stageTimings?.screenContextState = screenState
+                stageTimings?.screenContextTier = preCapturedScreenMethod
+            } else {
+                stageTimings?.screenContextState = .disabled
             }
 
             var output = transcript
@@ -672,6 +703,7 @@ actor DictationController {
             let systemForHistory = llmEnabled ? llmSettings.systemPrompt : nil
             if llmEnabled {
                 state = .processing
+                let promptStart = now()
                 var appNameForPrompt: String? = nil
                 let (name, _) = screenContext.frontmostAppNameAndBundle()
                 appNameForPrompt = name
@@ -696,7 +728,10 @@ actor DictationController {
                 userMsgForHistory = userMsg
                 AppLog.dictation.log("LLM processing start")
                 os_signpost(.begin, log: spLog, name: "HW.llm.process", signpostID: pipeId)
-                let t1 = Date()
+                // Monotonic, so a wall-clock adjustment mid-request cannot skew the duration.
+                let llmStart = now()
+                let gatheredBeforePrompt = stageTimings?.contextGather ?? 0
+                stageTimings?.contextGather = gatheredBeforePrompt + (llmStart - promptStart)
                 do {
                     // Handle conversation mode if enabled for this prompt
                     if let prompt = currentPrompt, prompt.conversationModeEnabled {
@@ -737,13 +772,13 @@ actor DictationController {
                         )
                     }
 
-                    llmDT = Date().timeIntervalSince(t1)
+                    llmDT = now() - llmStart
                     stageTimings?.llm = llmDT
                     AppLog.dictation.log("LLM processing done in \(llmDT, format: .fixed(precision: 3))s")
                     os_signpost(.end, log: spLog, name: "HW.llm.process", signpostID: pipeId)
                 } catch {
                     let ns = error as NSError
-                    llmDT = Date().timeIntervalSince(t1)
+                    llmDT = now() - llmStart
                     stageTimings?.llm = llmDT
                     AppLog.dictation.error("LLM error after \(llmDT, format: .fixed(precision: 3))s: \(ns.localizedDescription) domain=\(ns.domain) code=\(ns.code)")
                     // Fallback to raw transcript on LLM failure
@@ -774,14 +809,21 @@ actor DictationController {
 
             state = .inserting
             os_signpost(.begin, log: spLog, name: "HW.insert.total", signpostID: pipeId)
-            let pasteStart = DictationClock.now()
+            let pasteStart = now()
+            var pasteMethod = DictationPasteMethod.none
             // Empty only when "scratch that" removed everything.
             if !output.isEmpty {
-                inserter.insert(output, targetProcessIdentifier: insertionTargetProcessIdentifier)
+                pasteMethod = inserter.insert(
+                    output, targetProcessIdentifier: insertionTargetProcessIdentifier
+                )
             }
-            stageTimings?.pasteIssued = DictationClock.now()
-            stageTimings?.pasteIssue = DictationClock.now() - pasteStart
-            stageTimings?.outcome = "pasteIssued"
+            let pasteEnd = now()
+            stageTimings?.paste = pasteEnd - pasteStart
+            stageTimings?.pasteMethod = pasteMethod
+            // A blocked, untrusted or skipped insertion is not a paste: it gets its own outcome
+            // and no paste-issued time, so it never counts as a stop-to-paste measurement.
+            stageTimings?.outcome = pasteMethod.outcome
+            if pasteMethod.issuedPaste { stageTimings?.pasteIssued = pasteEnd }
             os_signpost(.end, log: spLog, name: "HW.insert.total", signpostID: pipeId)
             // Not awaited: Idle reaches the bar only via a later status poll, so this lands first.
             if let onInserted, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -898,14 +940,14 @@ actor DictationController {
         recorder.captureProfile = .standard16k
     }
 
-    private func waitForScreenContextAfterTranscription() async {
+    private func waitForScreenContextAfterTranscription() async -> DictationScreenContextState {
         if preCapturedScreenText != nil {
             AppLog.dictation.log("Screen context ready before transcription completed")
-            return
+            return .ready
         }
         guard screenContextCaptureTask != nil else {
             AppLog.dictation.log("Screen context capture completed without terms")
-            return
+            return .noTerms
         }
 
         let startedAt = Date()
@@ -919,10 +961,12 @@ actor DictationController {
             AppLog.dictation.log(
                 "Screen context became ready after transcription waitMs=\(elapsedMilliseconds, privacy: .public)"
             )
+            return .readyAfterWait
         } else if screenContextCaptureTask == nil {
             AppLog.dictation.log(
                 "Screen context capture completed without terms waitMs=\(elapsedMilliseconds, privacy: .public)"
             )
+            return .noTermsAfterWait
         } else {
             AppLog.dictation.warning(
                 "Screen context capture timed out waitMs=\(elapsedMilliseconds, privacy: .public)"
@@ -930,6 +974,7 @@ actor DictationController {
             screenContextCaptureTask?.cancel()
             screenContextCaptureTask = nil
             screenContextCaptureGeneration += 1
+            return .timeout
         }
     }
 
@@ -981,6 +1026,10 @@ actor DictationController {
     /// (`DictationReleaseTail`: 200 ms, up to 600 ms while speech continues); otherwise it is fixed.
     private func recordReleaseTail() async -> Bool {
         let epoch = sessionEpoch
+        releaseTailStartedAt = now()
+        // A cancel ends the session during the tail and records the tail itself. By the time
+        // this resumes, a newer session may own the timings, so a stale tail writes nothing.
+        defer { if epoch == sessionEpoch { noteReleaseTailEnded() } }
         if releaseTail > 0 {
             let nanoseconds = UInt64(releaseTail * 1_000_000_000)
             let frames = releaseTail == Self.defaultReleaseTail ? recorder.releaseTailFrames : nil
@@ -1016,7 +1065,28 @@ actor DictationController {
     /// Records when the stop was asked for: the key release (or toggle press) event time.
     private func markStopRequested(_ trigger: DictationTriggerTimes?) {
         guard stageTimings != nil, stageTimings?.keyUp == nil else { return }
-        stageTimings?.keyUp = trigger?.keyEvent ?? trigger?.callback ?? DictationClock.now()
+        let entered = now()
+        stageTimings?.keyUp = trigger?.keyEvent ?? trigger?.callback ?? entered
+        stageTimings?.stopEntered = entered
+    }
+
+    /// Records the length of the release tail in progress, once, for the session it belongs to.
+    private func noteReleaseTailEnded() {
+        guard let startedAt = releaseTailStartedAt else { return }
+        releaseTailStartedAt = nil
+        stageTimings?.releaseTail = now() - startedAt
+    }
+
+    /// Marks the capture as stopped, then runs the caller's capture-stopped callback and times it.
+    private func noteCaptureStopped(
+        since captureStopStart: TimeInterval,
+        then onCaptureStopped: (@Sendable () async -> Void)?
+    ) async {
+        let stoppedAt = now()
+        stageTimings?.captureStop = stoppedAt - captureStopStart
+        stageTimings?.captureStopped = stoppedAt
+        await onCaptureStopped?()
+        stageTimings?.onCaptureStopped = now() - stoppedAt
     }
 
     private func noteModelWarmAtStart(_ resident: Bool, epoch: Int) {
@@ -1042,6 +1112,7 @@ actor DictationController {
         }
         let line = timings.logLine()
         AppLog.dictation.log("\(line, privacy: .public)")
+        onStageTimings?(timings)
     }
 
     private static func audioDuration(of url: URL) -> Double? {
@@ -1077,6 +1148,7 @@ actor DictationController {
         stopInProgress = true
         defer { stopInProgress = false }
         guard await recordReleaseTail() else { return nil }
+        let captureStopStart = now()
         state = .transcribing
 
         AppLog.dictation.log("Stop requested for transcription-only flow provider=\(String(describing: type(of: self.transcriber)), privacy: .public) model=\(self.transcriberSettings.model, privacy: .public)")
@@ -1085,8 +1157,7 @@ actor DictationController {
         let capture = await recorder.stopRecordingAndWaitForFinish()
         let recordingFileURL = capture.url
         recordingFinishedCleanly = capture.finishedSuccessfully
-        stageTimings?.captureStopped = DictationClock.now()
-        await onCaptureStopped?()
+        await noteCaptureStopped(since: captureStopStart, then: onCaptureStopped)
         if autoMuteEnabled {
             SystemAudioController.shared.endRecordingHold()
         }
@@ -1119,14 +1190,16 @@ actor DictationController {
             await (activeStreamingProvider as? ParakeetTranscriptionProvider)?.endLiveDictation()
             let transcribeDT = Date().timeIntervalSince(t0)
             os_signpost(.end, log: spLog, name: "HW.file.transcribe", signpostID: pipeId)
-            let vocabularyStart = DictationClock.now()
+            let vocabularyStart = now()
             transcript = applyVocabularyCorrections(to: transcript)
-            stageTimings?.vocabulary = DictationClock.now() - vocabularyStart
+            let contextStart = now()
+            stageTimings?.vocabulary = contextStart - vocabularyStart
             stageTimings?.outcome = "transcriptOnly"
 
             let selected = resolveSelectedTextForSession()
             let activeTextField = resolveActiveTextFieldForSession()
             activeTextFieldForHistory = activeTextField
+            stageTimings?.contextGather = now() - contextStart
 
             let pair = screenContext.frontmostAppNameAndBundle()
             state = .idle
@@ -1156,6 +1229,9 @@ actor DictationController {
         // Cancel only applies to active recording; do not emit any output or history
         guard state == .recording else { return }
         // Ends a release tail in progress too: its stop resumes into a newer epoch and returns.
+        // The tail is timed here, before the line below is logged, because that stop no longer
+        // owns this session's timings when it resumes.
+        noteReleaseTailEnded()
         sessionEpoch += 1
         releaseTailTask?.cancel()
         releaseTailTask = nil
@@ -1298,14 +1374,14 @@ actor DictationController {
                 )
                 // Capture full user message for history
                 userMsgForHistory = userMsg
-                let t1 = Date()
+                let llmStart = now()
                 output = try await llm.process(
                     text: userMsg,
                     userPrompt: userPrompt,
                     settings: llmSettings,
                     imageAttachment: screenAttachment
                 )
-                llmDT = Date().timeIntervalSince(t1)
+                llmDT = now() - llmStart
             }
             state = .idle
             // Apply deterministic text replacements on final output

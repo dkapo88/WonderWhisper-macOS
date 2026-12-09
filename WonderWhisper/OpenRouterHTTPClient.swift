@@ -5,16 +5,20 @@ struct OpenRouterHTTPClient {
     let apiKeyProvider: () -> String?
     private let customSession: URLSession?
     private let retryBaseDelay: TimeInterval
+    /// Also receives each chat request's network timings (they are always logged).
+    private let metricsSink: OpenRouterMetricsCollector.Sink?
     static let log = OSLog(subsystem: AppConfig.bundleIdentifier, category: "OpenRouter")
 
     init(
         apiKeyProvider: @escaping () -> String?,
         session: URLSession? = nil,
-        retryBaseDelay: TimeInterval = 0.5
+        retryBaseDelay: TimeInterval = 0.5,
+        metricsSink: OpenRouterMetricsCollector.Sink? = nil
     ) {
         self.apiKeyProvider = apiKeyProvider
         self.customSession = session
         self.retryBaseDelay = retryBaseDelay
+        self.metricsSink = metricsSink
     }
 
     static let session: URLSession = {
@@ -261,8 +265,11 @@ struct OpenRouterHTTPClient {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         try setGatewayHeaders(on: &req, local: local)
         req.httpBody = body
-        let (data, resp) = try await (customSession ?? Self.session)
-            .data(for: req, delegate: local ? LocalLLMServer.refuseRedirects : nil)
+        // The delegate only reads the task's timings; a local one also refuses redirects.
+        let metrics = OpenRouterMetricsCollector.delegate(
+            kind: .chat, url: url, local: local, sink: metricsSink
+        )
+        let (data, resp) = try await (customSession ?? Self.session).data(for: req, delegate: metrics)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             try Self.checkTemperatureRejection(status: http.statusCode, body: data, request: body)
             throw ProviderError.http(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "<no body>")
@@ -313,7 +320,10 @@ struct OpenRouterHTTPClient {
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         try setGatewayHeaders(on: &req, local: false)
         req.httpBody = body
-        let (bytes, resp) = try await (customSession ?? Self.session).bytes(for: req)
+        let metrics = OpenRouterMetricsCollector.delegate(
+            kind: .stream, url: url, local: false, sink: metricsSink
+        )
+        let (bytes, resp) = try await (customSession ?? Self.session).bytes(for: req, delegate: metrics)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             var data = Data()
             for try await byte in bytes {

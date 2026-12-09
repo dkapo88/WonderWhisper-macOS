@@ -1785,7 +1785,10 @@ private final class StubDictationRecorder: DictationAudioCapturing {
 private final class StubInserter: DictationTextInserting {
   var useAXInsertion: Bool = false
   var lastText: String?
-  func insert(_ text: String, targetProcessIdentifier: pid_t?) { lastText = text }
+  func insert(_ text: String, targetProcessIdentifier: pid_t?) -> DictationPasteMethod {
+    lastText = text
+    return .cgEvent
+  }
 }
 
 private final class StubFileProvider: TranscriptionProvider {

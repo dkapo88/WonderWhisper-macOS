@@ -3,6 +3,18 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-09: Stage timings and a golden set before any latency change (issue #162)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Measure every stop-to-paste stage and log the remainder as `unaccountedMs` | Optimise the stages already suspected | The slow steps after transcription (context reads, the screen-context wait, the capture-stopped hop) were not timed at all; a remainder near zero proves the breakdown is complete. |
+| One monotonic clock for every stage, injected into the controller | `Date()` for the model stage; real waits in tests | A wall-clock adjustment mid-request skewed `llmMs`. An injected clock lets a test script each stage and assert exact values. |
+| Network timings on their own `[LLMNet]` line, from a per-task delegate | Fields on `[Timing]`; a session delegate | The chat client serves meetings and commands too, and a per-task delegate leaves the shared session and its requests as they were. |
+| `[LLMNet]` names the gateway class, never the host or URL | Log the endpoint | A custom or local endpoint's address is the user's own. |
+| `insert` returns the paste method | A second call to ask for it | The method is known exactly where the paste is issued, with no shared state. |
+| A golden set of invented transcripts, checked by fixed rules, with a pinned fingerprint | Real dictations; an LLM judge | The repository is public, and a deterministic check gives the same verdict on every run and machine. Runs over different revisions of the set are not comparable, so a change must be deliberate. |
+| The release tail, the missing `max_tokens` and the pipeline's order are untouched | Fold quick wins into this change | Measurement comes first so each later change can be judged against it. |
+
 ## 2026-12-09: Update indicator in the sidebar, scheduled checks without alerts (issue #152)
 
 | Choice | Rejected | Why |
