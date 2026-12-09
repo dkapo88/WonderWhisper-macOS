@@ -435,8 +435,9 @@ final class MCPServerController: ObservableObject {
     publicAccess = .failed("Tailscale Funnel stopped, so public access is off.")
   }
 
-  /// For app termination: Tailscale drops the app's Funnel as its process ends. (A crash ends
-  /// it too, through the watchdog.)
+  /// Last resort at app termination (a normal quit has already waited in
+  /// `beginQuitShutdown`): closes the watchdog pipes without waiting. After a crash the watchdog
+  /// ends Funnel the same way, on a best-effort basis.
   func endPublicAccessForQuit() {
     allowPublicRequests(false)
     sessions.close().forEach { $0.stopNow() }
@@ -445,22 +446,26 @@ final class MCPServerController: ObservableObject {
   /// Whether a Funnel process (running, or still being stopped) is alive.
   var hasRunningFunnel: Bool { sessions.hasRunning }
 
-  /// For a normal quit: ends every Funnel and waits until each has exited (the watchdog kills
-  /// it within about 3 seconds), with the listener still bound meanwhile. Gives up after
-  /// `limit` so a quit can never hang.
-  func endPublicAccessBeforeQuit(limit: TimeInterval = 10) async {
+  /// For a normal quit, called unconditionally. Closes Funnel at once, so no Turn On still
+  /// under way can launch it afterwards, and drops the result of any Funnel operation still
+  /// running. Returns nil when no Funnel process is alive; otherwise a task that ends them all
+  /// with the listener still bound, finishing within about `limit` seconds: at the limit the
+  /// remaining processes are killed at once.
+  func beginQuitShutdown(limit: TimeInterval = 10) -> Task<Void, Never>? {
     allowPublicRequests(false)
+    funnelGeneration += 1
     let ending = sessions.close()
-    guard !ending.isEmpty else { return }
-    await withTaskGroup(of: Void.self) { group in
-      group.addTask {
-        for session in ending { await session.stop() }
-      }
-      group.addTask {
+    guard !ending.isEmpty else { return nil }
+    let stopping = Task.detached(priority: .userInitiated) {
+      for session in ending { await session.stop() }
+    }
+    return Task.detached(priority: .userInitiated) {
+      let deadline = Task.detached {
         try? await Task.sleep(nanoseconds: UInt64(limit * 1e9))
+        stopping.cancel()
       }
-      await group.next()
-      group.cancelAll()
+      await stopping.value
+      deadline.cancel()
     }
   }
 

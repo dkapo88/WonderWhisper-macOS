@@ -9,8 +9,9 @@ protocol MCPRunningProcess: AnyObject, Sendable {
   func setExitHandler(_ handler: @escaping @Sendable () -> Void)
   /// Ends it at once without waiting (for app termination).
   func stopNow()
-  /// Ends it and waits until it has exited.
-  func stop() async
+  /// Ends it and waits until it has exited, but no longer than `timeout`, and not past
+  /// cancellation of the calling task: either kills it at once.
+  func stop(timeout: TimeInterval) async
 }
 
 /// Runs a program under a tiny `/bin/sh` watchdog that ends it when this app goes away, even
@@ -20,10 +21,16 @@ protocol MCPRunningProcess: AnyObject, Sendable {
 /// it, so nothing a caller passes is interpreted by the shell.
 ///
 /// Ending escalates: the program is resumed (in case it was suspended) and sent SIGTERM, then
-/// SIGKILL 3 seconds later. The watchdog exits only after the program has, so `isRunning`
-/// stays true until the program itself is gone.
+/// SIGKILL 3 seconds later. SIGUSR1 to the watchdog sends SIGKILL at once. The watchdog exits
+/// only after the program has, so `isRunning` stays true until the program itself is gone.
+///
+/// If the app crashes, the watchdog ends the program on a best-effort basis, the same way, as
+/// soon as it sees the pipe close. That is not ordered with the operating system closing the
+/// app's listening socket, so Tailscale may briefly forward to the freed port first.
 final class MCPWatchedProcess: MCPRunningProcess, @unchecked Sendable {
   static let watchdogScript = """
+    child=
+    trap '[ -n "$child" ] && kill -KILL "$child" 2>/dev/null' USR1
     exec 3<&0
     "$0" "$@" </dev/null &
     child=$!
@@ -35,8 +42,11 @@ final class MCPWatchedProcess: MCPRunningProcess, @unchecked Sendable {
       kill -KILL "$child"
     ) 2>/dev/null &
     watcher=$!
-    wait "$child"
-    status=$?
+    while :; do
+      wait "$child"
+      status=$?
+      kill -0 "$child" 2>/dev/null || break
+    done
     kill "$watcher" 2>/dev/null
     exit "$status"
     """
@@ -107,11 +117,20 @@ final class MCPWatchedProcess: MCPRunningProcess, @unchecked Sendable {
   }
 
   /// Waits for the watchdog itself, which outlives the program, rather than terminating it:
-  /// ending only the watchdog could leave the program (and its Funnel route) running.
-  func stop() async {
+  /// ending only the watchdog could leave the program (and its Funnel route) running. At the
+  /// deadline, or when the calling task is cancelled, the program is killed at once and this
+  /// waits at most one more second, so callers such as a quit are never held up for long.
+  func stop(timeout: TimeInterval) async {
     stopNow()
-    while isRunning {
-      try? await Task.sleep(nanoseconds: 100_000_000)
+    let deadline = Date().addingTimeInterval(timeout)
+    while isRunning, !Task.isCancelled, !Date().isOnOrAfter(deadline) {
+      try? await Task.sleep(nanoseconds: 50_000_000)
+    }
+    guard isRunning else { return }
+    kill(process.processIdentifier, SIGUSR1)
+    let killDeadline = Date().addingTimeInterval(1)
+    while isRunning, !Date().isOnOrAfter(killDeadline) {
+      usleep(20_000)
     }
   }
 

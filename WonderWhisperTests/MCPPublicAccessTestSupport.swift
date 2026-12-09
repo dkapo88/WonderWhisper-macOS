@@ -159,9 +159,11 @@ final class FakeFunnelProcess: MCPRunningProcess, @unchecked Sendable {
   }
 
   func stopNow() { end() }
-  func stop() async {
+  /// Honours cancellation like the real process, but not the deadline, so tests that hold a
+  /// stop never depend on how fast the machine runs.
+  func stop(timeout: TimeInterval) async {
     tailscale?.noteStopRequest()
-    while tailscale?.stopsHeld == true {
+    while tailscale?.stopsHeld == true, !Task.isCancelled {
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
     end()

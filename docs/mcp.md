@@ -142,10 +142,12 @@ How it works:
 - **The public route lives only as long as the app.** The app runs
   `tailscale funnel --https=443 http://127.0.0.1:<port>` in the foreground (no `--bg`) as its
   own child process, and Tailscale drops a foreground route as soon as that process ends. A
-  small fixed `/bin/sh` watchdog ends it when the app quits or crashes. It holds a pipe that
-  only the app can write to, and the path and port are passed to it as arguments, never as
-  script text. So after a quit or crash no route points at the freed port for another program
-  to take. Turn Off ends the process.
+  small fixed `/bin/sh` watchdog ends it when the app goes away: it holds a pipe that only the
+  app can write to, and the path and port are passed to it as arguments, never as script text.
+  On a normal quit the app waits (up to 10 seconds, killing Funnel at that point) until Funnel
+  has ended before it lets go of the port. After a crash the end is best-effort: the operating
+  system frees the port and the watchdog ends Funnel (SIGTERM, then SIGKILL within 3 seconds)
+  independently, so the route can briefly outlast the listener. Turn Off ends the process.
 - **Funnel never outlives the listener.** When the server is turned off, its port changes or it
   fails, a Turn On still under way can no longer launch Funnel. While a Funnel is running, the
   old listener stays bound (refusing public requests) until that Funnel has ended, and a

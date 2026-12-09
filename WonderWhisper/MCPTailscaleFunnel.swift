@@ -141,8 +141,9 @@ enum MCPFunnelError: Error, Equatable, Sendable {
 /// keeps listening on 127.0.0.1 only; Tailscale does the public HTTPS.
 ///
 /// Funnel runs in the foreground, as a child of the app under `MCPWatchedProcess`. Tailscale
-/// drops a foreground route as soon as that process ends, and the watchdog ends it when the app
-/// quits or crashes, so the public route never outlives the listener. Persistent (`--bg`)
+/// drops a foreground route as soon as that process ends. The app keeps its listener bound
+/// until Funnel has ended (also on a normal quit); after a crash the watchdog ends Funnel on a
+/// best-effort basis, seconds at most after the listener goes. Persistent (`--bg`)
 /// routes to the MCP port are only ever removed. Nothing else in the serve config is touched.
 struct MCPTailscaleFunnel: Sendable {
   /// Where the Tailscale CLI is on a Mac: the app's bundled CLI, then Homebrew and manual
@@ -409,9 +410,13 @@ final class MCPFunnelSession: @unchecked Sendable {
     process.setExitHandler(handler)
   }
 
-  func stop() async {
-    await process.stop()
+  /// Ends the Funnel and waits for it (see `MCPRunningProcess.stop(timeout:)`).
+  func stop(timeout: TimeInterval = MCPFunnelSession.stopTimeout) async {
+    await process.stop(timeout: timeout)
   }
+
+  /// Longer than the watchdog's own 3-second escalation, so this normally just waits for it.
+  static let stopTimeout: TimeInterval = 5
 
   /// For app termination: closes the watchdog's pipe so Tailscale drops the route.
   func stopNow() {

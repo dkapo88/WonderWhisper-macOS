@@ -217,10 +217,46 @@ struct MCPPublicAccessTests {
     let child = try #require(pid)
     #expect(kill(child, SIGSTOP) == 0)
 
-    await process.stop()
+    // A long timeout: the watchdog's own escalation (SIGKILL after 3 s) ends it.
+    await process.stop(timeout: 30)
     #expect(!process.isRunning)
     #expect(kill(child, 0) == -1)
     #expect(errno == ESRCH)
+  }
+
+  /// Starts a program that ignores SIGTERM and returns it with its pid.
+  private func stubbornProgram() async throws -> (MCPWatchedProcess, pid_t) {
+    let process = try #require(MCPWatchedProcess(
+      executable: URL(fileURLWithPath: "/bin/sh"),
+      arguments: ["-c", "trap '' TERM; echo $$; while :; do sleep 1; done"]
+    ))
+    var pid: pid_t?
+    for _ in 0..<100 where pid == nil {
+      pid = pid_t(process.output.trimmingCharacters(in: .whitespacesAndNewlines))
+      if pid == nil { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
+    return (process, try #require(pid))
+  }
+
+  @Test func stopKillsAtOnceAtItsDeadlineOrWhenCancelled() async throws {
+    // Without the deadline or cancellation, only the watchdog's SIGKILL after 3 s would end
+    // these programs.
+    let (timed, timedPID) = try await stubbornProgram()
+    var start = Date()
+    await timed.stop(timeout: 0.2)
+    #expect(!timed.isRunning)
+    #expect(Date().timeIntervalSince(start) < 2.5)
+    #expect(kill(timedPID, 0) == -1)
+
+    let (cancelled, cancelledPID) = try await stubbornProgram()
+    start = Date()
+    let stopping = Task { await cancelled.stop(timeout: 60) }
+    try await Task.sleep(nanoseconds: 200_000_000)
+    stopping.cancel()
+    await stopping.value
+    #expect(!cancelled.isRunning)
+    #expect(Date().timeIntervalSince(start) < 2.5)
+    #expect(kill(cancelledPID, 0) == -1)
   }
 
   @Test func serveConfigParsingHandlesEmptyNoticesAndCaseAndSlashes() {
@@ -771,7 +807,7 @@ struct MCPPublicAccessControllerTests {
     #expect(controller.hasRunningFunnel)
 
     fake.holdStops()
-    let quitting = Task { await controller.endPublicAccessBeforeQuit() }
+    let quitting = try #require(controller.beginQuitShutdown())
     await waitUntil { fake.stopRequests > 0 }
     // Funnel is still ending: the app has not let go of the port.
     #expect(controller.hasRunningFunnel)
@@ -784,6 +820,47 @@ struct MCPPublicAccessControllerTests {
     #expect(!controller.hasRunningFunnel)
     #expect(fake.process == nil)
     #expect(controller.status == .running(port: port))
+  }
+
+  @Test func aQuitWhileATurnOnIsUnderWayNeverLaunchesFunnel() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await start(controller)
+    // Tailscale is slow to answer, so the Turn On is still checking state at the quit.
+    fake.statusDelay = 0.2
+    controller.turnOnPublicAccess()
+    #expect(!controller.hasRunningFunnel)
+    // Nothing is running yet, so the app may quit at once, and the start can't launch after.
+    #expect(controller.beginQuitShutdown() == nil)
+    await controller.waitForPublicAccessWork()
+    #expect(!fake.calls.contains(MCPTailscaleFunnel.foregroundArguments(port: controller.port)))
+    #expect(fake.process == nil)
+    #expect(!controller.hasRunningFunnel)
+  }
+
+  @Test func aQuitNeverWaitsPastItsLimit() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await start(controller)
+    controller.turnOnPublicAccess()
+    await controller.waitForPublicAccessWork()
+    #expect(controller.hasRunningFunnel)
+
+    // Funnel would never end on its own; the limit must end the quit's wait anyway.
+    fake.holdStops()
+    let safety = Task {
+      try? await Task.sleep(nanoseconds: 20_000_000_000)
+      fake.releaseStops()
+    }
+    defer { safety.cancel() }
+    let start = Date()
+    let quitting = try #require(controller.beginQuitShutdown(limit: 0.3))
+    await quitting.value
+    #expect(Date().timeIntervalSince(start) < 10)
+    #expect(fake.process == nil)
+    #expect(!controller.hasRunningFunnel)
   }
 }
 
