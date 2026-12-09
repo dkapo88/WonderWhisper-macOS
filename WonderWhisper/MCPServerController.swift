@@ -82,6 +82,9 @@ final class MCPServerController: ObservableObject {
   private var publicAccessAllowed = false
   private var funnelTask: Task<Void, Never>?
   private let sessions = MCPFunnelSessionSlot()
+  private let routes = MCPFunnelRouteTracker()
+  /// How long to wait before trying again to remove a persistent route Tailscale still reports.
+  var routeRetryInterval: TimeInterval = 5
   private var funnelGeneration = 0
   private var gate: MCPRequestGate?
   private var server: MCPHTTPServer?
@@ -293,8 +296,10 @@ final class MCPServerController: ObservableObject {
     }
     publicAccess = .checking
     let port = self.port
+    let routes = self.routes
     runFunnelTask { funnel in
       let state = await funnel.status(port: port)
+      routes.note(state, port: port)
       return { self.apply(funnelState: state, port: port) }
     }
   }
@@ -311,10 +316,13 @@ final class MCPServerController: ObservableObject {
     let sessions = self.sessions
     // Launching is allowed only until the listener goes away (see `stopServer()`).
     let ticket = sessions.open()
+    let routes = self.routes
     runFunnelTask { funnel in
       // The session is held in `sessions` from launch, so a Turn Off queued meanwhile stops it
       // even if this result is dropped.
       let result = await funnel.start(port: port, in: sessions, ticket: ticket)
+      // A start that succeeded removed any persistent route to the port first.
+      if case .success = result { routes.clear(port) }
       return {
         switch result {
         case let .success(session):
@@ -338,10 +346,12 @@ final class MCPServerController: ObservableObject {
     publicAccess = .working(turningOn: false)
     let port = self.port
     let sessions = self.sessions
+    let routes = self.routes
     runFunnelTask { funnel in
       let session = sessions.take()
       await session?.stop()
       let result = await funnel.disable(port: port)
+      routes.note(removal: result, port: port)
       return {
         switch result {
         case .success:
@@ -386,20 +396,46 @@ final class MCPServerController: ObservableObject {
   /// Runs Tailscale commands one operation at a time, in order, off the main thread. Only the
   /// newest operation's result is applied, so a Turn Off is never undone by an earlier Turn On
   /// that finishes after it.
+  /// Background work (`supersedes: false`) runs in the same order but never drops the result
+  /// of a user's operation.
   private func runFunnelTask(
+    supersedes: Bool = true,
     _ work: @escaping @Sendable (MCPTailscaleFunnel) async -> @MainActor () -> Void
   ) {
     let funnel = self.funnel
     let previous = funnelTask
-    funnelGeneration += 1
+    let routes = self.routes
+    if supersedes { funnelGeneration += 1 }
     let generation = funnelGeneration
+    routes.beginOperation()
     funnelTask = Task.detached(priority: .utility) { [weak self] in
       await previous?.value
       let apply = await work(funnel)
       await MainActor.run {
+        defer { routes.endOperation() }
         guard let self, self.funnelGeneration == generation else { return }
         apply()
       }
+    }
+  }
+
+  /// Returns once no persistent Funnel route to `port` may remain: queued Tailscale work has
+  /// finished and any route found was removed (or Tailscale isn't running, so nothing can
+  /// forward). While Tailscale still reports the route it tries again, so the caller keeps its
+  /// listener bound meanwhile.
+  private func confirmNoRoute(to port: Int) async {
+    let routes = self.routes
+    while !Task.isCancelled {
+      await waitForPublicAccessWork()
+      guard routes.mayHaveRoute(to: port) else { return }
+      runFunnelTask(supersedes: false) { funnel in
+        let result = await funnel.disable(port: port)
+        routes.note(removal: result, port: port)
+        return {}
+      }
+      await waitForPublicAccessWork()
+      guard routes.mayHaveRoute(to: port) else { return }
+      try? await Task.sleep(nanoseconds: UInt64(routeRetryInterval * 1e9))
     }
   }
 
@@ -451,21 +487,37 @@ final class MCPServerController: ObservableObject {
   /// running. Returns nil when no Funnel process is alive; otherwise a task that ends them all
   /// with the listener still bound, finishing within about `limit` seconds: at the limit the
   /// remaining processes are killed at once.
+  ///
+  /// It also waits, within the same limit, for queued Tailscale work, for the removal of any
+  /// persistent route to the port, and for listeners still being retired.
   func beginQuitShutdown(limit: TimeInterval = 10) -> Task<Void, Never>? {
     allowPublicRequests(false)
     funnelGeneration += 1
     let ending = sessions.close()
-    guard !ending.isEmpty else { return nil }
-    let stopping = Task.detached(priority: .userInitiated) {
+    let port = self.port
+    guard !ending.isEmpty || routes.isBusy || routes.mayHaveRoute(to: port)
+            || !retiringServers.isEmpty else { return nil }
+    let finished = MCPOnceFlag()
+    let work = Task { @MainActor [weak self] in
       for session in ending { await session.stop() }
+      await self?.confirmNoRoute(to: port)
+      while let self, !self.retiringServers.isEmpty, !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: 50_000_000)
+      }
+      finished.set()
     }
     return Task.detached(priority: .userInitiated) {
-      let deadline = Task.detached {
-        try? await Task.sleep(nanoseconds: UInt64(limit * 1e9))
-        stopping.cancel()
+      let deadline = Date().addingTimeInterval(limit)
+      while !finished.isSet, !Date().isOnOrAfter(deadline) {
+        try? await Task.sleep(nanoseconds: 50_000_000)
       }
-      await stopping.value
-      deadline.cancel()
+      guard !finished.isSet else { return }
+      // At the limit: kill what is left at once and give it a moment.
+      work.cancel()
+      let killDeadline = Date().addingTimeInterval(1.5)
+      while !finished.isSet, !Date().isOnOrAfter(killDeadline) {
+        try? await Task.sleep(nanoseconds: 50_000_000)
+      }
     }
   }
 
@@ -558,20 +610,22 @@ final class MCPServerController: ObservableObject {
       ending.forEach { $0.stopNow() }
       return
     }
-    guard !ending.isEmpty else {
+    let oldPort = old.port
+    guard !ending.isEmpty || routes.isBusy || routes.mayHaveRoute(to: oldPort) else {
       old.stop()
       return
     }
+    // Also hold the port through queued Tailscale work and the removal of any persistent
+    // route to it: such a route never enters `sessions`.
     retiringServers.append(old)
-    Task.detached(priority: .userInitiated) { [weak self] in
+    Task { @MainActor [weak self] in
       for session in ending { await session.stop() }
-      await MainActor.run {
-        old.stop()
-        guard let self else { return }
-        self.retiringServers.removeAll { $0 === old }
-        if self.retiringServers.isEmpty, self.startWhenRetired, self.isEnabled {
-          self.startServer()
-        }
+      await self?.confirmNoRoute(to: oldPort)
+      old.stop()
+      guard let self else { return }
+      self.retiringServers.removeAll { $0 === old }
+      if self.retiringServers.isEmpty, self.startWhenRetired, self.isEnabled {
+        self.startServer()
       }
     }
   }
@@ -700,4 +754,47 @@ final class MCPFunnelSessionSlot: @unchecked Sendable {
     stopping.removeAll { !$0.isRunning || $0 === ended }
     stopping.append(ended)
   }
+}
+
+/// Ports that may still have a persistent Funnel route (one the app didn't start, such as a
+/// `--bg` route set up by hand), and whether Tailscale work is queued. Updated from that work
+/// off the main thread, so the listener is never released while such a route may remain.
+final class MCPFunnelRouteTracker: @unchecked Sendable {
+  private let lock = NSLock()
+  private var suspected: Set<Int> = []
+  private var operations = 0
+
+  var isBusy: Bool { lock.withLock { operations > 0 } }
+
+  func mayHaveRoute(to port: Int) -> Bool { lock.withLock { suspected.contains(port) } }
+
+  func beginOperation() { lock.withLock { operations += 1 } }
+  func endOperation() { lock.withLock { operations = max(0, operations - 1) } }
+
+  func clear(_ port: Int) { lock.withLock { _ = suspected.remove(port) } }
+
+  /// Records what a status check found.
+  func note(_ state: MCPFunnelState, port: Int) {
+    switch state {
+    case .on: lock.withLock { _ = suspected.insert(port) }
+    case .off, .conflict, .unavailable: clear(port)
+    }
+  }
+
+  /// Records a removal. A route counts as gone when the removal was confirmed, or when
+  /// Tailscale isn't installed or running, so nothing can forward to the port.
+  func note(removal result: Result<Void, MCPFunnelError>, port: Int) {
+    switch result {
+    case .success, .failure(.unavailable): clear(port)
+    case .failure: lock.withLock { _ = suspected.insert(port) }
+    }
+  }
+}
+
+/// A flag set once, readable from any thread.
+final class MCPOnceFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = false
+  var isSet: Bool { lock.withLock { value } }
+  func set() { lock.withLock { value = true } }
 }

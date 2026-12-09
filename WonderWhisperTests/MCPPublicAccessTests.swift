@@ -831,12 +831,76 @@ struct MCPPublicAccessControllerTests {
     fake.statusDelay = 0.2
     controller.turnOnPublicAccess()
     #expect(!controller.hasRunningFunnel)
-    // Nothing is running yet, so the app may quit at once, and the start can't launch after.
-    #expect(controller.beginQuitShutdown() == nil)
+    // The quit closes Funnel first, so the start can't launch, then drains it.
+    let quitting = try #require(controller.beginQuitShutdown())
+    await quitting.value
     await controller.waitForPublicAccessWork()
     #expect(!fake.calls.contains(MCPTailscaleFunnel.foregroundArguments(port: controller.port)))
     #expect(fake.process == nil)
     #expect(!controller.hasRunningFunnel)
+  }
+
+  /// Starts the server with a persistent route to its port that Tailscale won't remove yet.
+  private func startWithStubbornRoute(
+    _ controller: MCPServerController, fake: FakeTailscale
+  ) async {
+    controller.routeRetryInterval = 0.05
+    await start(controller)
+    fake.funnelPort = controller.port
+    fake.ignoresOff = true
+    controller.refreshPublicAccess()
+    await controller.waitForPublicAccessWork()
+  }
+
+  @Test func aPersistentRouteStillBeingRemovedKeepsTheListenerBound() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await startWithStubbornRoute(controller, fake: fake)
+    let port = controller.port
+    guard case .failed = controller.publicAccess else {
+      Issue.record("Expected a failed removal, got \(controller.publicAccess)")
+      return
+    }
+
+    controller.setEnabled(false)
+    try await Task.sleep(nanoseconds: 300_000_000)
+    // The route still points at the port, so the app keeps it while retrying the removal.
+    let held = MCPRawHTTP.occupy(port: port)
+    if let held { close(held) }
+    #expect(held == nil)
+    #expect(fake.funnelPort == port)
+
+    fake.ignoresOff = false
+    await controller.waitForRetiredListeners()
+    #expect(fake.funnelPort == nil)
+    var holder: Int32?
+    for _ in 0..<100 {
+      holder = MCPRawHTTP.occupy(port: port)
+      if holder != nil { break }
+      try? await Task.sleep(nanoseconds: 20_000_000)
+    }
+    if let holder { close(holder) }
+    #expect(holder != nil)
+  }
+
+  @Test func aQuitRemovesAPersistentRouteButNeverWaitsPastItsLimit() async throws {
+    let fake = FakeTailscale()
+    let (controller, cleanUp) = try makeController(fake: fake)
+    defer { cleanUp() }
+    await startWithStubbornRoute(controller, fake: fake)
+    let port = controller.port
+
+    let start = Date()
+    let stuck = try #require(controller.beginQuitShutdown(limit: 0.3))
+    await stuck.value
+    #expect(Date().timeIntervalSince(start) < 10)
+    #expect(fake.funnelPort == port)
+
+    fake.ignoresOff = false
+    let quitting = try #require(controller.beginQuitShutdown())
+    await quitting.value
+    #expect(fake.funnelPort == nil)
   }
 
   @Test func aQuitNeverWaitsPastItsLimit() async throws {

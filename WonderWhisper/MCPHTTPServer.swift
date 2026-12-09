@@ -30,6 +30,8 @@ final class MCPHTTPServer: @unchecked Sendable {
 
   private let queue = DispatchQueue(label: "WonderWhisper.MCPHTTPServer", qos: .utility)
   private let requestedPort: Int
+  /// The port this server listens on (or tried to).
+  var port: Int { requestedPort }
   private let limits: MCPServerLimits
   private let gate: MCPRequestGate
   private let handler: any MCPRequestHandling

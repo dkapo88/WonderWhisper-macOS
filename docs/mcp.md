@@ -154,7 +154,10 @@ How it works:
   restart on the same port waits for it.
 - **Persistent routes are removed, never trusted.** A `--bg` Funnel to the MCP port (set up by
   hand, for example) would outlive the app. When the app finds one, it removes it with
-  `tailscale funnel --https=443 off`. Status checks run `tailscale status --json` and
+  `tailscale funnel --https=443 off`. Until that removal is confirmed, the app keeps the
+  port bound (refusing public requests) even when the server is turned off or its port
+  changes, and tries again; a quit waits for it within its 10-second limit. If Tailscale isn't
+  running or installed, nothing can forward, so that counts as removed. Status checks run `tailscale status --json` and
   `tailscale funnel status --json`, with no shell. If port 443 on your tailnet name serves
   something else, the app says so and changes nothing.
 - Tailscale marks every request that comes through Funnel with `Tailscale-Funnel-Request` (and
