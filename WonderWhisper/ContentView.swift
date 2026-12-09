@@ -30,7 +30,7 @@ struct ContentView: View {
       MainSidebar(vm: vm, history: vm.history, meetings: vm.meetingCoordinator, selection: selectionBinding)
         .navigationSplitViewColumnWidth(min: 180, ideal: Layout.sidebar, max: 260)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-          settingsButton
+          MainSidebarFooter(updates: UpdaterController.shared.availability)
         }
     } detail: {
       VStack(spacing: 0) {
@@ -85,23 +85,6 @@ struct ContentView: View {
         vm.simpleSidebarSelection = newValue
       }
     )
-  }
-
-  private var settingsButton: some View {
-    Button {
-      SettingsRouter.shared.openSettingsWindow()
-    } label: {
-      Label("Settings", systemImage: "gearshape")
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.borderless)
-    .foregroundStyle(.secondary)
-    // Lines the gear up with the sidebar row icons above it.
-    .padding(.horizontal, DesignTokens.Spacing.medium + DesignTokens.Spacing.xxSmall)
-    .padding(.vertical, DesignTokens.Spacing.small)
-    .background(DesignTokens.Palette.sidebarBackground)
-    .help("Open Settings (⌘,)")
   }
 
   /// The Timeline page a meeting or Compare was opened from. It stays mounted, hidden, under

@@ -461,6 +461,12 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-09: Update indicator in the main window sidebar (issue #152): Sparkle's scheduled
+  checks use gentle reminders, so a found update shows as an "Update" capsule beside Settings
+  (and the menu bar item reads "Install Update…") instead of an alert popping up. The idle
+  refresh icon runs a quiet check with brief checking / up-to-date feedback; the capsule opens
+  Sparkle's update window. `UpdateAvailability` holds the state behind an `UpdateDriver`, so
+  tests run offline; `UpdateSidebarClickTests` clicks both states off screen.
 - 2026-12-09: Public MCP access for cloud agents (issue #39): Tailscale Funnel on/off from Settings
   (`MCPTailscaleFunnel`, a foreground Funnel under `MCPWatchedProcess` that ends with the app),
   Funnel requests refused unless public access is on, stricter public rate limits with doubling

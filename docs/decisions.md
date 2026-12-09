@@ -3,6 +3,15 @@
 Product and technical decisions, newest first, with what they rule out. The behaviour itself is
 in [spec.md](spec.md).
 
+## 2026-12-09: Update indicator in the sidebar, scheduled checks without alerts (issue #152)
+
+| Choice | Rejected | Why |
+|---|---|---|
+| Sparkle gentle reminders: scheduled checks never open Sparkle's alert; the sidebar capsule and the menu bar's "Install Update…" show the update | Let Sparkle show its alert when it judges the app in focus | The alert popped up over the user's work; the menu bar item keeps the update visible when the main window is closed. |
+| The sidebar's check is a quiet background check with feedback in place | Sparkle's visible check window | A quick check should not open windows; "Check for Updates…" in the menu bar still uses Sparkle's window. |
+| Offline scheduled checks show nothing; only a check the user started shows the warning | A persistent error icon | A laptop that is often offline would show a warning all day. |
+| The update control shares the Settings row | A row of its own | The sidebar footer keeps its height. |
+
 ## 2026-12-09: Public MCP access with Tailscale Funnel (issue #39)
 
 | Choice | Rejected | Why |
