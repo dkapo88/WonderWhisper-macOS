@@ -100,6 +100,9 @@ Unknown versions get 400 with `-32022` and the supported list. GET and DELETE ge
   the MCP method and tool name, the status and whether the token was accepted. It is in memory
   only (gone when the app quits) and never holds tokens, header values, addresses, tool
   arguments or search text. Method and tool names the server doesn't know show as `other`.
+  Identical refused requests in a row fold into one row with a count (×N), and Settings gets
+  at most one pending update however fast requests arrive, so a flood of bad requests can't
+  push out the rest of the log or stall the app.
 - **Read-only store access.** Meeting ids must be UUIDs; paths are built only from the parsed
   UUID and must resolve inside the meeting store (symlinks out are refused). Meeting content is
   returned as data and nothing in the server interprets it. Tool descriptions tell agents to

@@ -71,11 +71,11 @@ final class MCPServerController: ObservableObject {
   private let rateLimiter = MCPRequestRateLimiter.local()
   private let publicRateLimiter = MCPRequestRateLimiter.publicLimiter()
   private let funnel: MCPTailscaleFunnel
-  /// Snapshots reach the main queue in the order they were taken, so a Clear is never undone
-  /// by an older snapshot.
-  private lazy var log = MCPAccessLog { [weak self] entries in
+  /// At most one update is queued however many requests arrive; it reads the latest entries
+  /// when it runs, so a Clear is never undone by an older snapshot.
+  private lazy var log: MCPAccessLog = MCPAccessLog { [weak self] in
     DispatchQueue.main.async {
-      MainActor.assumeIsolated { self?.accessLog = entries }
+      MainActor.assumeIsolated { self?.publishAccessLog() }
     }
   }
   /// Whether the gate serves requests that come through Funnel.
@@ -360,6 +360,10 @@ final class MCPServerController: ObservableObject {
 
   func clearAccessLog() {
     log.clear()
+  }
+
+  private func publishAccessLog() {
+    accessLog = log.takeChanges()
   }
 
   private var isFunnelBusy: Bool {

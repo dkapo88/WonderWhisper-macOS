@@ -426,6 +426,11 @@ struct MCPAccessLogRow: View {
         .font(.callout.monospaced())
         .lineLimit(1)
         .truncationMode(.tail)
+      if entry.repeats > 1 {
+        Text("×\(entry.repeats)")
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
       Spacer(minLength: DesignTokens.Spacing.xSmall)
       StatusBadge(Self.kind(entry.outcome), "\(Self.label(entry.outcome)) (\(entry.status))")
     }

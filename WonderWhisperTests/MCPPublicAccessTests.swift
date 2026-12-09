@@ -407,6 +407,36 @@ struct MCPPublicAccessTests {
     }
   }
 
+  @Test func aFloodOfRefusedRequestsFoldsAndNotifiesOnce() {
+    let notices = MCPTestCounter()
+    let log = MCPAccessLog(capacity: 3) { notices.increment() }
+    log.record(head: .post(port: 1, token: nil), body: nil, status: 200, outcome: .allowed,
+               isPublic: false)
+    for _ in 0..<10_000 {
+      log.record(head: .post(port: 1, token: nil), body: nil, status: 401,
+                 outcome: .unauthorized, isPublic: true)
+    }
+    // One entry for the flood, and the earlier request is still there.
+    #expect(log.entries.count == 2)
+    #expect(log.entries.first?.repeats == 10_000)
+    #expect(log.entries.last?.outcome == .allowed)
+    // Observers were told once, not once per request, until they read the changes.
+    #expect(notices.value == 1)
+    _ = log.takeChanges()
+    log.record(head: .post(port: 1, token: nil), body: nil, status: 429, outcome: .lockedOut,
+               isPublic: true)
+    log.clear()
+    #expect(notices.value == 2)
+    #expect(log.takeChanges().isEmpty)
+
+    // Allowed requests are never folded.
+    log.record(head: .post(port: 1, token: nil), body: nil, status: 200, outcome: .allowed,
+               isPublic: false)
+    log.record(head: .post(port: 1, token: nil), body: nil, status: 200, outcome: .allowed,
+               isPublic: false)
+    #expect(log.entries.count == 2)
+  }
+
   @Test func accessLogIsCappedNewestFirstAndClears() {
     let clock = TestClock()
     let log = MCPAccessLog(capacity: 3, now: { clock.now })
@@ -755,6 +785,13 @@ struct MCPPublicAccessControllerTests {
     #expect(fake.process == nil)
     #expect(controller.status == .running(port: port))
   }
+}
+
+final class MCPTestCounter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  var value: Int { lock.withLock { count } }
+  func increment() { lock.withLock { count += 1 } }
 }
 
 final class MCPTestFlag: @unchecked Sendable {
