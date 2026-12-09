@@ -8,11 +8,41 @@ protocol DictationTextInserting: AnyObject {
     /// Returns how the text was handed over, for the dictation timing line.
     @discardableResult
     func insert(_ text: String, targetProcessIdentifier: pid_t?) -> DictationPasteMethod
+    /// Does the slow parts of a paste ahead of it, while the user is still talking. It may
+    /// block, so it is called off the dictation's critical path; skipping it changes nothing
+    /// but the paste's speed.
+    func prepareInsertion(targetBundleIdentifier: String?)
+    /// Releases whatever `prepareInsertion` kept, when no paste will use it.
+    func discardPreparedInsertion()
+}
+
+extension DictationTextInserting {
+    func prepareInsertion(targetBundleIdentifier: String?) {}
+    func discardPreparedInsertion() {}
 }
 
 final class InsertionService: DictationTextInserting {
     var useAXInsertion: Bool = false
     private static let syntheticPasteSuppressionDuration: TimeInterval = 0.35
+    private let preparedClipboard = PreparedPasteboardSnapshot()
+    private let pasteKeyCache = PasteKeyCodeCache()
+    private let pasteScript = PasteAppleScript.shared
+
+    /// Reads the clipboard (to restore it after the paste), resolves the Command-V key for the
+    /// current keyboard layout and, for an app pasted into through System Events, compiles the
+    /// paste script when Automation is already granted. Nothing is sent to any other app, so
+    /// no permission prompt can appear because of it.
+    func prepareInsertion(targetBundleIdentifier: String?) {
+        preparedClipboard.prepare()
+        pasteKeyCache.resolve(with: Self.currentLayoutPasteKeyCode)
+        if let targetBundleIdentifier, prefersAppleScript(for: targetBundleIdentifier) {
+            pasteScript.prepare(permission: PasteAppleScript.currentAutomationPermission())
+        }
+    }
+
+    func discardPreparedInsertion() {
+        preparedClipboard.discard()
+    }
 
     @discardableResult
     func insert(_ text: String, targetProcessIdentifier: pid_t? = nil) -> DictationPasteMethod {
@@ -54,8 +84,11 @@ final class InsertionService: DictationTextInserting {
             return .axValue
         }
         // Fallback: write to pasteboard (optionally as rich text) + Command-V with clipboard restore
-        let snapshot = PasteboardSnapshot()
         let pb = NSPasteboard.general
+        // The complete clipboard, to put back afterwards: the one read while recording when the
+        // clipboard has not changed since, otherwise read now.
+        let (snapshot, wasPrepared) = preparedClipboard.take(for: pb)
+        AppLog.insertion.log("Insertion clipboard snapshot prepared=\(wasPrepared, privacy: .public)")
         pb.clearContents()
 
         // Prefer rich text (HTML/RTF) if enabled; always include plain text as a fallback
@@ -84,7 +117,7 @@ final class InsertionService: DictationTextInserting {
         // - Always fall back to synthesized Command+V if the chosen method fails
         let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
         AppLog.insertion.log("Insertion pasteboard prepared changeCount=\(ourChange, privacy: .public) frontBundle=\(frontBundle, privacy: .public)")
-        let preferAppleScript = shouldPreferAppleScript(for: frontBundle) || AppConfig.defaults.bool(forKey: "insertion.useAppleScriptPaste")
+        let preferAppleScript = prefersAppleScript(for: frontBundle)
         // Ordered paste-method fallback. Each entry carries its own success logs for the
         // primary (first-tried) and fallback (second-tried) positions, so the messages match
         // the previous explicit branches exactly.
@@ -162,6 +195,13 @@ final class InsertionService: DictationTextInserting {
         return false
     }
 
+    /// Whether `bundleID` is pasted into through System Events first (a known app, or the
+    /// user's "always use AppleScript paste" setting).
+    private func prefersAppleScript(for bundleID: String) -> Bool {
+        shouldPreferAppleScript(for: bundleID)
+            || AppConfig.defaults.bool(forKey: "insertion.useAppleScriptPaste")
+    }
+
     private func shouldPreferAppleScript(for bundleID: String) -> Bool {
         // Known apps where CGEvent Cmd+V can be ignored intermittently
         let prefer: Set<String> = [
@@ -180,20 +220,14 @@ final class InsertionService: DictationTextInserting {
     }
 
     private func pasteUsingAppleScript() -> Bool {
+        // A declined Automation permission fails every time, so the next method runs at once.
+        guard !pasteScript.isAutomationDenied else {
+            AppLog.insertion.log("AppleScript paste skipped: Automation for System Events was declined")
+            return false
+        }
         suppressSyntheticPasteHotkeys()
         // Requires Automation (Apple Events) permission to control System Events
-        let script = """
-        tell application "System Events"
-            keystroke "v" using command down
-        end tell
-        """
-        var err: NSDictionary?
-        let ok = NSAppleScript(source: script)?.executeAndReturnError(&err) != nil
-        if !ok {
-            let msg = (err?[NSAppleScript.errorMessage as String] as? String) ?? "unknown error"
-            AppLog.insertion.error("AppleScript paste error: \(msg, privacy: .public)")
-        }
-        return ok
+        return pasteScript.paste()
     }
 
     private func insertIntoFirstResponder(_ text: String) -> Bool {
@@ -282,13 +316,18 @@ final class InsertionService: DictationTextInserting {
     }
 
     /// The key that types "v" with Command held under the current keyboard layout, so the
-    /// Cmd+V fallback still pastes on Dvorak, AZERTY and similar. Input-source APIs must run
-    /// on the main thread.
+    /// Cmd+V fallback still pastes on Dvorak, AZERTY and similar. Resolved while recording
+    /// (`prepareInsertion`); resolved here only when that did not happen or the layout changed.
     private func resolvePasteKeyCode() -> CGKeyCode {
+        pasteKeyCache.value ?? pasteKeyCache.resolve(with: Self.currentLayoutPasteKeyCode)
+    }
+
+    /// Reads the current keyboard layout. Input-source APIs must run on the main thread.
+    private static func currentLayoutPasteKeyCode() -> CGKeyCode {
         var keyCode = CGKeyCode(kVK_ANSI_V)
         let resolve = {
             guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else { return }
-            keyCode = Self.pasteKeyCode(inputSource: source)
+            keyCode = pasteKeyCode(inputSource: source)
         }
         if Thread.isMainThread {
             resolve()
@@ -340,7 +379,7 @@ final class InsertionService: DictationTextInserting {
 
     private func axPressPasteInFrontApp() -> Bool {
         // Requires Accessibility permission; works under sandbox
-        FrontmostAppMenu.pressItem { item in
+        FrontmostAppMenu.pressEditMenuItem { item in
             // Looks like Paste: by title or by its Cmd+V shortcut
             var titleObj: CFTypeRef?
             _ = AXUIElementCopyAttributeValue(item, kAXTitleAttribute as CFString, &titleObj)

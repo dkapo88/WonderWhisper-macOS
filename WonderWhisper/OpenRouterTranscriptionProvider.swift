@@ -26,18 +26,26 @@ final class OpenRouterTranscriptionProvider: TranscriptionProvider {
         let language = Self.language(for: settings)
         // A prompt override or synced setting can still name a retired model.
         let model = OpenRouterVoiceModel.upgraded(settings.model)
-        let cacheKey = TranscriptionCache.shared.key(
+        let lookupKey = TranscriptionCache.shared.lookupKey(
             for: fileURL,
             provider: "openrouter",
             model: model,
             language: language,
-            preprocessing: false
+            context: settings.context
         )
-        if let key = cacheKey, let cached = TranscriptionCache.shared.lookup(key) {
+        if let key = lookupKey, let cached = TranscriptionCache.shared.lookup(key) {
             return cached
         }
 
         let data = try Data(contentsOf: fileURL)
+        // A fresh recording skipped the lookup; its key comes from the bytes just read.
+        let cacheKey = lookupKey ?? TranscriptionCache.shared.key(
+            for: fileURL,
+            data: data,
+            provider: "openrouter",
+            model: model,
+            language: language
+        )
         let body = OpenRouterHTTPClient.TranscriptionRequest(
             input_audio: .init(data: data.base64EncodedString(), format: format),
             model: model,
@@ -103,5 +111,11 @@ final class OpenRouterTranscriptionProvider: TranscriptionProvider {
             return nil
         }
         return trimmed
+    }
+}
+
+extension OpenRouterTranscriptionProvider: TranscriptionConnectionPrewarming {
+    func prewarmConnection(settings: TranscriptionSettings) {
+        client.prewarm(settings.endpoint)
     }
 }

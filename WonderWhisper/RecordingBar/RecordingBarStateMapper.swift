@@ -2,14 +2,14 @@ import Foundation
 
 /// Turns what the view model publishes about a dictation into the bar's state.
 ///
-/// The inputs are `isRecording`, the polled `status` string ("Recording", "Transcribing",
+/// The inputs are `isRecording`, the pushed `status` string ("Recording", "Transcribing",
 /// "Processing", "Inserting", "Idle", "Error: …" or an agent's "Waiting for …") and an
 /// explicit cancel. Done and cancelled are moments rather than states the app holds, so the
 /// mapper remembers where the session is; the bar then dismisses itself.
 struct RecordingBarStateMapper {
   private(set) var state: RecordingBarState = .hidden
   /// The controller reported a live stage this session. A stop that never got that far
-  /// (a start that failed, a tap too short to poll) is dismissed without a tick.
+  /// (a start that failed) is dismissed without a tick.
   private var sawLiveStatus = false
   /// The status when the session began, so an error left over from the previous session
   /// is not shown again. Cleared once the session reaches a live stage.

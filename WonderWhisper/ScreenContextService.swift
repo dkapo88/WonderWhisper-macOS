@@ -4,7 +4,7 @@ import AppKit
 import Carbon.HIToolbox
 
 final class ScreenContextService {
-    private let backgroundQueue = DispatchQueue(label: "com.wonderwhisper.screencontext", qos: .utility)
+    private let termsCache = ScreenContextTermsCache()
     private let clipboardQueue = DispatchQueue(label: "com.wonderwhisper.screencontext.clipboard", qos: .userInitiated)
     
     func frontmostAppNameAndBundle() -> (name: String?, bundleId: String?) {
@@ -12,7 +12,7 @@ final class ScreenContextService {
         return (app?.localizedName, app?.bundleIdentifier)
     }
 
-    func activeTextField() -> String? {
+    func activeTextField() -> ActiveTextFieldContext? {
         let sys = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(sys, 0.25)
         var focused: AnyObject?
@@ -34,23 +34,42 @@ final class ScreenContextService {
             return nil
         }
 
+        // The cursor belongs to the focused element, so it is only reported with that
+        // element's own text.
         if let direct = copyValueAttribute(from: axElement) {
-            return direct
+            return ActiveTextFieldContext(text: direct, cursorLocation: cursorLocation(in: axElement))
         }
 
         if let entireRange = copyEntireRangeValue(from: axElement) {
-            return entireRange
+            return ActiveTextFieldContext(text: entireRange, cursorLocation: cursorLocation(in: axElement))
         }
 
         if let childValue = copyValueFromChildren(from: axElement) {
-            return childValue
+            return ActiveTextFieldContext(text: childValue, cursorLocation: nil)
         }
 
         if let selection = copySelectedValue(from: axElement), !selection.isEmpty {
-            return selection
+            return ActiveTextFieldContext(text: selection, cursorLocation: nil)
         }
 
         return nil
+    }
+
+    /// The insertion point's UTF-16 offset in the element's text, when the element reports one.
+    private func cursorLocation(in element: AXUIElement) -> Int? {
+        var rangeValue: AnyObject?
+        guard AXUIElementCopyAttributeValue(
+            element, kAXSelectedTextRangeAttribute as CFString, &rangeValue
+        ) == .success else { return nil }
+        return Self.range(from: rangeValue)?.location
+    }
+
+    private static func range(from value: AnyObject?) -> CFRange? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange(location: 0, length: 0)
+        // CFGetTypeID check above ensures this is an AXValue
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range) else { return nil }
+        return range
     }
 
     private func copyValueFromChildren(from element: AXUIElement, depth: Int = 0) -> String? {
@@ -147,7 +166,7 @@ final class ScreenContextService {
         let ax = readAXSelection()
         if let text = ax.text { return text }
         guard ax.canFallBack else { return nil }
-        // AX APIs failed; try pasteboard fallback for better cross-app compatibility
+        // AX could not read this app's selection at all; copy it through the pasteboard instead.
         return clipboardQueue.sync(execute: copySelectedTextNonDestructively)
     }
 
@@ -157,70 +176,142 @@ final class ScreenContextService {
         readAXSelection().text
     }
 
-    /// AX-only read of the focused element's selection. `canFallBack` is false when the focused
-    /// element is not a real AX element; `selectedText()` never tried the pasteboard then.
+    /// Whether an AX error means the app does not expose the asked-for value through
+    /// Accessibility at all, which is the only case the pasteboard copy fallback is for.
+    /// Success (even with nothing selected), Accessibility being off, or a bad argument are
+    /// answers in their own right and never start a synthetic Command-C.
+    static func axCannotRead(_ error: AXError) -> Bool {
+        switch error {
+        case .attributeUnsupported, .parameterizedAttributeUnsupported, .noValue,
+             .notImplemented, .cannotComplete, .failure:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Whether the pasteboard copy fallback may run after an AX read that returned no text.
+    /// `rangeLength` is the selection range's length when AX reported the range.
+    static func selectionNeedsCopyFallback(
+        selectedText: AXError, selectedRange: AXError, rangeLength: Int?
+    ) -> Bool {
+        if selectedRange == .success, let rangeLength {
+            // AX knows the selection: empty means nothing is selected; non-empty means text is
+            // selected but its string could not be read.
+            return rangeLength > 0
+        }
+        // No range. An empty selected-text answer is still an answer.
+        if selectedText == .success { return false }
+        return axCannotRead(selectedText) && axCannotRead(selectedRange)
+    }
+
+    /// AX-only read of the focused element's selection. `canFallBack` is true only when
+    /// Accessibility could not read the selection (see `selectionNeedsCopyFallback`), never
+    /// when it answered that nothing is selected.
     private func readAXSelection() -> (text: String?, canFallBack: Bool) {
         let sys = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(sys, 0.25)
         var focused: AnyObject?
         let err = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused)
-        if err == .success, let element = focused {
-            // Direct selected text
-            var sel: AnyObject?
-            guard CFGetTypeID(element) == AXUIElementGetTypeID() else { return (nil, false) }
-            let axElement = (element as! AXUIElement)
-            AXUIElementSetMessagingTimeout(axElement, 0.25)
-            let res = AXUIElementCopyAttributeValue(axElement, kAXSelectedTextAttribute as CFString, &sel)
-            if res == .success, let s = sel as? String, !s.isEmpty { return (s, true) }
-            // Range-based selected text
-            var rangeValue: AnyObject?
-            let res2 = AXUIElementCopyAttributeValue(axElement, kAXSelectedTextRangeAttribute as CFString, &rangeValue)
-            if res2 == .success, let axRange = rangeValue {
-                var strForRange: AnyObject?
-
-                let paramRes = AXUIElementCopyParameterizedAttributeValue(
-                    axElement,
-                    kAXStringForRangeParameterizedAttribute as CFString,
-                    axRange,
-                    &strForRange
-                )
-                if paramRes == .success, let s = strForRange as? String, !s.isEmpty { return (s, true) }
-            }
+        guard err == .success, let element = focused else {
+            return (nil, Self.axCannotRead(err))
         }
-        return (nil, true)
+        guard CFGetTypeID(element) == AXUIElementGetTypeID() else { return (nil, false) }
+        let axElement = (element as! AXUIElement)
+        AXUIElementSetMessagingTimeout(axElement, 0.25)
+
+        // Direct selected text
+        var sel: AnyObject?
+        let res = AXUIElementCopyAttributeValue(axElement, kAXSelectedTextAttribute as CFString, &sel)
+        if res == .success, let s = sel as? String, !s.isEmpty { return (s, true) }
+
+        // Range-based selected text
+        var rangeValue: AnyObject?
+        let res2 = AXUIElementCopyAttributeValue(axElement, kAXSelectedTextRangeAttribute as CFString, &rangeValue)
+        if res2 == .success, let axRange = rangeValue {
+            var strForRange: AnyObject?
+
+            let paramRes = AXUIElementCopyParameterizedAttributeValue(
+                axElement,
+                kAXStringForRangeParameterizedAttribute as CFString,
+                axRange,
+                &strForRange
+            )
+            if paramRes == .success, let s = strForRange as? String, !s.isEmpty { return (s, true) }
+        }
+        let needsCopy = Self.selectionNeedsCopyFallback(
+            selectedText: res,
+            selectedRange: res2,
+            rangeLength: Self.range(from: rangeValue)?.length
+        )
+        return (nil, needsCopy)
     }
 
-    func captureFullScreenContextTerms(preferAccurate: Bool) async -> ScreenContextPreprocessingResult? {
-        return await withCheckedContinuation {
-            (continuation: CheckedContinuation<ScreenContextPreprocessingResult?, Never>) in
-            backgroundQueue.async {
-                let svc = ScreenCaptureService()
-                let correctionHints = ScreenContextPreprocessor.defaultCorrectionHints()
-                let preprocessor = ScreenContextPreprocessor(correctionHints: correctionHints)
-                Task {
-                    guard let snapshot = await svc.captureActiveDisplayImage(
-                        maxDimension: 4096,
-                        lossless: true
-                    ) else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-
-                    guard let text = await svc.recognizeText(
-                        from: snapshot,
-                        preferAccurate: preferAccurate,
-                        customWords: correctionHints
-                    ),
-                          !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-
-                    let result = await preprocessor.preprocess(ocrText: text)
-                    continuation.resume(returning: result)
-                }
-            }
+    /// Captures the screen, reads its text and distils spelling terms from it.
+    ///
+    /// `onLocalTerms` receives the locally extracted terms as soon as the screen has been read,
+    /// before the slower Apple Intelligence pass; the return value is the best result. Terms
+    /// captured for this same window within the last few seconds are returned at once.
+    /// The work runs in its own task, and cancelling the caller cancels that task, which stops
+    /// the text recognition request and the on-device model instead of leaving them running.
+    func captureFullScreenContextTerms(
+        preferAccurate: Bool,
+        onLocalTerms: @escaping @Sendable (ScreenContextPreprocessingResult) -> Void
+    ) async -> ScreenContextPreprocessingResult? {
+        let windowKey = ScreenContextWindowKey.frontmost()
+        if let windowKey, let cached = termsCache.result(for: windowKey) {
+            AppLog.screen.log("Screen context: reusing terms captured moments ago for this window")
+            return cached
         }
+        let cache = termsCache
+        return await Self.runCancellable {
+            let capture = ScreenCaptureService()
+            let correctionHints = ScreenContextPreprocessor.defaultCorrectionHints()
+            let preprocessor = ScreenContextPreprocessor(correctionHints: correctionHints)
+            let result = await Self.screenContextTerms(
+                capture: { await capture.captureActiveDisplayImage() },
+                recognize: {
+                    await capture.recognizeText(
+                        in: $0, preferAccurate: preferAccurate, customWords: correctionHints
+                    )
+                },
+                preprocess: { await preprocessor.preprocess(ocrText: $0, onLocalTerms: $1) },
+                onLocalTerms: onLocalTerms
+            )
+            // Only a capture that ran to the end is worth reusing.
+            if let windowKey, let result, !Task.isCancelled {
+                cache.store(result, for: windowKey)
+            }
+            return result
+        }
+    }
+
+    /// Runs `operation` in a task of its own at user-initiated priority (the caller may run
+    /// lower) and ties its life to the caller's: cancelling the caller cancels `operation`.
+    static func runCancellable<Value: Sendable>(
+        _ operation: @escaping @Sendable () async -> Value
+    ) async -> Value {
+        let work = Task.detached(priority: .userInitiated, operation: operation)
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
+    /// The capture pipeline, one stage after another, stopping between stages once cancelled.
+    static func screenContextTerms<Image>(
+        capture: () async -> Image?,
+        recognize: (Image) async -> String?,
+        preprocess: (String, @escaping (ScreenContextPreprocessingResult) -> Void) async
+            -> ScreenContextPreprocessingResult?,
+        onLocalTerms: @escaping (ScreenContextPreprocessingResult) -> Void
+    ) async -> ScreenContextPreprocessingResult? {
+        guard !Task.isCancelled, let image = await capture() else { return nil }
+        guard !Task.isCancelled, let text = await recognize(image),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard !Task.isCancelled else { return nil }
+        return await preprocess(text, onLocalTerms)
     }
 }
 

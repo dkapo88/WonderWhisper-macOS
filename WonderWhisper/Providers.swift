@@ -105,6 +105,12 @@ public protocol TranscriptionProvider {
     func transcribe(fileURL: URL, settings: TranscriptionSettings) async throws -> String
 }
 
+/// A cloud transcriber that uploads a finished recording and can open its connection while the
+/// user is still talking (see `ConnectionPrewarmer`).
+protocol TranscriptionConnectionPrewarming {
+    func prewarmConnection(settings: TranscriptionSettings)
+}
+
 public struct LLMSettings {
     public let endpoint: URL
     public let model: String

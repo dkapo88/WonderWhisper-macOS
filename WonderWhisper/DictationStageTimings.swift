@@ -120,13 +120,16 @@ struct DictationStageTimings: Sendable, Equatable {
   var releaseTail: TimeInterval?
   /// Stopping the audio stream and the file recorder.
   var captureStop: TimeInterval?
-  /// The caller's capture-stopped callback (a main-actor hop).
+  /// The caller's capture-stopped callback (a main-actor hop), from the capture stopping to
+  /// the callback returning. It runs alongside the stages after it, so it is reported on its
+  /// own and is not one of `stopToPasteStages`.
   var onCaptureStopped: TimeInterval?
   var audioPrep: TimeInterval?
   var asr: TimeInterval?
   var vocabulary: TimeInterval?
-  /// Selected text and active text field read after transcription, plus building the prompt
-  /// (frontmost app, clipboard, vocabulary).
+  /// Waiting for the selected text and active text field read that started with the recording
+  /// (nothing, unless it is still running), plus building the prompt (frontmost app,
+  /// clipboard, vocabulary).
   var contextGather: TimeInterval?
   var screenContextWait: TimeInterval?
   var llm: TimeInterval?
@@ -150,8 +153,8 @@ struct DictationStageTimings: Sendable, Equatable {
   /// their sum is the measured part of `keyUp` to `pasteIssued`.
   var stopToPasteStages: [TimeInterval?] {
     [
-      Self.span(keyUp, stopEntered), releaseTail, captureStop, onCaptureStopped, audioPrep, asr,
-      vocabulary, contextGather, screenContextWait, llm, paste
+      Self.span(keyUp, stopEntered), releaseTail, captureStop, audioPrep, asr, vocabulary,
+      contextGather, screenContextWait, llm, paste
     ]
   }
 

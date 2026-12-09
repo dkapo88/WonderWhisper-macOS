@@ -257,12 +257,12 @@ struct TranscriptionBackendBenchmarkTests {
         iterations: iterations,
         detail: String(format: "%.1fs WAV", longClip.durationSeconds)
       ) {
-        _ = TranscriptionCache.shared.key(
+        _ = TranscriptionCache.shared.lookupKey(
           for: longClip.wavURL,
           provider: "groq",
           model: AppConfig.defaultTranscriptionModel,
           language: "en",
-          preprocessing: false
+          context: "reprocess"
         )
       })
     }

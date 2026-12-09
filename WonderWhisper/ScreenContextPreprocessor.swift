@@ -5,12 +5,12 @@ import NaturalLanguage
 import FoundationModels
 #endif
 
-enum ScreenContextPreprocessingMethod: String, Codable, Equatable {
+enum ScreenContextPreprocessingMethod: String, Codable, Equatable, Sendable {
   case appleIntelligence = "AppleIntelligenceTerms"
   case localKeywords = "LocalKeywordTerms"
 }
 
-struct ScreenContextPreprocessingResult: Equatable {
+struct ScreenContextPreprocessingResult: Equatable, Sendable {
   let terms: [String]
   let method: ScreenContextPreprocessingMethod
 
@@ -20,15 +20,22 @@ struct ScreenContextPreprocessingResult: Equatable {
 }
 
 final class ScreenContextPreprocessor {
+  /// Refines the locally extracted terms (OCR text, local terms); nil or empty keeps them.
+  typealias Refiner = @Sendable (_ ocrText: String, _ localTerms: [String]) async -> [String]?
+
   private let useAppleIntelligence: Bool
   private let maxTerms: Int
   private let correctionHints: [String]
   private let maxInputCharacters = 10_000
+  /// Stands in for Apple Intelligence in tests.
+  private let refiner: Refiner?
 
   init(useAppleIntelligence: Bool = true,
        maxTerms: Int = 40,
-       correctionHints: [String] = ScreenContextPreprocessor.defaultCorrectionHints()) {
+       correctionHints: [String] = ScreenContextPreprocessor.defaultCorrectionHints(),
+       refiner: Refiner? = nil) {
     self.useAppleIntelligence = useAppleIntelligence
+    self.refiner = refiner
     self.maxTerms = max(1, maxTerms)
     self.correctionHints = ScreenContextTermExtractor.normalizeCommaSeparated(
       correctionHints.joined(separator: ","),
@@ -62,7 +69,15 @@ final class ScreenContextPreprocessor {
     return ScreenContextTermExtractor.normalizeCommaSeparated(hints.joined(separator: ","), limit: 120)
   }
 
-  func preprocess(ocrText: String) async -> ScreenContextPreprocessingResult? {
+  /// Turns OCR text into spelling terms in two tiers. The locally extracted terms are ready
+  /// at once and are handed to `onLocalTerms` before the slower Apple Intelligence pass
+  /// starts, so a caller that cannot wait already has them. The return value is the best
+  /// result: the refined terms when that pass succeeds, otherwise the local ones.
+  /// A cancelled task skips or abandons the refinement and returns the local terms.
+  func preprocess(
+    ocrText: String,
+    onLocalTerms: ((ScreenContextPreprocessingResult) -> Void)? = nil
+  ) async -> ScreenContextPreprocessingResult? {
     let trimmed = ocrText.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
 
@@ -71,18 +86,25 @@ final class ScreenContextPreprocessor {
       limit: maxTerms,
       correctionHints: correctionHints
     )
+    let localResult = localTerms.isEmpty
+      ? nil : ScreenContextPreprocessingResult(terms: localTerms, method: .localKeywords)
+    if let localResult { onLocalTerms?(localResult) }
 
-    if useAppleIntelligence,
-       let appleTerms = await refineWithAppleIntelligence(ocrText: trimmed, localTerms: localTerms),
-       !appleTerms.isEmpty {
+    if useAppleIntelligence, !Task.isCancelled,
+       let appleTerms = await refine(ocrText: trimmed, localTerms: localTerms),
+       !appleTerms.isEmpty, !Task.isCancelled {
       return ScreenContextPreprocessingResult(
         terms: merge(primary: appleTerms, fallback: localTerms, limit: maxTerms),
         method: .appleIntelligence
       )
     }
 
-    guard !localTerms.isEmpty else { return nil }
-    return ScreenContextPreprocessingResult(terms: localTerms, method: .localKeywords)
+    return localResult
+  }
+
+  private func refine(ocrText: String, localTerms: [String]) async -> [String]? {
+    if let refiner { return await refiner(ocrText, localTerms) }
+    return await refineWithAppleIntelligence(ocrText: ocrText, localTerms: localTerms)
   }
 
   private func merge(primary: [String], fallback: [String], limit: Int) -> [String] {

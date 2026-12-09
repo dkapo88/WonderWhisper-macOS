@@ -14,7 +14,6 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
   private nonisolated let audioChunkSource = AudioChunkSource()
 
   private var webSocketTask: URLSessionWebSocketTask?
-  private var urlSession: URLSession?
   private var activeSessionID: UUID?
   private var isStreaming = false
   private var isServerDone = false
@@ -41,6 +40,29 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     self.endpointURL = endpointURL
     self.fallbackProvider = XAITranscriptionProvider(client: MultipartHTTPClient(.xai, apiKeyProvider: apiKeyProvider))
   }
+
+  /// The ephemeral session every stream runs on. It keeps the timeouts each stream used to set
+  /// on a session of its own, so it is rebuilt only when the transcription timeout setting
+  /// changes; a stream still running on the old one finishes there.
+  final class SharedSessions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: (timeout: TimeInterval, session: URLSession)?
+
+    func session(timeout: TimeInterval) -> URLSession {
+      lock.withLock {
+        if let current, current.timeout == timeout { return current.session }
+        current?.session.finishTasksAndInvalidate()
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = max(30, timeout)
+        config.timeoutIntervalForResource = max(30, timeout + 30)
+        let session = URLSession(configuration: config)
+        current = (timeout, session)
+        return session
+      }
+    }
+  }
+
+  private static let sessions = SharedSessions()
 
   nonisolated func transcribe(fileURL: URL, settings: TranscriptionSettings) async throws -> String {
     try await fallbackProvider.transcribe(fileURL: fileURL, settings: settings)
@@ -72,17 +94,15 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
       "xAIStreaming: Connecting language=\(Self.language(for: settings) ?? "auto", privacy: .public) keyterms=\(settings.vocabularyTerms.count, privacy: .public)"
     )
 
-    let config = URLSessionConfiguration.default
-    config.timeoutIntervalForRequest = max(30, settings.timeout)
-    config.timeoutIntervalForResource = max(30, settings.timeout + 30)
-    let session = URLSession(configuration: config)
+    // One session for every dictation, so a new stream reuses its DNS and TLS state instead of
+    // starting from nothing each time.
+    let session = Self.sessions.session(timeout: settings.timeout)
 
     var request = URLRequest(url: url)
     request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
     let task = session.webSocketTask(with: request)
     let sessionID = UUID()
-    urlSession = session
     webSocketTask = task
     activeSessionID = sessionID
     isStreaming = true
@@ -341,10 +361,9 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider {
     sendTask = nil
     receiveTask?.cancel()
     receiveTask = nil
+    // The session is shared and outlives the stream; only this stream's task is closed.
     webSocketTask?.cancel(with: .normalClosure, reason: nil)
     webSocketTask = nil
-    urlSession?.invalidateAndCancel()
-    urlSession = nil
     isCreated = false
     isServerDone = false
     didReceiveDone = false

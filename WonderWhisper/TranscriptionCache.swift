@@ -47,33 +47,41 @@ final class TranscriptionCache {
 
     private init() {}
 
-    func key(for fileURL: URL, provider: String, model: String, language: String?, preprocessing: Bool, vocabularyTerms: [String] = []) -> TranscriptionCacheKey? {
+    /// The context label of a dictation that has just been recorded. Its file is new, so a
+    /// lookup could only miss, and hashing it for one would read the whole file a second time.
+    static let freshRecordingContext = "hotkey"
+
+    /// The key to look up before transcribing `fileURL`, or nil for a recording that was only
+    /// just made (`context` is `freshRecordingContext`): nothing can be cached for it yet.
+    func lookupKey(for fileURL: URL, provider: String, model: String, language: String?,
+                   vocabularyTerms: [String] = [], context: String?) -> TranscriptionCacheKey? {
+        guard context != Self.freshRecordingContext else { return nil }
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return key(for: fileURL, data: data, provider: provider, model: model, language: language,
+                   vocabularyTerms: vocabularyTerms)
+    }
+
+    /// The key for a file whose bytes the caller has already read (its upload body), so the file
+    /// is not read again. Equal to the key a later lookup computes for the same file.
+    func key(for fileURL: URL, data: Data, provider: String, model: String, language: String?,
+             vocabularyTerms: [String] = []) -> TranscriptionCacheKey? {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
               let size = attrs[.size] as? NSNumber,
               let mod = attrs[.modificationDate] as? Date else { return nil }
-        
-        let contentHash = generateContentHash(for: fileURL)
-        
+
         return TranscriptionCacheKey(
             fileSize: size.uint64Value,
             fileMod: mod.timeIntervalSince1970,
             provider: provider,
             model: model,
             language: language,
-            preprocessing: preprocessing,
-            contentHash: contentHash,
+            preprocessing: false,
+            contentHash: generateContentHash(for: data),
             vocabularyTerms: vocabularyTerms
         )
     }
-    
-    // Fast content fingerprinting using first and last audio samples
-    private func generateContentHash(for fileURL: URL) -> String? {
-        // Avoid memory-mapping here; small files are cheap to copy and this
-        // prevents rare crashes if the file is still settling.
-        guard let data = try? Data(contentsOf: fileURL) else { return nil }
-        return generateContentHash(for: data)
-    }
-    
+
+    // Fast content fingerprinting using first, middle and last audio samples
     private func generateContentHash(for data: Data) -> String {
         // Reduced sample size for better performance
         let sampleSize = min(128, data.count / 4) // Reduced from 256 to 128

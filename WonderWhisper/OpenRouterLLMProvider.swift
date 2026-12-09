@@ -45,9 +45,7 @@ final class OpenRouterLLMProvider {
         // uses `settings.endpoint`.
         let route = AppConfig.llmRoute(for: settings.model)
         let isLocal = settings.model.hasPrefix(LocalLLMServer.modelPrefix)
-        let endpoint = settings.model.hasPrefix(AppConfig.vercelModelPrefix) || isLocal
-            ? route.endpoint
-            : settings.endpoint
+        let endpoint = Self.endpoint(for: settings)
         var typed: [OpenRouterHTTPClient.ChatRequest.Message] = []
         if let system = settings.systemPrompt, !system.isEmpty {
             typed.append(.init(role: "system", text: system, attachment: nil))
@@ -114,6 +112,21 @@ final class OpenRouterLLMProvider {
             os_log("LLM request failed after %.2fs: %{public}@", log: OpenRouterLLMProvider.log, type: .error, elapsed, reported.localizedDescription)
             throw reported
         }
+    }
+
+    /// Where a request for `settings` goes: the model's own gateway for a `vercel:` or `local:`
+    /// model, otherwise `settings.endpoint`.
+    private static func endpoint(for settings: LLMSettings) -> URL {
+        let usesModelRoute = settings.model.hasPrefix(AppConfig.vercelModelPrefix)
+            || settings.model.hasPrefix(LocalLLMServer.modelPrefix)
+        return usesModelRoute ? AppConfig.llmRoute(for: settings.model).endpoint : settings.endpoint
+    }
+
+    /// Opens the connection `process` will use for `settings` ahead of the request. A local
+    /// model server has no handshake worth warming.
+    func prewarmConnection(settings: LLMSettings) {
+        guard !settings.model.hasPrefix(LocalLLMServer.modelPrefix) else { return }
+        client.prewarm(Self.endpoint(for: settings))
     }
 
     func process(
