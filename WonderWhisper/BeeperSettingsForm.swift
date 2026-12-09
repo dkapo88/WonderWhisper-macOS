@@ -59,7 +59,7 @@ struct BeeperSettingsForm: View {
         Text("Connection")
       }
     } header: {
-      ExperimentalTitle(title: "Beeper")
+      ExperimentalTitle(title: "Beeper", info: ExperimentalBadge.explanation)
     }
   }
 

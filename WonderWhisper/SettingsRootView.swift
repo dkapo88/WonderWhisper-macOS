@@ -54,7 +54,7 @@ struct SettingsRootView: View {
     case .shortcuts:
       ShortcutsSettingsPane(vm: vm)
     case .integrations:
-      IntegrationsSettingsPane(vm: vm, router: router)
+      IntegrationsSettingsPane(vm: vm, selection: $router.selectedIntegration)
     case .permissions:
       PermissionsView()
     }
