@@ -30,11 +30,18 @@ engine menu). Issue #23.
   change.
 - Every Soniox WebSocket sends the key in the `Authorization: Bearer` header. The start message
   carries model, audio format, sample rate, channels, language hints, language identification,
-  endpointing, diarization and `context.terms`, never the key.
+  endpointing, diarization and `context` (`general` facts and `terms`), never the key. The
+  context is cut to 10,000 characters of JSON (`SonioxContext`): terms are dropped from the end
+  first, then general facts; general holds at most 8 facts of at most 200 characters.
 - Meeting streams: the microphone is never diarized, the call side is. Both send the same
   `context.terms`: the user and attendees first, then the user's vocabulary and spelling
-  correction targets, then the fixed meeting terms (case-insensitive duplicates removed, at most
-  100 terms of at most 50 characters).
+  correction targets (case-insensitive duplicates removed, at most 100 terms of at most 50
+  characters); no fixed terms are added. Both also send `context.general` from what is known
+  before the call: the topic (a title the user gave, never a dated placeholder), the user's name,
+  the other attendees, organisations from attendee email domains and the meeting app.
+- Dictation streams send `context.general` with the user's name and the frontmost app, both
+  read synchronously when recording starts. Screen context is never waited for: its capture
+  starts after the stream and is not part of the start message.
 - When a Soniox meeting loses both live streams, recovery sends both retained tracks to
   `stt-async-v6` with the same terms policy, evaluated once when recovery starts (live context is
   not stored, so recovery does not replay the exact historic terms). If that fails, local

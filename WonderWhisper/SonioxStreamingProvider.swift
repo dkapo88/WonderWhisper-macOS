@@ -20,7 +20,7 @@ struct SonioxRealtimeToken: Equatable, Sendable {
 /// - Sends PCM16 audio as binary frames
 /// - Receives token-by-token results with is_final flag
 /// - On stop: finalizes immediately, then briefly waits for catch-up tokens
-/// - Supports vocabulary terms via context.terms
+/// - Supports vocabulary terms via context.terms and short facts via context.general
 /// - Supports language hints for improved accuracy
 actor SonioxStreamingProvider: TranscriptionProvider {
   struct RealtimeOptions: Sendable {
@@ -87,6 +87,8 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   /// Exact context terms (meetings). When set, sent verbatim instead of splitting
   /// `vocabularyProvider` on commas, so a term that contains a comma survives.
   private let contextTerms: [String]?
+  /// Facts fixed for every session of this provider (meetings), sent as `context.general`.
+  private let contextGeneral: [SonioxContext.GeneralEntry]
   private let languageProvider: () -> String?
   private let realtimeOptions: RealtimeOptions
   /// The real-time endpoint; tests point it at a local server to capture the handshake.
@@ -121,6 +123,8 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   private var currentModel: String = SonioxStreamingProvider.defaultRealtimeModel
   private var settingsLanguage: String?
   private var settingsVocabularyTerms: [String]?
+  /// Facts for the next dictation session only, set just before `beginRealtime`.
+  private var sessionGeneral: [SonioxContext.GeneralEntry] = []
 
   // Callback for live transcript updates
   private var onPreviewUpdate: ((String) -> Void)?
@@ -138,12 +142,14 @@ actor SonioxStreamingProvider: TranscriptionProvider {
   init(apiKeyProvider: @escaping () -> String?,
        vocabularyProvider: @escaping () -> String? = { nil },
        contextTerms: [String]? = nil,
+       contextGeneral: [SonioxContext.GeneralEntry] = [],
        languageProvider: @escaping () -> String? = { nil },
        realtimeOptions: RealtimeOptions = RealtimeOptions(),
        endpoint: URL? = SonioxStreamingProvider.realtimeURL) {
     self.apiKeyProvider = apiKeyProvider
     self.vocabularyProvider = vocabularyProvider
     self.contextTerms = contextTerms
+    self.contextGeneral = contextGeneral
     self.languageProvider = languageProvider
     self.realtimeOptions = realtimeOptions
     self.endpoint = endpoint
@@ -192,6 +198,12 @@ actor SonioxStreamingProvider: TranscriptionProvider {
       ? nil
       : Array(normalizedTerms.prefix(VoiceVocabularyKeyterms.maxTerms))
     AppLog.dictation.log("SonioxStreaming: Settings updated - model: \(self.currentModel, privacy: .public)")
+  }
+
+  /// Facts for the next session's `context.general` (dictation: the user and the active app).
+  /// Read from values already in hand, so setting them never delays the start.
+  func setSessionGeneralContext(_ entries: [SonioxContext.GeneralEntry]) {
+    sessionGeneral = entries
   }
 
   /// Set the actual input sample rate from the audio recorder
@@ -695,7 +707,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
       sampleRate: inputSampleRate,
       language: settingsLanguage ?? languageProvider(),
       options: realtimeOptions,
-      terms: resolvedTerms
+      context: SonioxContext(general: contextGeneral + sessionGeneral, terms: resolvedTerms)
     )
     guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]),
           let message = String(data: data, encoding: .utf8) else {
@@ -724,7 +736,7 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     sampleRate: Double,
     language rawLanguage: String?,
     options: RealtimeOptions,
-    terms: [String]
+    context: SonioxContext
   ) -> [String: Any] {
     var config: [String: Any] = [
       "model": model,
@@ -750,8 +762,8 @@ actor SonioxStreamingProvider: TranscriptionProvider {
     }
     config["enable_speaker_diarization"] = options.enableSpeakerDiarization
 
-    if !terms.isEmpty {
-      config["context"] = ["terms": terms]
+    if let context = context.jsonObject {
+      config["context"] = context
     }
     return config
   }
