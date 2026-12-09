@@ -396,7 +396,7 @@ builds that lack them; use `isOnOrAfter` / `isOnOrBefore` (`DateOrdering.swift`)
   the shipping build, so any new integration must be justified and added here.
 
 ## Build, Test, and Development Commands
-**Single check:** run `Scripts/check.sh` before every push. It runs a grep-based secret scan of tracked files, the Python script tests, the Debug build, the full test suite with the standard flags below and the Periphery dead-code check, prints a pass/fail summary with test counts, and exits non-zero on any failure. Derived data goes to `build/check` (override with `WW_CHECK_DERIVED_DATA`); `WW_CHECK_CI=1` builds without a signing identity and skips package macro validation, for CI runners. CI (`.github/workflows/check.yml`, Xcode 27.2 on the `xcode-27` runner) runs the same script on every pull request; it is advisory, not a required check. The individual commands below are for narrower runs.
+**Single check:** run `Scripts/check.sh` before every push. It runs a grep-based secret scan of tracked files, the Python script tests, the Debug build, the full test suite with the standard flags below and the Periphery dead-code check, prints a pass/fail summary with test counts, and exits non-zero on any failure. Derived data goes to `build/check` (override with `WW_CHECK_DERIVED_DATA`); `WW_CHECK_CI=1` builds without a signing identity and skips package macro validation, for CI runners. CI (`.github/workflows/check.yml`, Xcode 27.2 on the Blacksmith `blacksmith-6vcpu-macos-27` runner; pull requests from forks are skipped so they never use the paid runner) runs the same script on every pull request; it is advisory, not a required check. The individual commands below are for narrower runs.
 
 **Dead code:** `Scripts/check-deadcode.sh` scans the app with [Periphery](https://github.com/peripheryapp/periphery) (install with `brew install periphery`; CI pins 3.8.0) using `.periphery.yml`, and fails on unused declarations that are not in `.periphery-baseline.json`, naming each as `file:line: kind name`. `Scripts/check.sh` runs it after the tests with `--skip-build`, reusing their index store; standalone it builds for testing first (or pass `--index-store-path <DerivedData>/Index.noindex/DataStore`). Fix a failure by deleting the dead code; if a declaration is reached dynamically, add `// periphery:ignore - <reason>` above it (or a narrow retain rule in `.periphery.yml`); to defer it on purpose, run `Scripts/check-deadcode.sh --update-baseline` and commit the baseline. Baseline entries match on USR, so moving code does not break them; entries for code that is gone only warn until the next `--update-baseline`. The scan reports app code only: tests are indexed, so code used only by tests counts as used.
 
@@ -480,6 +480,12 @@ This repository includes Cursor-specific rules in `.cursor/rules/` covering proj
   name and frontmost app, read without delaying the start. The fixed workplace meeting terms are
   gone; only names and the user's vocabulary are sent as terms. `SonioxContext` keeps the whole
   context within 10,000 characters.
+- 2026-12-09: CI runs on Blacksmith (issue #157): `check.yml` uses `blacksmith-6vcpu-macos-27`,
+  picks Xcode 27.2 by the version it reports rather than a fixed path and fails unless the SDK
+  is 27.2, and skips pull requests from forks. The repository moved to
+  `Smash-Dash/WonderWhisper-macOS`; `SUFeedURL`, `Scripts/release.sh`, the README and the
+  OpenRouter referer point there. Existing `appcast.xml` entries and the `dkapo88/tap` Homebrew
+  tap keep their old URLs, which GitHub redirects.
 - 2026-12-09: Record sync publishes each record under the date read with it (issue #108):
   `RecordSyncLocal.read` returns the record and its modification date from one snapshot, so an
   edit landing between a pass's listing and its read is never published under the older date.

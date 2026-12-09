@@ -1,5 +1,6 @@
 # Runs the single repository check (Scripts/check.sh) on every pull request.
 # Advisory only: it is not a required check until branch rules are changed.
+# Runs on a Blacksmith macOS 27 runner; the job guard below keeps fork PRs off it.
 name: check
 
 on:
@@ -16,8 +17,13 @@ concurrency:
 jobs:
   check:
     name: check
-    # Xcode 27 image: the project needs the macOS 27.2 SDK, which only Xcode 27.2 provides.
-    runs-on: xcode-27
+    # This repository is public and the runner is a paid Blacksmith machine, so pull requests
+    # from forks never get it: only same-repository branches and manual runs do. Org and repo
+    # Actions settings (fork PR approval, runner group access) are a second line of defence.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Blacksmith macOS 27 image: the project needs the macOS 27.2 SDK, which only Xcode 27.2
+    # provides.
+    runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 60
     env:
       WW_CHECK_CI: "1"
@@ -29,15 +35,37 @@ jobs:
           persist-credentials: false
 
       # Select Xcode 27.2 machine-wide (not just DEVELOPER_DIR): the test host is launched outside
-      # this shell, and tests that call /usr/bin/nm must resolve the same toolchain.
+      # this shell, and tests that call /usr/bin/nm must resolve the same toolchain. The image's
+      # app names can change (Xcode_27.2.app, Xcode_27.2.0.app, Xcode.app), so pick by the
+      # version each installed Xcode reports, then fail unless it is 27.2 with the 27.2 SDK.
       - name: Select Xcode 27.2
-        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+        run: |
+          ls -d /Applications/Xcode*.app
+          selected=""
+          for app in /Applications/Xcode*.app; do
+            version=$("$app/Contents/Developer/usr/bin/xcodebuild" -version 2>/dev/null | head -1)
+            echo "$app: ${version:-unreadable}"
+            if [ -z "$selected" ] && echo "$version" | grep -Eq '^Xcode 27\.2(\.[0-9]+)?$'; then
+              selected="$app"
+            fi
+          done
+          if [ -z "$selected" ]; then
+            echo "::error::No Xcode 27.2 under /Applications on this runner image"
+            exit 1
+          fi
+          sudo xcode-select --switch "$selected"
 
       - name: Show toolchain
         run: |
           xcode-select --print-path
           xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
+          sdk=$(xcrun --sdk macosx --show-sdk-version)
+          echo "macOS SDK $sdk"
+          sw_vers
+          xcodebuild -version | head -1 | grep -Eq '^Xcode 27\.2(\.[0-9]+)?$' \
+            || { echo "::error::Selected Xcode is not 27.2"; exit 1; }
+          echo "$sdk" | grep -Eq '^27\.2(\.[0-9]+)?$' \
+            || { echo "::error::macOS SDK is $sdk, expected 27.2"; exit 1; }
 
       - name: Install the Metal toolchain (needed by MLX)
         run: |
@@ -60,6 +88,9 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/periphery" version
 
+      # actions/cache is served from Blacksmith's co-located cache on Blacksmith runners. Only the
+      # resolved package checkouts are cached; the Periphery download is a pinned ~1 s fetch and
+      # build products are rebuilt each run so a stale cache can never hide a failure.
       - name: Cache Swift packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

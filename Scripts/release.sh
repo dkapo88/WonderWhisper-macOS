@@ -7,7 +7,7 @@
 # Prereqs (one-time):
 #   - "Developer ID Application: Dane Kapoor (44WC3UNX99)" in the keychain
 #   - notarytool profile "HermesWhisper" (retained for signing-credential compatibility)
-#   - gh authed for dkapo88/WonderWhisper-macOS
+#   - gh authed for Smash-Dash/WonderWhisper-macOS
 #   - Release notes written to  dist/WonderWhisper-$TAG.release-notes.md
 #
 # Why archive/export and not `xcodebuild build`: a plain build injects the
@@ -25,7 +25,7 @@ DMG="dist/WonderWhisper-$TAG.dmg"
 NOTES="dist/WonderWhisper-$TAG.release-notes.md"
 IDENTITY="Developer ID Application: Dane Kapoor (44WC3UNX99)"
 PROFILE="HermesWhisper"
-REPO="dkapo88/WonderWhisper-macOS"
+REPO="Smash-Dash/WonderWhisper-macOS"
 APPCAST="appcast.xml"
 DOWNLOAD_URL="https://github.com/$REPO/releases/download/$TAG/WonderWhisper-$TAG.dmg"
 

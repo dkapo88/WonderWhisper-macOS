@@ -241,7 +241,7 @@ struct AppConfig {
     static let responseWindowFontSizeKey = "response.window.fontSize"
     // OpenRouter header defaults
     static let openrouterTitle = "WonderWhisper"
-    static let openrouterReferer = "https://github.com/dkapo88/WonderWhisper-macOS"
+    static let openrouterReferer = "https://github.com/Smash-Dash/WonderWhisper-macOS"
 
     // New default System prompt template used by the Prompts UI.
     // This full template is sent as the system message (after rendering placeholders like <VOCABULARY>).
