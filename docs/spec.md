@@ -68,6 +68,10 @@ engine menu). Issue #23.
 
 ### Dictation cleanup request
 
+- The default cleanup model is `moonshotai/kimi-k2.6` on OpenRouter. A stored earlier default
+  that OpenRouter no longer serves (`moonshotai/kimi-k2-0905`, `moonshotai/kimi-k2-instruct`)
+  loads as the current default; any other model the user picked, and any `vercel:` or local
+  model, is kept.
 - Cleanup is a streamed request. The text is pasted only when the answer is complete: an answer
   that stops early, or that the provider cut off (length or content filter), is discarded and
   the transcript is pasted as spoken, exactly as when cleanup fails.

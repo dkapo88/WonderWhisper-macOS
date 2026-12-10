@@ -336,7 +336,21 @@ struct SimplePromptSettings: Codable, Equatable {
 }
 
 enum SimpleModeDefaults {
-  static let defaultModelID = "moonshotai/kimi-k2-0905"
+  static let defaultModelID = "moonshotai/kimi-k2.6"
+
+  /// Earlier out-of-the-box OpenRouter cleanup models that OpenRouter no longer serves (every
+  /// request is a 404). Only these exact bare OpenRouter IDs are replaced; a `vercel:` or
+  /// `local:` ID, or any other model the user picked, is kept as is.
+  private static let retiredDefaultModelIDs: Set<String> = [
+    "moonshotai/kimi-k2-0905",
+    "moonshotai/kimi-k2-instruct"
+  ]
+
+  /// `defaultModelID` when `stored` is a retired earlier default OpenRouter model, else `stored`.
+  static func replacingRetiredDefaultModel(_ stored: String) -> String {
+    let trimmed = stored.trimmingCharacters(in: .whitespacesAndNewlines)
+    return retiredDefaultModelIDs.contains(trimmed) ? defaultModelID : stored
+  }
 
   static func migratingLegacyScreenContextTag(in text: String) -> String {
     text.replacingOccurrences(of: "<SCREEN_CONTENTS>", with: "<SCREEN_CONTEXT_TERMS>")

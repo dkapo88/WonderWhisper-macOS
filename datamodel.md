@@ -898,7 +898,7 @@ struct AppConfig {
     
     // Default Models
     static let defaultTranscriptionModel: String = "whisper-large-v3-turbo"
-    static let defaultLLMModel: String = "moonshotai/kimi-k2-instruct"
+    static let defaultLLMModel: String = SimpleModeDefaults.defaultModelID
     
     // Default Prompts
     static let defaultSystemPromptTemplate: String
@@ -1024,7 +1024,7 @@ struct AppConfig {
 
 ```swift
 enum SimpleModeDefaults {
-    static let defaultModelID = "moonshotai/kimi-k2-0905"
+    static let defaultModelID = "moonshotai/kimi-k2.6"  // stored retired defaults (kimi-k2-0905, kimi-k2-instruct) load as this
     
     // Predefined model options
     static let modelOptions: [SimpleModelOption] = [

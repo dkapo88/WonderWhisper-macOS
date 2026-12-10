@@ -54,10 +54,10 @@ struct WonderWhisperTests {
         #expect(vercel.keyAlias == AppConfig.vercelGatewayAPIKeyAlias)
         #expect(vercel.requestModel == "openai/gpt-4o")
 
-        let openrouter = AppConfig.llmRoute(for: "moonshotai/kimi-k2-instruct")
+        let openrouter = AppConfig.llmRoute(for: "moonshotai/kimi-k2.6")
         #expect(openrouter.endpoint == AppConfig.openrouterChatCompletions)
         #expect(openrouter.keyAlias == AppConfig.openrouterAPIKeyAlias)
-        #expect(openrouter.requestModel == "moonshotai/kimi-k2-instruct")
+        #expect(openrouter.requestModel == "moonshotai/kimi-k2.6")
 
         // OpenRouter variant suffixes contain a colon but are not a gateway prefix.
         let variant = AppConfig.llmRoute(for: "meta-llama/llama-3-8b:free")
