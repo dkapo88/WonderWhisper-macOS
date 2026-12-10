@@ -5,6 +5,24 @@
     <description>Most recent updates to WonderWhisper</description>
     <language>en</language>
     <item>
+      <title>2026-12-10.1</title>
+      <pubDate>Thu, 10 Dec 2026 01:26:32 +0000</pubDate>
+      <sparkle:version>2026121001</sparkle:version>
+      <sparkle:shortVersionString>2026-12-10.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul>
+<li>Faster stop-to-paste: the selected text and focused field are read as recording starts, and the clipboard snapshot and paste script are prepared while you talk. Paste now goes straight to the Edit menu.</li>
+<li>Dictation cleanup now streams its answer. The timeout limits silence instead of total length, so long dictations are no longer cut off. If the first token is late, one backup request is sent. An incomplete answer pastes the raw transcript, never partial text.</li>
+<li>Faster cleanup defaults: with Reasoning on Omit, dictation asks for reasoning off. On Auto routing, short dictations are routed for latency.</li>
+<li>Screen context uses a direct ScreenCaptureKit screenshot. Locally extracted terms are ready as soon as they exist, and the stop waits at most 500 ms for Apple Intelligence terms.</li>
+<li>Connections to the cleanup and transcription hosts are warmed in the background when recording starts. Keychain reads are cached in memory.</li>
+<li>Selected-text and active-field context are capped at 12,000 and 6,000 characters.</li>
+<li>Replaced Prompt Debug with a redesigned Prompt Details sheet.</li>
+<li>Added per-stage stop-to-paste timing and network timing logs. They contain no text, URLs or keys.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/Smash-Dash/WonderWhisper-macOS/releases/download/2026-12-10.1/WonderWhisper-2026-12-10.1.dmg" sparkle:edSignature="k5mhwFwg1qBGeA3kJ2uED466UxhbtIi8Ft8WrLa3M1p8rkqqvkhvAMAwmGk6t/YgU7QyFIoYL0M6fiRoBzMBBQ==" length="29573093" type="application/octet-stream" />
+    </item>
+    <item>
       <title>2026-12-09.1</title>
       <pubDate>Wed, 09 Dec 2026 09:15:24 +0000</pubDate>
       <sparkle:version>2026120901</sparkle:version>
