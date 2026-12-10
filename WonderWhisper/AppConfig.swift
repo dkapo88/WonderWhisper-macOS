@@ -220,7 +220,7 @@ struct AppConfig {
     // Cohere Transcribe 2 model IDs, sent to the API as stored
     static let cohereTranscribe2Model = "cohere-transcribe-2.0"
     static let cohereTranscribe2NanoModel = "cohere-transcribe-2.0-nano"
-    static let defaultLLMModel = "moonshotai/kimi-k2-instruct"          // Kimi K2 Instruct (per Android config)
+    static let defaultLLMModel = SimpleModeDefaults.defaultModelID
 
     // Keychain alias for the Groq API key
     static let groqAPIKeyAlias = "GROQ_API_KEY"

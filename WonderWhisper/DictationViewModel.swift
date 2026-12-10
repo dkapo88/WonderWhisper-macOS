@@ -291,7 +291,7 @@ final class DictationViewModel: ObservableObject {
     }() { didSet { AppConfig.defaults.set(screenContextCaptureMode.rawValue, forKey: "screenContext.captureMode"); persistAndUpdate() } }
     @Published var clipboardContextEnabled: Bool = AppConfig.defaults.object(forKey: "clipboardContext.enabled") as? Bool ?? true { didSet { persistAndUpdate() } }
 
-    @Published var llmModel: String = AppConfig.defaults.string(forKey: "llm.model") ?? AppConfig.defaultLLMModel { didSet { persistAndUpdate() } }
+    @Published var llmModel: String = DictationViewModel.loadLLMModel() { didSet { persistAndUpdate() } }
     // OpenRouter routing preference: "auto", "latency" or "throughput". "auto" is nothing
     // chosen: dictation cleanup then sorts by speed (`OpenRouterLLMProvider.dictationRouting`).
     @Published var openrouterRouting: String = AppConfig.defaults.string(forKey: "llm.openrouter.routing") ?? "auto" { didSet { persistAndUpdate() } }
@@ -3854,11 +3854,6 @@ private extension DictationViewModel {
         }
     }
 
-    static func loadSimpleSelectedModel() -> String {
-        let stored = AppConfig.defaults.string(forKey: SimpleDefaultsKey.selectedModel) ?? SimpleModeDefaults.defaultModelID
-        return stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? SimpleModeDefaults.defaultModelID : stored
-    }
-
     static func loadSimpleCustomModels() -> [String] {
         AppConfig.defaults.stringArray(forKey: SimpleDefaultsKey.customModels) ?? []
     }
@@ -4117,5 +4112,20 @@ extension DictationViewModel {
             return SimpleModeDefaults.editableSettings(decoded, for: kind)
         }
         return SimpleModeDefaults.settings(for: kind)
+    }
+}
+
+extension DictationViewModel {
+    /// The stored Simple mode model; a retired earlier default is replaced by the current one.
+    static func loadSimpleSelectedModel(defaults: UserDefaults = AppConfig.defaults) -> String {
+        let stored = defaults.string(forKey: SimpleDefaultsKey.selectedModel) ?? SimpleModeDefaults.defaultModelID
+        if stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return SimpleModeDefaults.defaultModelID }
+        return SimpleModeDefaults.replacingRetiredDefaultModel(stored)
+    }
+
+    /// The stored LLM model; a retired earlier default is replaced by the current one.
+    static func loadLLMModel(defaults: UserDefaults = AppConfig.defaults) -> String {
+        let stored = defaults.string(forKey: "llm.model") ?? AppConfig.defaultLLMModel
+        return SimpleModeDefaults.replacingRetiredDefaultModel(stored)
     }
 }

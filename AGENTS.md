@@ -541,6 +541,11 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-10: Default OpenRouter cleanup model is now `moonshotai/kimi-k2.6` (issue #168):
+  `moonshotai/kimi-k2-0905` has no OpenRouter endpoints and 404s. A stored
+  `simple.model.selected` or `llm.model` that is exactly a retired default (`kimi-k2-0905`,
+  `kimi-k2-instruct`) loads as the new default; other choices, `vercel:` and local models are
+  kept (`SimpleModeDefaults.replacingRetiredDefaultModel`).
 - 2026-12-10: Post-recording latency Phase 2 (issue #166): dictation cleanup is a streamed
   request with limits on silence (first token, between chunks) instead of a cap on the whole
   answer, one hedge request when the first token is late, and `ttftMs`/`llmTtftMs`,
