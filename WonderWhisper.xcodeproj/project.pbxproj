@@ -490,6 +490,10 @@
 				kind = revision;
 				revision = 5ce731476a5e815c42635ea79e58bf37642fcb5c;
 			};
+			traits = (
+				Diarizer,
+				NemoTextProcessing,
+			);
 		};
 		0AE740522E69E14A007001CC /* XCRemoteSwiftPackageReference "Sparkle" */ = {
 			isa = XCRemoteSwiftPackageReference;
