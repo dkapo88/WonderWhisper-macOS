@@ -436,6 +436,109 @@ struct RecordSyncTests {
     #expect(await b.engine.importedRecords.map(\.record) == [Note(text: "edited")])
   }
 
+  /// A `deletes.log` that can be listed but not read caches nothing: once it reads again, the
+  /// journaled delete counts even though its size, date and file number never changed.
+  @Test func anUnreadableJournalIsNotCachedAsEmpty() async throws {
+    let world = SyncWorld()
+    let a = world.mac("Mac A"), b = world.mac("Mac B")
+    let id = a.create("deleted on B")
+    _ = await a.engine.sync()
+    _ = await b.engine.sync()
+    #expect(await b.engine.importedRecords.count == 1)
+
+    #expect(b.userDelete(id))
+    let path = b.journalURL.path
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path) }
+    _ = await b.engine.importedRecords
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+
+    #expect(await b.engine.importedRecords.isEmpty)
+  }
+
+  /// Imported copies live one per file beside a small index, so a change rewrites only the
+  /// copies that changed, and an older build can still read the index.
+  @Test func importedCopiesAreStoredOnePerFileAndOnlyChangedOnesAreRewritten() async throws {
+    let world = SyncWorld()
+    let a = world.mac("Mac A"), b = world.mac("Mac B")
+    let first = a.create("first"), second = a.create("second")
+    _ = await a.engine.sync()
+    _ = await b.engine.sync()
+
+    let stateURL = b.directory.appendingPathComponent("state.json")
+    let folder = b.directory.appendingPathComponent("state-imported")
+    func copyURL(_ id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).json") }
+    func fileNumber(_ id: UUID) throws -> Int? {
+      try FileManager.default.attributesOfItem(atPath: copyURL(id).path)[.systemFileNumber] as? Int
+    }
+    var index = try JSONDecoder().decode(StoredNoteState.self, from: Data(contentsOf: stateURL))
+    #expect(index.imported.isEmpty, "copies are not inlined in the index")
+    #expect(Set(index.importedIDs ?? []) == [first, second])
+    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
+      == [copyURL(first).lastPathComponent, copyURL(second).lastPathComponent])
+    let untouched = try fileNumber(second)
+
+    a.edit(first, "edited")
+    _ = await a.engine.sync()
+    _ = await b.engine.sync()
+    #expect(try fileNumber(second) == untouched, "an unchanged copy was rewritten")
+    #expect(String(decoding: try Data(contentsOf: copyURL(first)), as: UTF8.self).contains("edited"))
+
+    _ = a.userDelete(first)
+    _ = await a.engine.sync()
+    _ = await b.engine.sync()
+    #expect(!FileManager.default.fileExists(atPath: copyURL(first).path))
+    index = try JSONDecoder().decode(StoredNoteState.self, from: Data(contentsOf: stateURL))
+    #expect(index.importedIDs == [second])
+    #expect(index.tombstones.contains(first))
+
+    b.relaunch()
+    #expect(await b.engine.importedRecords.map(\.record) == [Note(text: "second")])
+  }
+
+  /// A `state.json` from an earlier build holds every imported copy inline: it loads with its
+  /// copies, publish dates and tombstones, and the next save moves the copies into files.
+  @Test func aMonolithicStateFromAnEarlierBuildMigratesWithoutLosingAnything() async throws {
+    let world = SyncWorld()
+    let a = world.mac("Mac A"), b = world.mac("Mac B")
+    a.create("from Mac A")
+    let doomed = a.create("deleted on Mac A")
+    b.create("own")
+    _ = await a.engine.sync()
+    _ = await b.engine.sync()
+    _ = a.userDelete(doomed)
+    _ = await a.engine.sync()
+    _ = await b.engine.sync()
+
+    let state = await b.engine.state
+    #expect(state.tombstones.contains(doomed))
+    #expect(state.published.count == 1)
+    let legacy = StoredNoteState(
+      published: state.published, imported: state.imported, tombstones: state.tombstones,
+      importedIDs: nil
+    )
+    let stateURL = b.directory.appendingPathComponent("state.json")
+    let folder = b.directory.appendingPathComponent("state-imported")
+    try FileManager.default.removeItem(at: folder)
+    try JSONEncoder().encode(legacy).write(to: stateURL, options: .atomic)
+
+    b.relaunch()
+    #expect(await b.engine.importedRecords.map(\.record) == [Note(text: "from Mac A")])
+    #expect(await b.engine.state.published == state.published)
+    #expect(await b.engine.state.tombstones == state.tombstones)
+
+    let summary = await b.engine.sync()
+    #expect(summary.published == 0, "the publish dates survived the migration")
+    let index = try JSONDecoder().decode(StoredNoteState.self, from: Data(contentsOf: stateURL))
+    #expect(index.imported.isEmpty)
+    #expect(Set(index.importedIDs ?? []) == Set(state.imported.keys))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+
+    b.relaunch()
+    #expect(await b.engine.importedRecords.map(\.record) == [Note(text: "from Mac A")])
+    #expect(await b.engine.state.tombstones == state.tombstones)
+  }
+
   @MainActor
   @Test func meetingsFromAnotherMacAreBrowsableWithNoLocalMeetings() {
     let root = SyncWorld.temporaryDirectory().appendingPathComponent("Meetings")
@@ -625,6 +728,15 @@ struct RecordSyncSimulationTests {
 }
 
 // MARK: - Fakes
+
+/// `state.json` as an earlier build wrote it (`importedIDs` nil, copies inline) and as this
+/// build writes it; an earlier build decodes the same keys minus `importedIDs`.
+private struct StoredNoteState: Codable {
+  var published: [UUID: Date]
+  var imported: [UUID: RecordSyncEngine<FakeLocal>.Imported]
+  var tombstones: Set<UUID>
+  var importedIDs: [UUID]?
+}
 
 private struct Note: Codable, Sendable, Equatable {
   var text: String

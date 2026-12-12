@@ -46,8 +46,12 @@ final class OpenRouterTranscriptionProvider: TranscriptionProvider {
             model: model,
             language: language
         )
+        // OpenRouter's input_audio takes "flac"; the cache key above stays on the source WAV.
+        let upload = ext == "wav" ? AudioUploadEncoder.upload(forWAV: fileURL, data: data) : nil
+        let audio = upload?.data ?? data
+        let uploadFormat = upload?.format ?? format
         let body = OpenRouterHTTPClient.TranscriptionRequest(
-            input_audio: .init(data: data.base64EncodedString(), format: format),
+            input_audio: .init(data: audio.base64EncodedString(), format: uploadFormat),
             model: model,
             language: language,
             temperature: 0
@@ -61,11 +65,11 @@ final class OpenRouterTranscriptionProvider: TranscriptionProvider {
             signpostID: signpostID,
             "model=%{public}s bytes=%{public}lu format=%{public}s",
             model,
-            UInt(data.count),
-            format
+            UInt(audio.count),
+            uploadFormat
         )
         AppLog.dictation.log(
-            "OpenRouter transcription start model=\(model, privacy: .public) bytes=\(data.count, privacy: .public) format=\(format, privacy: .public)"
+            "OpenRouter transcription start model=\(model, privacy: .public) bytes=\(audio.count, privacy: .public) format=\(uploadFormat, privacy: .public)"
         )
 
         let t0 = Date()

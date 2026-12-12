@@ -46,10 +46,13 @@ final class GroqTranscriptionProvider: TranscriptionProvider {
             vocabularyTerms: settings.vocabularyTerms
         )
 
+        // Groq Whisper accepts FLAC; the cache key above stays on the source WAV.
+        let upload = ext == "wav" ? AudioUploadEncoder.upload(forWAV: fileURL, data: fileData) : nil
+
         return try await transcribeData(
-            data: fileData,
-            filename: fileURL.lastPathComponent,
-            mimeType: mimeType(for: ext),
+            data: upload?.data ?? fileData,
+            filename: upload?.filename ?? fileURL.lastPathComponent,
+            mimeType: upload?.mimeType ?? mimeType(for: ext),
             settings: TranscriptionSettings(
                 endpoint: settings.endpoint,
                 model: apiModel,
@@ -159,6 +162,7 @@ final class GroqTranscriptionProvider: TranscriptionProvider {
     private func mimeType(for fileExtension: String) -> String {
         switch fileExtension {
         case "wav": return "audio/wav"
+        case "flac": return "audio/flac"
         case "mp3": return "audio/mpeg"
         case "m4a": return "audio/mp4" // m4a container
         case "aac": return "audio/aac"

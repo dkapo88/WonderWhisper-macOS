@@ -48,11 +48,13 @@ final class XAITranscriptionProvider: TranscriptionProvider {
             language: language,
             vocabularyTerms: settings.vocabularyTerms
         )
+        // xAI Speech-to-Text accepts FLAC (audio/flac); the cache key above stays on the WAV.
+        let upload = ext == "wav" ? AudioUploadEncoder.upload(forWAV: fileURL, data: data) : nil
         let file = MultipartHTTPClient.MultipartFile(
             fieldName: "file",
-            filename: fileURL.lastPathComponent,
-            mimeType: mimeType,
-            data: data
+            filename: upload?.filename ?? fileURL.lastPathComponent,
+            mimeType: upload?.mimeType ?? mimeType,
+            data: upload?.data ?? data
         )
         var fields: [(String, String)] = []
         if let language {
@@ -71,11 +73,11 @@ final class XAITranscriptionProvider: TranscriptionProvider {
             name: "XAITranscription",
             signpostID: signpostID,
             "bytes=%{public}lu mime=%{public}s",
-            UInt(data.count),
-            mimeType
+            UInt(file.data.count),
+            file.mimeType
         )
         AppLog.dictation.log(
-            "xAI transcription start bytes=\(data.count, privacy: .public) mime=\(mimeType, privacy: .public) keyterms=\(settings.vocabularyTerms.count, privacy: .public)"
+            "xAI transcription start bytes=\(file.data.count, privacy: .public) mime=\(file.mimeType, privacy: .public) keyterms=\(settings.vocabularyTerms.count, privacy: .public)"
         )
 
         let t0 = Date()

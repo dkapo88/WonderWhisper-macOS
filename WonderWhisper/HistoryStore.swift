@@ -51,6 +51,9 @@ final class HistoryStore: ObservableObject {
     private var currentIndex = 0
     private var isInitialized = false  // Guard against duplicate initialization
     private var isLoadingInitial = false  // Track if initial load is in progress
+    /// Write-side retention that ran while the first listing was still loading could not see the
+    /// unloaded files; it runs again once the listing is in. A plain load never sets this.
+    private var pendingRetentionPrune = false
     private var initialLoadWorkItem: DispatchWorkItem?  // Track background work for cancellation
     private let backgroundQueue = DispatchQueue(label: "com.wonderwhisper.history", qos: .utility)
 
@@ -88,19 +91,28 @@ final class HistoryStore: ObservableObject {
         // update re-rendered the views observing the store.
         let limit = max(0, maxEntries)
         let generation = loadGeneration
+        // `allEntryFiles` and `currentIndex` belong to the main actor: the scan returns its
+        // listing, and only the main actor stores it.
+        let entriesDir = entriesDir
         let workItem = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            self.loadEntryFiles()
-            let endIndex = min(limit, self.allEntryFiles.count)
-            let files = Array(self.allEntryFiles[0..<endIndex])
+            let listing = Self.listEntryFiles(in: entriesDir)
+            let endIndex = min(limit, listing.count)
+            let files = Array(listing[0..<endIndex])
             let loaded = self.decodeEntries(files)
 
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, generation == self.loadGeneration else { return }
                 self.isLoadingInitial = false
+                self.allEntryFiles = listing
+                self.currentIndex = 0
                 self.finishPage(
                     loaded, endIndex: endIndex, readAny: !files.isEmpty, generation: generation
                 )
+                if self.pendingRetentionPrune {
+                    self.pendingRetentionPrune = false
+                    self.enforceMaxEntries()
+                }
             }
         }
         
@@ -108,7 +120,8 @@ final class HistoryStore: ObservableObject {
         backgroundQueue.async(execute: workItem)
     }
     
-    private func loadEntryFiles() {
+    /// The entry files, newest first. Runs on `backgroundQueue` and touches no store state.
+    nonisolated private static func listEntryFiles(in entriesDir: URL) -> [URL] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey]
         let keySet = Set(keys)
@@ -117,7 +130,10 @@ final class HistoryStore: ObservableObject {
         // This avoids the expensive I/O of reading all file metadata at once
         var filesByDate: [(url: URL, date: Date)] = []
         
-        guard let enumerator = fm.enumerator(at: entriesDir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) else { return }
+        guard let enumerator = fm.enumerator(
+            at: entriesDir, includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        ) else { return [] }
         
         for case let fileURL as URL in enumerator {
             // Only process JSON files
@@ -131,8 +147,7 @@ final class HistoryStore: ObservableObject {
         }
         
         // Sort only once at the end, using pre-fetched dates
-        allEntryFiles = filesByDate.sorted { $0.date > $1.date }.map { $0.url }
-        currentIndex = 0
+        return filesByDate.sorted { $0.date > $1.date }.map { $0.url }
     }
     
     func loadNextPage() {
@@ -142,13 +157,13 @@ final class HistoryStore: ObservableObject {
         // Never past the limit, so loading a page can't trim (and delete) an entry.
         let pageSize = min(self.pageSize, max(0, maxEntries - entries.count))
         let generation = loadGeneration
+        // The page's files are picked on the main actor; the queue only decodes them.
+        let start = min(currentIndex, allEntryFiles.count)
+        let endIndex = min(start + pageSize, allEntryFiles.count)
+        let filesToLoad = Array(allEntryFiles[start..<endIndex])
 
         backgroundQueue.async { [weak self] in
             guard let self = self else { return }
-
-            let start = min(self.currentIndex, self.allEntryFiles.count)
-            let endIndex = min(start + pageSize, self.allEntryFiles.count)
-            let filesToLoad = Array(self.allEntryFiles[start..<endIndex])
             let newEntries = self.decodeEntries(filesToLoad)
 
             DispatchQueue.main.async {
@@ -431,69 +446,148 @@ private extension HistoryStore {
         }
     }
 
+    /// Retention on the write path (a save, or a lower limit): entries past `maxEntries` leave
+    /// memory and disk, with their audio and screenshots. That includes entry files past the
+    /// limit that were never loaded, so a lower limit frees their space too. Loading never calls
+    /// this, so a load or page never deletes anything.
     func enforceMaxEntries() {
-        guard entries.count > maxEntries else { return }
-        
-        // Remove excess entries from memory
-        let excessCount = entries.count - maxEntries
-        let entriesToRemove = Array(entries.suffix(excessCount))
-        
-        // Update in-memory state
-        entries = Array(entries.prefix(maxEntries))
-        
-        // Clean up files in background - ALL array access must be on same queue
+        let retained = Array(entries.prefix(maxEntries))
+        let excess = Array(entries.dropFirst(maxEntries))
+        if !excess.isEmpty { entries = retained }
+        let keptIDs = Set(retained.map(\.id))
+        let excessIDs = Set(excess.map(\.id))
+        // The listing is newest first, so files past the limit are older than every kept entry.
+        // It is only complete once the first load listed the folder. Until then no file is
+        // removed (a kept entry not yet listed could share media); the prune runs when the load
+        // lands, and the trimmed entries' files are past the limit in that listing.
+        if isLoadingInitial {
+            pendingRetentionPrune = true
+            return
+        }
+        let id = { (url: URL) in UUID(uuidString: url.deletingPathExtension().lastPathComponent) }
+        let unloaded = allEntryFiles.dropFirst(maxEntries).filter { url in
+            guard let id = id(url) else { return false }
+            return !keptIDs.contains(id) && !excessIDs.contains(id)
+        }
+        guard !excess.isEmpty || !unloaded.isEmpty else { return }
+        // Media a kept entry still points at is never removed, whatever the name's case. Kept
+        // entries within the limit that are not loaded yet are read from disk for this.
+        let keptAudio = retained.compactMap(\.audioFilename)
+        let keptImages = retained.compactMap(\.screenImageFilename)
+        let keptUnloaded = allEntryFiles.prefix(maxEntries).filter { url in
+            guard let id = id(url) else { return true }
+            return !keptIDs.contains(id) && !excessIDs.contains(id)
+        }
+        let entriesDir = entriesDir, audioDir = audioDir, imageDir = imageDir, baseDir = baseDir
+
+        // Remove the files in the background, then drop them from the listing on the main actor.
         backgroundQueue.async { [weak self] in
             guard let self = self else { return }
             let fm = FileManager.default
-            
-            // Track files that need removal from allEntryFiles array
-            var filesToRemoveFromArray: [URL] = []
-            
-            for entry in entriesToRemove {
-                // Remove JSON
-                // removeItem fails harmlessly on a missing file, so no fileExists check first.
-                let jsonURL = self.entriesDir.appendingPathComponent("\(entry.id).json")
-                if (try? fm.removeItem(at: jsonURL)) != nil {
-                    filesToRemoveFromArray.append(jsonURL)
+            let decoder = JSONDecoder()
+            // Each pruned entry with its own file: the loaded excess by id, the unloaded files
+            // as listed (one that no longer decodes is past the limit all the same).
+            let pruned: [(file: URL, entry: HistoryEntry?)] =
+                excess.map { (entriesDir.appendingPathComponent("\($0.id).json"), $0) }
+                + unloaded.map { url in
+                    (url, (try? Data(contentsOf: url)).flatMap {
+                        try? decoder.decode(HistoryEntry.self, from: $0)
+                    })
                 }
-
-                // Remove audio
-                if let name = entry.audioFilename {
-                    try? fm.removeItem(at: self.audioDir.appendingPathComponent(name))
-                }
-
-                // Remove image
-                if let imageName = entry.screenImageFilename {
-                    try? fm.removeItem(at: self.imageDir.appendingPathComponent(imageName))
+            var removedPaths: Set<String> = []
+            let keptOnDisk = keptUnloaded.map { url in
+                (try? Data(contentsOf: url)).flatMap {
+                    try? decoder.decode(HistoryEntry.self, from: $0)
                 }
             }
-            
+            // A kept entry that can't be read might share media: this pass removes no media.
+            let mayRemoveMedia = !keptOnDisk.contains { $0 == nil }
+            let keptAudioFiles = RetainedMedia(
+                names: keptAudio + keptOnDisk.compactMap { $0?.audioFilename }, in: audioDir,
+                under: baseDir
+            )
+            let keptImageFiles = RetainedMedia(
+                names: keptImages + keptOnDisk.compactMap { $0?.screenImageFilename }, in: imageDir,
+                under: baseDir
+            )
+
+            for (file, entry) in pruned {
+                // removeItem fails harmlessly on a missing file, so no fileExists check first.
+                if (try? fm.removeItem(at: file)) != nil { removedPaths.insert(file.path) }
+                // Only a plain file name directly inside its own folder is ever removed.
+                guard mayRemoveMedia else { continue }
+                if let url = entry?.audioFilename
+                    .flatMap({ Self.mediaURL($0, in: audioDir, under: baseDir) }),
+                   !keptAudioFiles.contains(url) {
+                    try? fm.removeItem(at: url)
+                }
+                if let url = entry?.screenImageFilename
+                    .flatMap({ Self.mediaURL($0, in: imageDir, under: baseDir) }),
+                   !keptImageFiles.contains(url) {
+                    try? fm.removeItem(at: url)
+                }
+            }
+
+            let removed = removedPaths
             // Update allEntryFiles array on main thread to avoid race conditions
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
-                
-                // Find indices before removing to avoid shifting issues
-                var indicesToRemove: [Int] = []
-                for fileURL in filesToRemoveFromArray {
-                    if let index = self.allEntryFiles.firstIndex(of: fileURL) {
-                        indicesToRemove.append(index)
-                    }
-                }
-                
-                // Count how many files below currentIndex will be removed
-                let filesBelowCurrent = indicesToRemove.filter { $0 < self.currentIndex }.count
-                
-                // Remove files from allEntryFiles array (in reverse order to avoid index shifting)
-                for index in indicesToRemove.sorted(by: >) {
-                    self.allEntryFiles.remove(at: index)
-                }
-                
+
+                // Count how many removed files sat below currentIndex, then drop them all.
+                let isRemoved = { (url: URL) in removed.contains(url.path) }
+                let filesBelowCurrent = self.allEntryFiles.prefix(self.currentIndex)
+                    .filter(isRemoved).count
+                self.allEntryFiles.removeAll(where: isRemoved)
+
                 // Apply index adjustment based on files removed before currentIndex
                 self.currentIndex = max(0, self.currentIndex - filesBelowCurrent)
-                
+
                 // Update hasMoreEntries flag
-                self.hasMoreEntries = self.currentIndex < self.allEntryFiles.count
+                let hasMore = self.currentIndex < self.allEntryFiles.count
+                if self.hasMoreEntries != hasMore { self.hasMoreEntries = hasMore }
             }
+        }
+    }
+}
+
+extension HistoryStore {
+    /// The file a stored media name points at, or nil unless the name is a plain file name and
+    /// the file (symlinks resolved) sits directly in `directory`, itself inside History. A
+    /// crafted name such as `../../x` can never reach outside History.
+    nonisolated static func mediaURL(_ name: String, in directory: URL, under root: URL) -> URL? {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+              !name.contains("\0") else { return nil }
+        let folder = directory.standardizedFileURL.resolvingSymlinksInPath()
+        let history = root.standardizedFileURL.resolvingSymlinksInPath().path
+        guard folder.path.hasPrefix(history.hasSuffix("/") ? history : history + "/") else {
+            return nil
+        }
+        let url = folder.appendingPathComponent(name, isDirectory: false)
+        guard url.standardizedFileURL.deletingLastPathComponent().path == folder.path,
+              url.resolvingSymlinksInPath().deletingLastPathComponent().path == folder.path
+        else { return nil }
+        return url
+    }
+
+    /// Media files kept entries point at, matched by name case-insensitively (APFS is usually
+    /// case-insensitive) and by file identity, so another spelling of a kept file is kept too.
+    struct RetainedMedia {
+        private let lowercasedNames: Set<String>
+        private let identities: [any NSObjectProtocol]
+
+        nonisolated init(names: [String], in directory: URL, under root: URL) {
+            let urls = names.compactMap { HistoryStore.mediaURL($0, in: directory, under: root) }
+            lowercasedNames = Set(urls.map { $0.lastPathComponent.lowercased() })
+            identities = urls.compactMap {
+                try? $0.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+            }
+        }
+
+        nonisolated func contains(_ url: URL) -> Bool {
+            if lowercasedNames.contains(url.lastPathComponent.lowercased()) { return true }
+            guard let identity = try? url.resourceValues(forKeys: [.fileResourceIdentifierKey])
+                .fileResourceIdentifier else { return false }
+            return identities.contains { $0.isEqual(identity) }
         }
     }
 }

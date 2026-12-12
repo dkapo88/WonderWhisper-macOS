@@ -542,6 +542,26 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-12: Performance Tier 2 2C/2D (issue #178). Cloud batch uploads: `AudioUploadEncoder`
+  transcodes a 16-bit PCM WAV losslessly to FLAC with CoreAudio (`ExtAudioFile`, no new
+  dependency) for the request body only; Groq, Cohere, xAI and OpenRouter all accept FLAC, so
+  all four send `<name>.flac` / `audio/flac` (OpenRouter `input_audio.format` `flac`). Anything
+  that can't be encoded losslessly or smaller (non-PCM, float, unreadable, encoder error) goes
+  as the original WAV. The WAV on disk, the backup-WAV recovery path and `TranscriptionCache`
+  keys (source file and bytes) are unchanged, and Cohere's 25 MB guard still measures the WAV.
+  Storage: meeting `manifest.json` is written compact (no pretty-print or sorted keys; older
+  pretty-printed manifests still load). `RecordSyncEngine` keeps imported copies one per file in
+  `<kind>-state-imported/<uuid>.json` beside a small `*-state.json` index (`importedIDs`;
+  `imported` is written empty so an older build still reads published dates and tombstones),
+  rewriting only changed copies; a monolithic state from an earlier build is migrated on its
+  next save. It reuses one JSON encoder and decoder, decodes a record file's schema and envelope
+  in one parse, and rereads `deletes.log` only when its size, date or file number changed.
+  `HistoryStore.enforceMaxEntries()` (on a save or a lower limit) also removes entry files past
+  the limit that were never loaded, with their audio and screenshots, keeping media a retained
+  entry references (case-insensitively and by file identity); loading still never deletes. A
+  media name is only followed when it is a plain file name inside History, so `../` or absolute
+  names can't reach outside it. A lower limit or save during the first load prunes once that
+  load lands. `allEntryFiles`/`currentIndex` are main-actor only; the queue scans and decodes.
 - 2026-12-12: Performance Tier 2 2A/2B (issue #176). Meeting live previews and audio levels
   publish on `MeetingCoordinator.liveTelemetry` (`MeetingLiveTelemetry`), observed only by the
   live transcript lists and the bubble's level bar, never through the coordinator's
