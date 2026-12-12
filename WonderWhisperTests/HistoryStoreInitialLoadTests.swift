@@ -85,4 +85,62 @@ struct HistoryStoreInitialLoadTests {
     #expect(!history.displayEntries.contains { $0.id == first[0].id })
     #expect(history.displayEntriesBuildCount == builds + 3)
   }
+
+  /// A stored limit of zero or below (an old build, a hand edit) is clamped instead of trapping
+  /// the slice the initial load takes. Its own defaults suite, so no other suite sees the value.
+  @Test(arguments: [-5, 0])
+  func aBadPersistedLimitIsClampedAndNeverTraps(stored: Int) async throws {
+    let suite = "HistoryStoreInitialLoadTests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(stored, forKey: "history.maxEntries")
+    let folder = try Folder()
+    for index in 0..<3 { try folder.write(index) }
+
+    let history = HistoryStore(directory: folder.url, defaults: defaults)
+    try await waitUntil { !history.entries.isEmpty }
+    try await Task.sleep(for: .milliseconds(100))
+
+    #expect(history.maxEntries == 1)
+    #expect(history.entries.count == 1)
+    #expect(history.entries.first?.transcript == "sample 2", "the newest entry is kept")
+  }
+
+  /// A page decoded before `refresh()` must not repopulate the list afterwards, for example
+  /// with records sync has just moved to the bin.
+  @Test func aDecodeThatFinishesAfterARefreshIsDiscarded() async throws {
+    let folder = try Folder()
+    let written = try (0..<3).map { try folder.write($0) }
+    let history = HistoryStore(directory: folder.url)
+    try await waitUntil { history.entries.count == 3 }
+    let staleGeneration = history.loadGeneration
+
+    // Sync trashes the entries, then refreshes; the reload finds nothing.
+    try FileManager.default.removeItem(at: folder.entries)
+    try FileManager.default.createDirectory(at: folder.entries, withIntermediateDirectories: true)
+    history.refresh()
+    #expect(history.loadGeneration == staleGeneration + 1)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(history.entries.isEmpty)
+
+    // The decode started before the refresh lands now.
+    history.finishPage(written, endIndex: written.count, readAny: true, generation: staleGeneration)
+
+    #expect(history.entries.isEmpty)
+    #expect(!history.isLoadingMore)
+  }
+
+  /// The same race end to end: a refresh right behind the initial load, with the files gone.
+  @Test func aRefreshRightAfterLaunchNeverResurrectsTrashedEntries() async throws {
+    let folder = try Folder()
+    for index in 0..<30 { try folder.write(index) }
+    let history = HistoryStore(directory: folder.url)
+    try FileManager.default.removeItem(at: folder.entries)
+    try FileManager.default.createDirectory(at: folder.entries, withIntermediateDirectories: true)
+    history.refresh()
+
+    try await Task.sleep(for: .milliseconds(400))
+
+    #expect(history.entries.isEmpty)
+  }
 }

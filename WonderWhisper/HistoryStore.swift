@@ -26,11 +26,15 @@ final class HistoryStore: ObservableObject {
     @Published var maxEntries: Int {
         didSet {
             if maxEntries < 1 { maxEntries = 1 }
-            AppConfig.defaults.set(maxEntries, forKey: Self.defaultsMaxKey)
+            defaults.set(maxEntries, forKey: Self.defaultsMaxKey)
             enforceMaxEntries()
         }
     }
 
+    private let defaults: UserDefaults
+    /// Bumped by every `refresh()`. A load or page decoded before the bump finishes for nothing:
+    /// it must not put back entries the refresh dropped (records sync just moved to the bin).
+    private(set) var loadGeneration = 0
     private let baseDir: URL
     private let entriesDir: URL
     private let audioDir: URL
@@ -50,7 +54,8 @@ final class HistoryStore: ObservableObject {
     private var initialLoadWorkItem: DispatchWorkItem?  // Track background work for cancellation
     private let backgroundQueue = DispatchQueue(label: "com.wonderwhisper.history", qos: .utility)
 
-    init(directory: URL? = nil) {
+    init(directory: URL? = nil, defaults: UserDefaults = AppConfig.defaults) {
+       self.defaults = defaults
        let fm = FileManager.default
        let base = directory ?? AppStoragePaths.appSupportRoot(fileManager: fm)
            .appendingPathComponent("History", isDirectory: true)
@@ -61,8 +66,10 @@ final class HistoryStore: ObservableObject {
        try? fm.createDirectory(at: self.entriesDir, withIntermediateDirectories: true)
        try? fm.createDirectory(at: self.audioDir, withIntermediateDirectories: true)
        try? fm.createDirectory(at: self.imageDir, withIntermediateDirectories: true)
-       let persisted = AppConfig.defaults.object(forKey: Self.defaultsMaxKey) as? Int
-       self.maxEntries = persisted ?? 50
+       // `didSet` does not run here, so a bad stored limit (zero, negative) is clamped by hand:
+       // the loads below slice and prefix by it.
+       let persisted = defaults.object(forKey: Self.defaultsMaxKey) as? Int
+       self.maxEntries = Self.clampedLimit(persisted)
        
        // Load initial page of entries
        loadInitialEntries()
@@ -79,7 +86,8 @@ final class HistoryStore: ObservableObject {
         // List the files and decode the kept entries in one background pass, then publish them
         // in a single update. Loading them 20 at a time published once per page, and every
         // update re-rendered the views observing the store.
-        let limit = maxEntries
+        let limit = max(0, maxEntries)
+        let generation = loadGeneration
         let workItem = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.loadEntryFiles()
@@ -88,9 +96,11 @@ final class HistoryStore: ObservableObject {
             let loaded = self.decodeEntries(files)
 
             DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
+                guard let self = self, generation == self.loadGeneration else { return }
                 self.isLoadingInitial = false
-                self.finishPage(loaded, endIndex: endIndex, readAny: !files.isEmpty)
+                self.finishPage(
+                    loaded, endIndex: endIndex, readAny: !files.isEmpty, generation: generation
+                )
             }
         }
         
@@ -138,24 +148,33 @@ final class HistoryStore: ObservableObject {
         isLoadingMore = true
         // Never past the limit, so loading a page can't trim (and delete) an entry.
         let pageSize = min(self.pageSize, max(0, maxEntries - entries.count))
+        let generation = loadGeneration
 
         backgroundQueue.async { [weak self] in
             guard let self = self else { return }
-            
-            let endIndex = min(self.currentIndex + pageSize, self.allEntryFiles.count)
-            let filesToLoad = Array(self.allEntryFiles[self.currentIndex..<endIndex])
+
+            let start = min(self.currentIndex, self.allEntryFiles.count)
+            let endIndex = min(start + pageSize, self.allEntryFiles.count)
+            let filesToLoad = Array(self.allEntryFiles[start..<endIndex])
             let newEntries = self.decodeEntries(filesToLoad)
 
             DispatchQueue.main.async {
-                self.finishPage(newEntries, endIndex: endIndex, readAny: !filesToLoad.isEmpty)
+                self.finishPage(
+                    newEntries, endIndex: endIndex, readAny: !filesToLoad.isEmpty,
+                    generation: generation
+                )
             }
         }
     }
 
     /// Publishes a loaded page. Loading never deletes: an append that landed while the page was
     /// read can leave less room than the read was given, so only what fits is shown and the
-    /// rest stays on disk. Retention on disk runs only on the write path.
-    func finishPage(_ newEntries: [HistoryEntry], endIndex: Int, readAny: Bool) {
+    /// rest stays on disk. Retention on disk runs only on the write path. A page read under an
+    /// older `generation` (a `refresh()` came in between) is dropped; nil means the current one.
+    func finishPage(
+        _ newEntries: [HistoryEntry], endIndex: Int, readAny: Bool, generation: Int? = nil
+    ) {
+        guard (generation ?? loadGeneration) == loadGeneration else { return }
         let fitting = newEntries.prefix(max(0, maxEntries - entries.count))
         if !fitting.isEmpty { entries.append(contentsOf: fitting) }
         currentIndex = endIndex
@@ -174,7 +193,10 @@ final class HistoryStore: ObservableObject {
         // Cancel any pending initial load work
         initialLoadWorkItem?.cancel()
         initialLoadWorkItem = nil
-        
+        // Orphans every load and page still in flight; their results are discarded.
+        loadGeneration += 1
+        if isLoadingMore { isLoadingMore = false }
+
         entries.removeAll()
         currentIndex = 0
         hasMoreEntries = false
@@ -407,6 +429,11 @@ final class HistoryStore: ObservableObject {
 // MARK: - Private helpers
 private extension HistoryStore {
     static let defaultsMaxKey = "history.maxEntries"
+
+    /// The stored history limit, or 50 when none is stored; never below 1.
+    static func clampedLimit(_ persisted: Int?) -> Int {
+        max(1, persisted ?? 50)
+    }
 
     /// Decodes entry files, skipping any that are unreadable. Runs on `backgroundQueue`.
     nonisolated func decodeEntries(_ files: [URL]) -> [HistoryEntry] {
