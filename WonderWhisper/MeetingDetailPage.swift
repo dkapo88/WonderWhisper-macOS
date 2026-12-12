@@ -13,6 +13,9 @@ struct MeetingDetailPage: View {
   /// Why an action on this meeting failed (an export, a delete): the Timeline's status line
   /// is covered while this page is open.
   @State private var actionError: String?
+  /// The last transcript load failed: the page offers Retry instead of waiting forever.
+  @State private var transcriptLoadFailed = false
+  @State private var transcriptLoadAttempt = 0
 
   /// This Mac's meeting, or a read-only one from another Mac.
   private var session: MeetingSession? {
@@ -35,6 +38,19 @@ struct MeetingDetailPage: View {
       }
     }
     .onAppear { coordinator.selectedSessionID = sessionID }
+    // After launch meetings hold only their summary; the transcript loads when one is opened
+    // (again if it was ever dropped from memory).
+    .task(id: TranscriptLoad(
+      sessionID: sessionID,
+      loaded: session?.isTranscriptLoaded ?? true,
+      attempt: transcriptLoadAttempt
+    )) {
+      transcriptLoadFailed = false
+      if session?.isTranscriptLoaded == false {
+        transcriptLoadFailed = await coordinator.loadTranscript(for: sessionID) == nil
+          && session?.isTranscriptLoaded == false
+      }
+    }
     .onChange(of: coordinator.lastError) { _, error in
       if let error { actionError = error }
     }
@@ -72,6 +88,12 @@ struct MeetingDetailPage: View {
     } message: {
       Text(actionError ?? "")
     }
+  }
+
+  private struct TranscriptLoad: Equatable {
+    let sessionID: UUID
+    let loaded: Bool
+    let attempt: Int
   }
 
   private var backButton: some View {
@@ -115,6 +137,8 @@ struct MeetingDetailPage: View {
       origin: coordinator.importedOrigins[session.id],
       isActive: isActive,
       livePreviews: livePreviews,
+      transcriptLoadFailed: transcriptLoadFailed,
+      onRetryTranscript: { transcriptLoadAttempt += 1 },
       onTitleChange: { coordinator.updateTitle($0, for: session.id) },
       onAttendeesChange: { coordinator.updateAttendees($0, for: session.id) },
       speakerActions: MeetingSpeakerActions(
@@ -187,6 +211,8 @@ private struct MeetingDetailView: View {
   let origin: String?
   let isActive: Bool
   let livePreviews: [MeetingAudioSource: String]
+  let transcriptLoadFailed: Bool
+  let onRetryTranscript: () -> Void
   let onTitleChange: (String) -> Void
   let onAttendeesChange: (String) -> Void
   let speakerActions: MeetingSpeakerActions
@@ -288,8 +314,18 @@ private struct MeetingDetailView: View {
                 !(livePreviews[$0] ?? "").isEmpty
               }
               if blocks.isEmpty, previewSources.isEmpty {
-                Text(isActive ? "Listening…" : "No transcript was captured.")
-                  .foregroundStyle(.secondary)
+                if !isActive, !session.isTranscriptLoaded, transcriptLoadFailed {
+                  HStack(spacing: DesignTokens.Spacing.small) {
+                    Text("The transcript could not be loaded.")
+                      .foregroundStyle(.secondary)
+                    Button("Retry", action: onRetryTranscript)
+                  }
+                } else {
+                  Text(isActive ? "Listening…"
+                    : session.isTranscriptLoaded ? "No transcript was captured."
+                    : "Loading transcript…")
+                    .foregroundStyle(.secondary)
+                }
               } else {
                 ForEach(blocks) { block in
                   transcriptBlock(block, speakers: speakers)

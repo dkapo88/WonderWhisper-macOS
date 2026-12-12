@@ -551,6 +551,10 @@ struct UIRenderSnapshotTests {
     for _ in 0..<50 where coordinator.sessions.count < 3 {
       try await Task.sleep(nanoseconds: 100_000_000)
     }
+    // Launch keeps summaries; opening a meeting loads its transcript.
+    for session in [review, planning] {
+      await coordinator.loadTranscript(for: session.id)
+    }
     coordinator.selectedSessionID = review.id
     return coordinator
   }

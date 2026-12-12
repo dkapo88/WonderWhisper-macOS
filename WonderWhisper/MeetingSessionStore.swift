@@ -1,6 +1,29 @@
 import Foundation
 
+/// `transcript.json`: a meeting's transcript, kept beside its `manifest.json` so listing
+/// meetings never reads the tokens.
+struct MeetingTranscriptFile: Codable, Sendable {
+  let sessionID: UUID
+  let tokens: [MeetingTranscriptToken]
+}
+
+/// A meeting written in the `manifest.json` form: everything but the transcript tokens.
+private struct MeetingManifestRecord: Encodable {
+  let session: MeetingSession
+
+  func encode(to encoder: Encoder) throws {
+    try session.encode(to: encoder, asManifest: true)
+  }
+}
+
+/// Each meeting is a folder `Meetings/<uuid>/` holding `manifest.json` (metadata and a
+/// transcript summary), `transcript.json` (the tokens), `manual-notes.md` and its audio.
+/// Manifests written before the split carry the tokens inline and no `transcript.json`; they
+/// are read as they are and moved to the split form by their next save, transcript first.
 actor MeetingSessionStore {
+  nonisolated static let manifestFilename = "manifest.json"
+  nonisolated static let transcriptFilename = "transcript.json"
+
   nonisolated let rootDirectory: URL
   private let fileManager: FileManager
   private let encoder: JSONEncoder
@@ -11,6 +34,9 @@ actor MeetingSessionStore {
   private struct ResumeCheckpoint: Codable {
     let manifest: Data
     let manualNotes: Data?
+    /// `transcript.json` as it was; nil when the meeting kept its transcript in the manifest
+    /// (or a checkpoint written before the split).
+    let transcript: Data?
     let filenames: Set<String>
   }
 
@@ -51,7 +77,8 @@ actor MeetingSessionStore {
     }
     let directory = try directory(for: session.id)
     let notes = directory.appendingPathComponent("manual-notes.md")
-    let manifest = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
+    let transcript = directory.appendingPathComponent(Self.transcriptFilename)
+    let manifest = try Data(contentsOf: directory.appendingPathComponent(Self.manifestFilename))
     guard try decoder.decode(MeetingSession.self, from: manifest).pendingDiscard == nil else {
       throw CocoaError(.fileWriteFileExists, userInfo: [
         NSLocalizedDescriptionKey: "Retry Discard before resuming this meeting."
@@ -60,6 +87,8 @@ actor MeetingSessionStore {
     let checkpoint = ResumeCheckpoint(
       manifest: manifest,
       manualNotes: fileManager.fileExists(atPath: notes.path) ? try Data(contentsOf: notes) : nil,
+      transcript: fileManager.fileExists(atPath: transcript.path)
+        ? try Data(contentsOf: transcript) : nil,
       filenames: Set(try fileManager.contentsOfDirectory(atPath: directory.path))
     )
     try encoder.encode(checkpoint).write(
@@ -102,13 +131,23 @@ actor MeetingSessionStore {
     pending.recordingStartedAt = nil
     pending.endedAt = pending.endedAt ?? endedAt
     pending.errorMessage = "Discard did not finish. Choose Retry Discard to finish cleanup."
-    try save(pending)
+    do {
+      try save(pending)
+    } catch where !pending.isTranscriptLoaded {
+      // A retry after relaunch holds a summary, and the resumed run's `transcript.json` may be
+      // damaged. Discard deletes this run's content (or the whole meeting) and the checkpoint
+      // restores the earlier transcript and manifest, so record the intent without it.
+      try encoder.encode(MeetingManifestRecord(session: pending)).write(
+        to: try self.directory(for: session.id).appendingPathComponent(Self.manifestFilename),
+        options: .atomic
+      )
+    }
     guard resuming else {
       // Keep the retry manifest discoverable until every audio/sidecar file is gone.
       let directory = rootDirectory.appendingPathComponent(session.id.uuidString, isDirectory: true)
       for file in try fileManager.contentsOfDirectory(
         at: directory, includingPropertiesForKeys: nil
-      ) where file.lastPathComponent != "manifest.json" {
+      ) where file.lastPathComponent != Self.manifestFilename {
         try fileManager.removeItem(at: file)
       }
       try delete(session)
@@ -134,9 +173,19 @@ actor MeetingSessionStore {
     } else if fileManager.fileExists(atPath: notes.path) {
       try fileManager.removeItem(at: notes)
     }
+    // The transcript goes back before the manifest that describes it. A `transcript.json`
+    // this run created was removed above with the run's other additions.
+    if let originalTranscript = checkpoint.transcript {
+      try originalTranscript.write(
+        to: directory.appendingPathComponent(Self.transcriptFilename), options: .atomic
+      )
+    }
     try checkpoint.manifest.write(
-      to: directory.appendingPathComponent("manifest.json"), options: .atomic
+      to: directory.appendingPathComponent(Self.manifestFilename), options: .atomic
     )
+    if !restored.isTranscriptLoaded, let tokens = try? loadTranscript(for: session.id) {
+      restored.attachTranscript(tokens)
+    }
     // Restoring the manifest commits rollback and clears its durable pending request.
     // Cleanup cannot turn that success back into a failed discard; a stale checkpoint
     // is safe to replace on the next resume now that the original state is restored.
@@ -145,16 +194,76 @@ actor MeetingSessionStore {
     return restored
   }
 
+  /// Writes `transcript.json`, then `manifest.json`, each atomically, so a crash never leaves
+  /// a manifest without the transcript it describes. A meeting whose transcript is not
+  /// loaded saves its metadata only: its `transcript.json` is never touched, and a legacy
+  /// manifest's inline tokens are moved to `transcript.json` before the manifest that held
+  /// them is replaced.
   @discardableResult
   func save(_ session: MeetingSession, runID: UUID? = nil) throws -> Bool {
     if let runID, recordingRunIDs[session.id] != runID { return false }
     let directory = try directory(for: session.id)
-    let data = try encoder.encode(session)
-    try data.write(
-      to: directory.appendingPathComponent("manifest.json"),
-      options: .atomic
-    )
+    let manifestURL = directory.appendingPathComponent(Self.manifestFilename)
+    let transcriptURL = directory.appendingPathComponent(Self.transcriptFilename)
+    if session.isTranscriptLoaded {
+      try writeTranscript(session.transcriptTokens, for: session.id, to: transcriptURL)
+    } else if validTranscript(at: transcriptURL, for: session.id) == nil,
+              fileManager.fileExists(atPath: manifestURL.path) {
+      // No usable `transcript.json` (absent, damaged or another meeting's): the manifest about
+      // to be replaced may hold the only copy. Unreadable means unknown: refuse.
+      let previous = try decoder.decode(MeetingSession.self, from: Data(contentsOf: manifestURL))
+      if previous.isTranscriptLoaded {
+        try writeTranscript(previous.transcriptTokens, for: session.id, to: transcriptURL)
+      } else if previous.transcriptSummary.tokenCount > 0 || previous.transcriptSummary.hasText {
+        // The manifest promises a transcript that is missing or damaged: keep it as it is.
+        throw CocoaError(.fileReadCorruptFile, userInfo: [
+          NSLocalizedDescriptionKey: "The meeting's transcript file is missing or can't be read."
+        ])
+      }
+    }
+    try encoder.encode(MeetingManifestRecord(session: session))
+      .write(to: manifestURL, options: .atomic)
     return true
+  }
+
+  private func writeTranscript(
+    _ tokens: [MeetingTranscriptToken], for sessionID: UUID, to url: URL
+  ) throws {
+    try encoder.encode(MeetingTranscriptFile(sessionID: sessionID, tokens: tokens))
+      .write(to: url, options: .atomic)
+  }
+
+  /// The tokens of a `transcript.json` that decodes and belongs to this meeting; nil otherwise.
+  private func validTranscript(at url: URL, for sessionID: UUID) -> [MeetingTranscriptToken]? {
+    guard let data = try? Data(contentsOf: url),
+          let file = try? decoder.decode(MeetingTranscriptFile.self, from: data),
+          file.sessionID == sessionID else { return nil }
+    return file.tokens
+  }
+
+  /// The meeting's transcript: `transcript.json`, or the tokens inline in a manifest written
+  /// before the split. Reads only; a legacy meeting moves to the split form on its next save.
+  /// Throws rather than answer empty when a transcript that should exist can't be read.
+  func loadTranscript(for sessionID: UUID) throws -> [MeetingTranscriptToken] {
+    let directory = rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true)
+    let transcriptURL = directory.appendingPathComponent(Self.transcriptFilename)
+    if let tokens = validTranscript(at: transcriptURL, for: sessionID) { return tokens }
+    let manifest = try decoder.decode(
+      MeetingSession.self,
+      from: Data(contentsOf: directory.appendingPathComponent(Self.manifestFilename))
+    )
+    if manifest.isTranscriptLoaded { return manifest.transcriptTokens }
+    if fileManager.fileExists(atPath: transcriptURL.path) {
+      throw CocoaError(.fileReadCorruptFile, userInfo: [
+        NSLocalizedDescriptionKey: "The meeting's transcript file can't be read."
+      ])
+    }
+    guard manifest.transcriptSummary.tokenCount == 0 else {
+      throw CocoaError(.fileReadNoSuchFile, userInfo: [
+        NSLocalizedDescriptionKey: "The meeting's transcript file is missing."
+      ])
+    }
+    return []
   }
 
   func audioFiles(for sessionID: UUID) -> [String] {
@@ -178,6 +287,9 @@ actor MeetingSessionStore {
   /// isn't the full set of meetings.
   private(set) var lastLoadIncomplete = false
 
+  /// Every meeting as a summary (`isTranscriptLoaded` false), read from `manifest.json` alone;
+  /// `loadTranscript(for:)` loads one transcript on demand. Never migrates a legacy folder;
+  /// the only write is the existing crash recovery of a meeting left recording.
   func loadAll() -> [MeetingSession] {
     lastLoadIncomplete = false
     guard let directories = try? fileManager.contentsOfDirectory(
@@ -191,13 +303,15 @@ actor MeetingSessionStore {
 
     var sessions: [MeetingSession] = []
     for directory in directories {
-      let manifest = directory.appendingPathComponent("manifest.json")
+      let manifest = directory.appendingPathComponent(Self.manifestFilename)
       guard let data = try? Data(contentsOf: manifest),
-            var session = try? decoder.decode(MeetingSession.self, from: data) else {
+            let decoded = try? decoder.decode(MeetingSession.self, from: data) else {
         // A folder without a manifest isn't a meeting; one that can't be read is a gap.
         if fileManager.fileExists(atPath: manifest.path) { lastLoadIncomplete = true }
         continue
       }
+      // A legacy manifest's inline tokens are dropped from memory, not from disk.
+      var session = decoded.summarized()
       let manualNotesFile = directory.appendingPathComponent("manual-notes.md")
       if let notesData = try? Data(contentsOf: manualNotesFile),
          let manualNotes = String(data: notesData, encoding: .utf8) {

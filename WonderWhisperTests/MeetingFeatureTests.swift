@@ -662,7 +662,7 @@ struct MeetingFeatureTests {
     try await store.saveManualNotes("Late notes", for: recording.id, revision: 99, runID: runID)
     #expect(!FileManager.default.fileExists(atPath: sessionDirectory.path))
     let reloaded = await MeetingSessionStore(rootDirectory: directory).loadAll()
-    #expect(reloaded == [existing])
+    #expect(reloaded == [existing.summarized()])
   }
 
   @Test(arguments: [false, true])
@@ -736,7 +736,8 @@ struct MeetingFeatureTests {
       #expect(try Data(contentsOf: sessionDirectory.appendingPathComponent(filename)) == bytes)
     }
     #expect(await store.audioFiles(for: original.id) == original.audioFiles)
-    #expect(await MeetingSessionStore(rootDirectory: directory).loadAll() == [expected])
+    #expect(await MeetingSessionStore(rootDirectory: directory).loadAll()
+      == [expected.summarized()])
 
     // A second resume starts from the restored meeting, not the discarded run.
     let nextRunID = UUID()
@@ -751,7 +752,8 @@ struct MeetingFeatureTests {
     ))
     #expect(try await !store.save(original, runID: runID))
     #expect(try await !store.save(original, runID: nextRunID))
-    #expect(await MeetingSessionStore(rootDirectory: directory).loadAll() == [resumed])
+    #expect(await MeetingSessionStore(rootDirectory: directory).loadAll()
+      == [resumed.summarized()])
   }
 
   @Test(arguments: [false, true]) @MainActor
@@ -880,7 +882,7 @@ struct MeetingFeatureTests {
     coordinator.updateTitle("Wrong title", for: pending.id)
     coordinator.updateAttendees("Wrong attendee", for: pending.id)
     coordinator.renameSpeaker(.init(source: .systemAudio, label: "1"), to: "Wrong", in: pending.id)
-    #expect(coordinator.sessions.first(where: { $0.id == pending.id }) == pending)
+    #expect(coordinator.sessions.first(where: { $0.id == pending.id }) == pending.summarized())
     // An unrelated summary remains eligible while this discard awaits I/O.
     let unrelatedGeneration = Task { await coordinator.regenerateNotes(for: unrelated) }
     var requested = requests.stream.makeAsyncIterator()
@@ -916,7 +918,7 @@ struct MeetingFeatureTests {
     #expect(summarizedTranscripts.isEmpty)
     #expect(coordinator.sessions.first(where: { $0.id == original.id }) == original)
     let saved = await MeetingSessionStore(rootDirectory: directory).loadAll()
-    #expect(saved.first(where: { $0.id == original.id }) == original)
+    #expect(saved.first(where: { $0.id == original.id }) == original.summarized())
     #expect(saved.first(where: { $0.id == unrelated.id })?.notesMarkdown == "Updated other summary")
     #expect(coordinator.canUseMeetingContent(original.id))
     #expect(coordinator.canSendToWebhooks(original))

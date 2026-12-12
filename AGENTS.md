@@ -542,6 +542,17 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-12: Performance Tier 3 3B (issue #182). Meeting storage is split: `manifest.json` holds
+  metadata and a `transcriptSummary` (`tokenCount`, `hasText`); the tokens live in a sibling
+  `transcript.json`, written atomically before the manifest. `MeetingSessionStore.loadAll()` and
+  `MCPMeetingReader.summaries()` read manifests only, and `MeetingCoordinator.sessions` holds
+  summaries (`MeetingSession.isTranscriptLoaded` false) until `loadTranscript(for:)` loads one
+  for the meeting page, export, copy, resume, regenerate, speaker suggestions, webhooks or sync
+  (sync reads `transcript.json` per record without keeping it). Truncation guard: `save` of a
+  summary writes the manifest only, and encoding a summary as a full record throws. Legacy
+  inline manifests read unchanged (no write on read) and migrate on their next save, tokens
+  first; a resume checkpoint keeps `transcript.json` so a discarded resume restores it. Sync
+  records stay full sessions with `transcriptTokens` inline.
 - 2026-12-12: Performance Tier 3 3A (issue #180). The FluidAudio package reference in
   `project.pbxproj` sets SwiftPM package traits natively (`traits = (Diarizer, NemoTextProcessing)`
   on the `XCRemoteSwiftPackageReference`; Xcode 27.2 reads them, no wrapper package or fork), so
