@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct VocabularyView: View {
-  @ObservedObject var vm: DictationViewModel
+  @Bindable var vm: DictationViewModel
 
   var body: some View {
     SettingsPage {

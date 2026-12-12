@@ -76,37 +76,37 @@ extension DictationViewModel {
     }
 
     // Beeper
-    if has("beeper.chats") { update(\.beeperChats, Self.loadBeeperChats()) }
+    if has("beeper.chats") { update(\.beeper.chats, BeeperController.loadChats()) }
     if has("beeper.response.monitoring.enabled") {
-      update(\.beeperResponseMonitoringEnabled, bool("beeper.response.monitoring.enabled", true))
+      update(\.beeper.responseMonitoringEnabled, bool("beeper.response.monitoring.enabled", true))
     }
     if has("beeper.response.filterKeywords") {
       update(
-        \.beeperResponseFilterKeywords,
+        \.beeper.responseFilterKeywords,
         defaults.string(forKey: "beeper.response.filterKeywords") ?? ""
       )
     }
     if has("beeper.response.polling.intervalSeconds") {
       update(
-        \.beeperResponsePollingIntervalSeconds,
+        \.beeper.responsePollingIntervalSeconds,
         max(2, min(60, double("beeper.response.polling.intervalSeconds", 10)))
       )
     }
     if has("beeper.response.suppressWhenChatAppFrontmost") {
       update(
-        \.beeperSuppressWhenChatAppFrontmost,
+        \.beeper.suppressWhenChatAppFrontmost,
         bool("beeper.response.suppressWhenChatAppFrontmost", false)
       )
     }
     if has("beeper.postProcessing.enabled") {
-      update(\.beeperPostProcessingEnabled, bool("beeper.postProcessing.enabled", true))
+      update(\.beeper.postProcessingEnabled, bool("beeper.postProcessing.enabled", true))
     }
     if has("beeper.context.clipboard.enabled") {
-      update(\.beeperClipboardContextEnabled, bool("beeper.context.clipboard.enabled", true))
+      update(\.beeper.clipboardContextEnabled, bool("beeper.context.clipboard.enabled", true))
     }
     if has("beeper.context.clipboard.timeoutSeconds") {
       update(
-        \.beeperClipboardTimeoutSeconds,
+        \.beeper.clipboardTimeoutSeconds,
         clipboardWindow("beeper.context.clipboard.timeoutSeconds")
       )
     }
@@ -149,7 +149,7 @@ extension DictationViewModel {
     }
     if has(AppConfig.responseWindowFontSizeKey) {
       update(
-        \.responseWindowFontSize,
+        \.beeper.responseWindowFontSize,
         double(AppConfig.responseWindowFontSizeKey, Self.defaultResponseWindowFontSize)
       )
     }

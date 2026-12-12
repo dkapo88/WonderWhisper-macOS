@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct OpenRouterModelBrowserView: View {
-  @ObservedObject var vm: DictationViewModel
+  var vm: DictationViewModel
   @Environment(\.dismiss) private var dismiss
   
   @State private var searchText: String = ""

@@ -33,27 +33,27 @@ struct DictationStatusReactivityTests {
     let vm = try await settledViewModel()
     vm.receiveControllerStatus("Idle")
 
-    vm.beeperIsSending = true
+    vm.beeper.isSending = true
     #expect(vm.status == "Sending to Beeper")
-    vm.beeperIsSending = false
+    vm.beeper.isSending = false
     #expect(vm.status == "Idle")
 
-    vm.beeperIsAwaitingResponse = true
+    vm.beeper.isAwaitingResponse = true
     #expect(vm.status == "Waiting for Beeper response")
-    vm.beeperIsAwaitingResponse = false
+    vm.beeper.isAwaitingResponse = false
     #expect(vm.status == "Idle")
   }
 
   @Test func beeperFlagsNeverHideRecordingOrTranscribing() async throws {
     let vm = try await settledViewModel()
     vm.receiveControllerStatus("Recording")
-    vm.beeperIsAwaitingResponse = true
+    vm.beeper.isAwaitingResponse = true
     #expect(vm.status == "Recording")
     #expect(vm.isRecording)
 
     vm.receiveControllerStatus("Transcribing")
     #expect(vm.status == "Transcribing")
-    vm.beeperIsAwaitingResponse = false
+    vm.beeper.isAwaitingResponse = false
     #expect(vm.status == "Transcribing")
     #expect(!vm.isRecording)
   }

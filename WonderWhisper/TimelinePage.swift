@@ -5,9 +5,9 @@ import SwiftUI
 /// opens in place to show its output and transcript with Copy and Reprocess; the rest is in
 /// its menu. Replaces History. Layout from Paper "A · darker · Timeline home".
 struct TimelinePage: View {
-  @ObservedObject var vm: DictationViewModel
+  var vm: DictationViewModel
   @ObservedObject var history: HistoryStore
-  @ObservedObject var meetings: MeetingCoordinator
+  var meetings: MeetingCoordinator
   let filter: TimelineFilter
   let search: String
   /// Opens Compare Models with this recording's transcript; the title is where Back returns.

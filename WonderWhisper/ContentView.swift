@@ -12,7 +12,7 @@ import SwiftUI
 /// mode) and a page with one header (title, search, a More menu and Start Meeting). The window
 /// has no title bar band; the traffic lights sit over the sidebar. Paper "A · darker".
 struct ContentView: View {
-  @ObservedObject var vm: DictationViewModel
+  var vm: DictationViewModel
   @Environment(\.openSettings) private var openSettings
   @Environment(\.openWindow) private var openWindow
   @State private var missingPermissions: [String] = []
@@ -193,7 +193,7 @@ private struct HeaderBar<Header: View>: ViewModifier {
 /// The sidebar with live counts beside the Timeline filters.
 private struct MainSidebar: View {
   @ObservedObject var history: HistoryStore
-  @ObservedObject var meetings: MeetingCoordinator
+  var meetings: MeetingCoordinator
   @Binding var selection: SimpleSidebarItem?
 
   var body: some View {

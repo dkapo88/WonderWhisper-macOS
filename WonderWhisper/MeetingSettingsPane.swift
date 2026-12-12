@@ -4,7 +4,7 @@ import SwiftUI
 /// companion, Obsidian export, and webhooks. Replaces the collapsible footer under the meeting
 /// list.
 struct MeetingSettingsPane: View {
-  @ObservedObject var coordinator: MeetingCoordinator
+  @Bindable var coordinator: MeetingCoordinator
   let favoriteModels: [FavoriteOpenRouterModel]
   @State private var customTriggerBundleID = ""
   @State private var showingSummaryPromptEditor = false

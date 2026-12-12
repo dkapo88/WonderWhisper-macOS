@@ -8,7 +8,7 @@ import SwiftUI
 /// Pasting a complete MausBot address moves its secret into a masked Authorization header
 /// draft at once (`MeetingWebhookEditorDraft`); it reaches the Keychain only on Save.
 struct MeetingWebhookEditorSheet: View {
-  @ObservedObject var webhooks: MeetingWebhookCenter
+  var webhooks: MeetingWebhookCenter
   let isNew: Bool
   let onClose: () -> Void
 

@@ -4,7 +4,7 @@ import SwiftUI
 /// the top. The whole pane sits on the page surface like every other Settings page, so the tab
 /// bar reads as part of the page rather than a band above it.
 struct IntegrationsSettingsPane: View {
-  @ObservedObject var vm: DictationViewModel
+  var vm: DictationViewModel
   @Binding var selection: SettingsTab.Integration
   /// The MCP server shown on its tab; tests pass a made-up one.
   var mcpController: MCPServerController = .shared
@@ -16,7 +16,7 @@ struct IntegrationsSettingsPane: View {
 
       switch selection {
       case .beeper:
-        BeeperSettingsForm(vm: vm)
+        BeeperSettingsForm(beeper: vm.beeper, vm: vm)
       case .mcp:
         MCPServerSettingsForm(controller: mcpController)
       }

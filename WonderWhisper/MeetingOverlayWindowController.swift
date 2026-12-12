@@ -72,9 +72,9 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
     super.init()
 
     Publishers.CombineLatest3(
-      coordinator.$activeSessionID,
-      coordinator.$meetingOverlayEnabled,
-      coordinator.$overlayMinimizedSessionID
+      coordinator.activeSessionIDPublisher,
+      coordinator.meetingOverlayEnabledPublisher,
+      coordinator.overlayMinimizedSessionIDPublisher
     )
       .removeDuplicates { lhs, rhs in
         lhs.0 == rhs.0 && lhs.1 == rhs.1 && lhs.2 == rhs.2
@@ -93,7 +93,7 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
       }
       .store(in: &cancellables)
 
-    coordinator.$activeSessionID
+    coordinator.activeSessionIDPublisher
       .removeDuplicates()
       .sink { [weak self] sessionID in
         if let self, let panel = self.panel, let sheet = panel.attachedSheet {
@@ -103,7 +103,7 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
       }
       .store(in: &cancellables)
 
-    coordinator.$isStopping
+    coordinator.isStoppingPublisher
       .filter { $0 }
       .sink { [weak self] _ in
         guard let panel = self?.panel, let sheet = panel.attachedSheet else { return }
@@ -393,7 +393,7 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
 }
 
 private struct MeetingOverlayBubbleContainerView: View {
-  @ObservedObject var coordinator: MeetingCoordinator
+  var coordinator: MeetingCoordinator
 
   var body: some View {
     if let session = coordinator.activeSession {
@@ -533,7 +533,7 @@ private final class MeetingOverlayDragHandleNSView: NSView {
 }
 
 private struct MeetingOverlayView: View {
-  @ObservedObject var coordinator: MeetingCoordinator
+  var coordinator: MeetingCoordinator
   let askController: MeetingAskController
   let onTabChange: (MeetingOverlayTab) -> Void
   let onDiscard: () -> Void
@@ -722,7 +722,7 @@ private struct MeetingOverlayTranscriptView: View {
 }
 
 private struct MeetingManualNotesView: View {
-  @ObservedObject var coordinator: MeetingCoordinator
+  var coordinator: MeetingCoordinator
   let session: MeetingSession
   @State private var draft = ""
   @FocusState private var editorIsFocused: Bool

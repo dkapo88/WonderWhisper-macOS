@@ -209,8 +209,8 @@ enum HermesResponseWindowLifecycle {
     }
   }
 
-  /// Releases the composer whatever the outcome, mirroring the `beeperIsSending` defer it sits
-  /// beside. Today the success path has already torn the state down and the failure path clears the
+  /// Releases the composer whatever the outcome, mirroring the `BeeperController.isSending`
+  /// defer it sits beside. Today the success path has already torn the state down and the failure path clears the
   /// flag itself, so this is belt-and-braces — but a leaked `true` is a panel permanently locked out
   /// of retrying with Dane's words still in it, which is too expensive to leave to the next edit.
   static func replySendFinished(
@@ -276,7 +276,7 @@ enum HermesResponseWindowLifecycle {
   /// Folds a burst update into a panel that is already on screen, instead of building a fresh
   /// `HermesResponseWindowState` for it. That distinction is the whole point: a fresh state resets
   /// `replyFailure`, `isSendingReply`, `isRecordingReply` and `preservedReplyText`, and because the
-  /// id stays in `hermesResponseWindowStates` the controller keeps the same panel, panel model and
+  /// id stays in `responseWindowStates` the controller keeps the same panel, panel model and
   /// `HermesTextReplyDraft` — so the composer's text, caret, selection and scroll survive, and key
   /// window is never stolen mid-typing.
   ///
@@ -421,7 +421,7 @@ final class HermesResponseWindowController: NSObject, NSWindowDelegate {
   init(viewModel: DictationViewModel) {
     self.viewModel = viewModel
     super.init()
-    cancellable = viewModel.$hermesResponseWindowStates.sink { [weak self] states in
+    cancellable = viewModel.beeper.responseWindowStatesPublisher.sink { [weak self] states in
       Task { @MainActor in
         self?.render(states)
       }
@@ -510,7 +510,7 @@ final class HermesResponseWindowController: NSObject, NSWindowDelegate {
       AppLog.hotkeys.log(
         "Escape dismissing response window id=\(sessionID.uuidString, privacy: .public)"
       )
-      viewModel?.dismissHermesResponse(sessionID: sessionID)
+      viewModel?.beeper.dismissHermesResponse(sessionID: sessionID)
       return true
     case .ignore:
       AppLog.hotkeys.log(
@@ -547,7 +547,7 @@ final class HermesResponseWindowController: NSObject, NSWindowDelegate {
     // iterates `panels.keys` — never sees this session again. Drop the model here or it leaks.
     panelModels[sessionID] = nil
     panelFrontToBackOrder.removeAll { $0 == sessionID }
-    viewModel?.dismissHermesResponse(sessionID: sessionID)
+    viewModel?.beeper.dismissHermesResponse(sessionID: sessionID)
   }
 
   func windowDidBecomeKey(_ notification: Notification) {
@@ -651,7 +651,7 @@ final class HermesResponseWindowController: NSObject, NSWindowDelegate {
       refreshPanelFocus()
     }
     if syncSelection {
-      viewModel?.activateHermesSession(sessionID)
+      viewModel?.beeper.activateHermesSession(sessionID)
     }
   }
 
@@ -746,7 +746,7 @@ final class HermesResponseWindowController: NSObject, NSWindowDelegate {
       .map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
       .removeDuplicates()
       .sink { [weak self] hasDraft in
-        self?.viewModel?.setResponseWindowHasDraft(sessionID: sessionID, hasDraft: hasDraft)
+        self?.viewModel?.beeper.setResponseWindowHasDraft(sessionID: sessionID, hasDraft: hasDraft)
       }
     return draft
   }
@@ -769,7 +769,7 @@ final class HermesResponseWindowController: NSObject, NSWindowDelegate {
     textReplyDrafts[sessionID]?.text = ""
     textReplySessionIDs.remove(sessionID)
     renderPanel(sessionID: sessionID)
-    viewModel?.clearResponseWindowReplyFailure(sessionID: sessionID)
+    viewModel?.beeper.clearResponseWindowReplyFailure(sessionID: sessionID)
   }
 
   /// Only this panel's model changed. `render(latestStates)` used to rebuild every panel's
@@ -796,7 +796,7 @@ final class HermesResponseWindowController: NSObject, NSWindowDelegate {
   private func sendTextReply(_ text: String, sessionID: UUID) {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
-    viewModel?.sendResponseWindowTextReply(trimmed, sessionID: sessionID)
+    viewModel?.beeper.sendResponseWindowTextReply(trimmed, sessionID: sessionID)
   }
 
   private func makePanel(sessionID: UUID, state: HermesResponseWindowState) -> HermesResponsePanel {
@@ -856,11 +856,11 @@ final class HermesResponseWindowController: NSObject, NSWindowDelegate {
         },
         onMinimize: { [weak self] in self?.minimizePanel(sessionID: sessionID) },
         onRestore: { [weak self] in self?.restorePanel(sessionID: sessionID) },
-        onClose: { [weak self] in self?.viewModel?.dismissHermesResponse(sessionID: sessionID) },
+        onClose: { [weak self] in self?.viewModel?.beeper.dismissHermesResponse(sessionID: sessionID) },
         onMute: { [weak self] duration in
-          self?.viewModel?.muteBeeperResponse(sessionID: sessionID, duration: duration)
+          self?.viewModel?.beeper.muteBeeperResponse(sessionID: sessionID, duration: duration)
         },
-        onOpenBeeper: { [weak self] in self?.viewModel?.openBeeperApp() }
+        onOpenBeeper: { [weak self] in self?.viewModel?.beeper.openBeeperApp() }
       )
     )
 

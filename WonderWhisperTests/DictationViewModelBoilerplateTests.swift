@@ -249,7 +249,7 @@ struct DictationViewModelBoilerplateTests {
     defer { Self.beeperKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) } }
     Self.beeperKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) }
     let vm = DictationViewModel()
-    vm.beeperPostProcessingEnabled = false
+    vm.beeper.postProcessingEnabled = false
 
     let result = await vm.postProcessBeeperTranscriptIfNeeded("  hello there \n", turn: turn())
 
@@ -261,7 +261,7 @@ struct DictationViewModelBoilerplateTests {
     defer { Self.beeperKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) } }
     Self.beeperKeys.forEach { AppConfig.defaults.removeObject(forKey: $0) }
     let vm = DictationViewModel()
-    vm.beeperPostProcessingEnabled = true
+    vm.beeper.postProcessingEnabled = true
     vm.simpleLLMEnabled = false
 
     let result = await vm.postProcessBeeperTranscriptIfNeeded(" hi \n", turn: turn())
@@ -279,7 +279,7 @@ struct DictationViewModelBoilerplateTests {
     // No key stored, so the request fails before it leaves the process.
     KeychainService().deleteSecret(forKey: AppConfig.openrouterAPIKeyAlias)
     let vm = DictationViewModel()
-    vm.beeperPostProcessingEnabled = true
+    vm.beeper.postProcessingEnabled = true
     vm.simpleLLMEnabled = true
 
     let result = await vm.postProcessBeeperTranscriptIfNeeded(

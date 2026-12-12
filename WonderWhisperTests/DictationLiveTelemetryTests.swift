@@ -4,22 +4,26 @@ import Testing
 @testable import WonderWhisper
 
 /// The ~30 Hz input level and the live transcript preview reach their AppKit consumers without
-/// notifying SwiftUI: a change to either used to fire `objectWillChange` and re-render every
-/// view observing the view model, 30 times a second during a dictation.
+/// notifying SwiftUI: an observed change to either would re-render every view reading them,
+/// 30 times a second during a dictation.
 @MainActor
 struct DictationLiveTelemetryTests {
-  @Test func audioLevelAndPreviewUpdatesNeverFireObjectWillChange() {
+  @Test func audioLevelAndPreviewUpdatesNeverInvalidateObservers() {
     let vm = DictationViewModel()
-    var willChange = 0
-    let observer = vm.objectWillChange.sink { _ in willChange += 1 }
 
-    for step in 0..<90 { vm.setAudioLevel(Float(step % 10) / 10) }
-    for word in ["Hello", "Hello there", "Hello there friend"] { vm.setSonioxPreviewText(word) }
+    let fired = observationFires(reading: {
+      _ = vm.audioLevel
+      _ = vm.sonioxPreviewText
+      _ = vm.status
+      _ = vm.isRecording
+    }) {
+      for step in 0..<90 { vm.setAudioLevel(Float(step % 10) / 10) }
+      for word in ["Hello", "Hello there", "Hello there friend"] { vm.setSonioxPreviewText(word) }
+    }
 
-    #expect(willChange == 0)
+    #expect(!fired)
     #expect(vm.audioLevel == 0.9)
     #expect(vm.sonioxPreviewText == "Hello there friend")
-    _ = observer
   }
 
   @Test func recordingBarLevelPublisherDeliversEveryLevel() {

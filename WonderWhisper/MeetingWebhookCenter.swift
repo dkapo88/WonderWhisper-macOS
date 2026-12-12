@@ -1,16 +1,17 @@
-import Combine
 import Foundation
+import Observation
 
 /// Owns webhook endpoints, sends meeting notes to them in the background, and keeps the
 /// delivery log the meeting detail view and Settings show. `MeetingCoordinator` triggers
 /// sends; nothing here waits on or delays meeting finalization.
 @MainActor
-final class MeetingWebhookCenter: ObservableObject {
-  @Published private(set) var endpoints: [MeetingWebhookEndpoint] = []
-  @Published private(set) var deliveries: [MeetingWebhookDeliveryRecord] = []
+@Observable
+final class MeetingWebhookCenter {
+  private(set) var endpoints: [MeetingWebhookEndpoint] = []
+  private(set) var deliveries: [MeetingWebhookDeliveryRecord] = []
 
   /// Called with a user-facing message when a delivery finally fails.
-  var onFinalFailure: ((String) -> Void)?
+  @ObservationIgnored var onFinalFailure: ((String) -> Void)?
 
   private let store: MeetingWebhookEndpointStore
   private let deliveryService: MeetingWebhookDeliveryService
@@ -19,25 +20,25 @@ final class MeetingWebhookCenter: ObservableObject {
   /// Running or queued sends, keyed by run ID (one task delivers the parts of one send, or of
   /// one partial resend, in order). A partial resend reuses its send's ID, so runs have their
   /// own IDs; a normal send's run ID is its send ID.
-  private var tasks: [UUID: (endpointID: UUID, task: Task<Void, Never>)] = [:]
+  @ObservationIgnored private var tasks: [UUID: (endpointID: UUID, task: Task<Void, Never>)] = [:]
   /// Why a run was cancelled, keyed by run ID, so its final records say so.
-  private var cancellationReasons: [UUID: String] = [:]
+  @ObservationIgnored private var cancellationReasons: [UUID: String] = [:]
   /// Paced (split) runs per endpoint, in the order they will send: the first is running.
-  private var endpointQueues: [UUID: [UUID]] = [:]
+  @ObservationIgnored private var endpointQueues: [UUID: [UUID]] = [:]
   /// The last paced run enqueued per endpoint; the next one waits for it.
-  private var endpointTails: [UUID: Task<Void, Never>] = [:]
+  @ObservationIgnored private var endpointTails: [UUID: Task<Void, Never>] = [:]
   /// Unpaced (unsplit) runs per endpoint that are still running. A paced run waits for them,
   /// so turning splitting on never lets a paced request overlap an unsplit one.
-  private var unpacedRuns: [UUID: Set<UUID>] = [:]
+  @ObservationIgnored private var unpacedRuns: [UUID: Set<UUID>] = [:]
   /// The delivery IDs of each waiting run, to keep its queued records' positions current.
-  private var runDeliveryIDs: [UUID: [UUID]] = [:]
+  @ObservationIgnored private var runDeliveryIDs: [UUID: [UUID]] = [:]
   /// The runs each waiting run is queued behind ("behind N notes" counts those still running).
-  private var runAhead: [UUID: Set<UUID>] = [:]
-  private var logGeneration = 0
+  @ObservationIgnored private var runAhead: [UUID: Set<UUID>] = [:]
+  @ObservationIgnored private var logGeneration = 0
   /// The last send ordering key issued; see `nextSendOrder(at:)`. Seeded in `init` from the
   /// persisted log, before any send can be enqueued, so a key issued before the async log load
   /// finishes still ranks above every persisted send (even after the clock went backwards).
-  private var lastSendOrder: Double
+  @ObservationIgnored private var lastSendOrder: Double
 
   init(
     store: MeetingWebhookEndpointStore = .live(),

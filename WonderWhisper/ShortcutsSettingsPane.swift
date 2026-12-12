@@ -3,7 +3,7 @@ import SwiftUI
 /// Settings → Shortcuts: every activation key in one place, with keys already used by another
 /// flow marked and disabled so conflicts can't be created.
 struct ShortcutsSettingsPane: View {
-  @ObservedObject var vm: DictationViewModel
+  @Bindable var vm: DictationViewModel
 
   var body: some View {
     SettingsPage {
@@ -71,7 +71,7 @@ struct ShortcutsSettingsPane: View {
     switch flow {
     case .dictation: return vm.simpleDictation.selection
     case .command: return vm.simpleCommand.selection
-    case .beeper: return vm.beeperSelection
+    case .beeper: return vm.beeper.selection
     }
   }
 

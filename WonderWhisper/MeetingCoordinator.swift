@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Combine
+import Observation
 
 enum MeetingIngestionBacklogPolicy {
   // Each source is framed into ten 100 ms chunks per second. Bound the shared
@@ -167,42 +168,77 @@ enum MeetingDetectionPolicy {
   }
 }
 
+/// Observed by SwiftUI per property. The AppKit controllers (menu bar, meeting overlay, Ask) follow
+/// the few values they need through Combine subjects (`activeSessionIDPublisher` and the like),
+/// each sent from the property's `didSet` after the new value is stored.
 @MainActor
-final class MeetingCoordinator: ObservableObject {
-  @Published private(set) var sessions: [MeetingSession] = []
+@Observable
+final class MeetingCoordinator {
+  private(set) var sessions: [MeetingSession] = []
   /// Other Macs' meetings from iCloud sync: shown read-only, never saved here.
-  @Published private(set) var importedSessions: [MeetingSession] = []
+  private(set) var importedSessions: [MeetingSession] = []
+  /// Tracked: the Timeline and meeting page read it for the "from another Mac" label.
   private(set) var importedOrigins: [UUID: String] = [:]
   /// Called before a user's delete removes anything; false means the delete couldn't be
   /// recorded for sync and must not happen yet.
-  var onUserDelete: ((UUID) -> RecordDeletePolicy)?
+  @ObservationIgnored var onUserDelete: ((UUID) -> RecordDeletePolicy)?
   /// The initial load couldn't read every meeting, so sync must not take the list as complete.
-  private var sessionsLoadIncomplete = false
-  @Published var selectedSessionID: UUID?
-  @Published private(set) var activeSessionID: UUID?
-  @Published private(set) var isLoadingSessions = true
-  @Published private(set) var isStarting = false
-  @Published private(set) var isStopping = false
-  @Published private(set) var discardingSessionID: UUID?
-  @Published private(set) var statusMessage = "Ready"
-  @Published private(set) var lastError: String?
-  @Published private(set) var noteGenerationSessionIDs: Set<UUID> = []
-  @Published private(set) var contextCards: [MeetingContextCard] = []
-  @Published private(set) var contextStatus = "Listening for useful topics…"
-  @Published private(set) var contextError: String?
-  @Published private(set) var isContextSearching = false
-  /// Live previews and audio levels, published on their own so their 10-30 Hz updates never
-  /// invalidate every view that observes the coordinator.
+  @ObservationIgnored private var sessionsLoadIncomplete = false
+  var selectedSessionID: UUID?
+  private(set) var activeSessionID: UUID? {
+    didSet { activeSessionIDSubject.send(activeSessionID) }
+  }
+  @ObservationIgnored private lazy var activeSessionIDSubject =
+    CurrentValueSubject<UUID?, Never>(activeSessionID)
+  var activeSessionIDPublisher: AnyPublisher<UUID?, Never> {
+    activeSessionIDSubject.eraseToAnyPublisher()
+  }
+  private(set) var isLoadingSessions = true {
+    didSet { isLoadingSessionsSubject.send(isLoadingSessions) }
+  }
+  @ObservationIgnored private lazy var isLoadingSessionsSubject =
+    CurrentValueSubject<Bool, Never>(isLoadingSessions)
+  var isLoadingSessionsPublisher: AnyPublisher<Bool, Never> {
+    isLoadingSessionsSubject.eraseToAnyPublisher()
+  }
+  private(set) var isStarting = false {
+    didSet { isStartingSubject.send(isStarting) }
+  }
+  @ObservationIgnored private lazy var isStartingSubject =
+    CurrentValueSubject<Bool, Never>(isStarting)
+  var isStartingPublisher: AnyPublisher<Bool, Never> { isStartingSubject.eraseToAnyPublisher() }
+  private(set) var isStopping = false {
+    didSet { isStoppingSubject.send(isStopping) }
+  }
+  @ObservationIgnored private lazy var isStoppingSubject =
+    CurrentValueSubject<Bool, Never>(isStopping)
+  var isStoppingPublisher: AnyPublisher<Bool, Never> { isStoppingSubject.eraseToAnyPublisher() }
+  private(set) var discardingSessionID: UUID?
+  private(set) var statusMessage = "Ready"
+  private(set) var lastError: String?
+  private(set) var noteGenerationSessionIDs: Set<UUID> = []
+  private(set) var contextCards: [MeetingContextCard] = []
+  private(set) var contextStatus = "Listening for useful topics…"
+  private(set) var contextError: String?
+  private(set) var isContextSearching = false
+  /// Live previews and audio levels, observed on their own so their 10-30 Hz updates never
+  /// invalidate the views that read the coordinator.
   let liveTelemetry = MeetingLiveTelemetry()
-  @Published private(set) var triggerRules: [MeetingTriggerRule] = MeetingTriggerRule.load()
-  @Published private(set) var liveMicrophoneApplications: [MeetingMicrophoneApplication] = []
-  @Published private(set) var overlayMinimizedSessionID: UUID? {
+  private(set) var triggerRules: [MeetingTriggerRule] = MeetingTriggerRule.load()
+  private(set) var liveMicrophoneApplications: [MeetingMicrophoneApplication] = []
+  private(set) var overlayMinimizedSessionID: UUID? {
     didSet {
+      overlayMinimizedSessionIDSubject.send(overlayMinimizedSessionID)
       audioLevelGate.setEnabled(overlayMinimizedSessionID != nil)
     }
   }
+  @ObservationIgnored private lazy var overlayMinimizedSessionIDSubject =
+    CurrentValueSubject<UUID?, Never>(overlayMinimizedSessionID)
+  var overlayMinimizedSessionIDPublisher: AnyPublisher<UUID?, Never> {
+    overlayMinimizedSessionIDSubject.eraseToAnyPublisher()
+  }
 
-  @Published var liveObsidianContextEnabled: Bool = {
+  var liveObsidianContextEnabled: Bool = {
     AppConfig.defaults.bool(forKey: "meeting.context.enabled")
   }() {
     didSet {
@@ -227,21 +263,27 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  @Published var meetingOverlayEnabled: Bool = {
+  var meetingOverlayEnabled: Bool = {
     if AppConfig.defaults.object(forKey: "meeting.overlay.enabled") == nil {
       return true
     }
     return AppConfig.defaults.bool(forKey: "meeting.overlay.enabled")
   }() {
     didSet {
+      meetingOverlayEnabledSubject.send(meetingOverlayEnabled)
       AppConfig.defaults.set(meetingOverlayEnabled, forKey: "meeting.overlay.enabled")
       if meetingOverlayEnabled {
         overlayMinimizedSessionID = nil
       }
     }
   }
+  @ObservationIgnored private lazy var meetingOverlayEnabledSubject =
+    CurrentValueSubject<Bool, Never>(meetingOverlayEnabled)
+  var meetingOverlayEnabledPublisher: AnyPublisher<Bool, Never> {
+    meetingOverlayEnabledSubject.eraseToAnyPublisher()
+  }
 
-  @Published var automaticDetectionEnabled: Bool = {
+  var automaticDetectionEnabled: Bool = {
     MeetingPreferences.automaticDetectionEnabled()
   }() {
     didSet {
@@ -257,7 +299,7 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  @Published var automaticallyExportToObsidian: Bool = {
+  var automaticallyExportToObsidian: Bool = {
     if AppConfig.defaults.object(forKey: "meeting.obsidian.autoExport") == nil {
       return true
     }
@@ -271,7 +313,7 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  @Published var generateMeetingNotes: Bool = {
+  var generateMeetingNotes: Bool = {
     if AppConfig.defaults.object(forKey: "meeting.notes.generate") == nil {
       return false
     }
@@ -282,16 +324,20 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  @Published var noteModel: String = {
+  var noteModel: String = {
     AppConfig.defaults.string(forKey: "meeting.notes.model")
       ?? "openai/gpt-5.4-nano"
   }() {
     didSet {
+      noteModelSubject.send(noteModel)
       AppConfig.defaults.set(noteModel, forKey: "meeting.notes.model")
     }
   }
+  @ObservationIgnored private lazy var noteModelSubject =
+    CurrentValueSubject<String, Never>(noteModel)
+  var noteModelPublisher: AnyPublisher<String, Never> { noteModelSubject.eraseToAnyPublisher() }
 
-  @Published var notePrompt: String = {
+  var notePrompt: String = {
     MeetingNoteGenerator.resolvedPrompt(
       AppConfig.defaults.string(forKey: MeetingNoteGenerator.promptDefaultsKey)
     )
@@ -304,7 +350,7 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  @Published var contextModel: String = {
+  var contextModel: String = {
     AppConfig.defaults.string(forKey: "meeting.context.model")
       ?? "openai/gpt-5.4-nano"
   }() {
@@ -313,11 +359,18 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  @Published private(set) var obsidianVaultPath: String? = {
+  private(set) var obsidianVaultPath: String? = {
     MeetingObsidianPreferences.vaultRootPath()
-  }()
+  }() {
+    didSet { obsidianVaultPathSubject.send(obsidianVaultPath) }
+  }
+  @ObservationIgnored private lazy var obsidianVaultPathSubject =
+    CurrentValueSubject<String?, Never>(obsidianVaultPath)
+  var obsidianVaultPathPublisher: AnyPublisher<String?, Never> {
+    obsidianVaultPathSubject.eraseToAnyPublisher()
+  }
 
-  @Published private(set) var obsidianExportFolderPath: String? = {
+  private(set) var obsidianExportFolderPath: String? = {
     MeetingObsidianPreferences.exportFolderPath()
   }()
 
@@ -325,7 +378,7 @@ final class MeetingCoordinator: ObservableObject {
     obsidianExportFolderPath ?? obsidianVaultPath
   }
 
-  @Published var transcriptionEngine: MeetingTranscriptionEngine = {
+  var transcriptionEngine: MeetingTranscriptionEngine = {
     MeetingTranscriptionEngine.selected()
   }() {
     didSet {
@@ -337,7 +390,7 @@ final class MeetingCoordinator: ObservableObject {
   }
 
   /// What the microphone is called in transcripts and notes; "You" when empty.
-  @Published var userName: String = {
+  var userName: String = {
     AppConfig.defaults.string(forKey: MeetingSpeakerDirectory.userNameDefaultsKey) ?? ""
   }() {
     didSet {
@@ -345,7 +398,7 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  @Published var localSpeakerPassEnabled: Bool = {
+  var localSpeakerPassEnabled: Bool = {
     MeetingSpeakerPassService.isEnabled()
   }() {
     didSet {
@@ -356,7 +409,7 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  @Published var speakerNameSuggestionsEnabled: Bool = {
+  var speakerNameSuggestionsEnabled: Bool = {
     MeetingSpeakerNameSuggester.isEnabled()
   }() {
     didSet {
@@ -367,10 +420,10 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  @Published private(set) var speakerSuggestionSessionIDs: Set<UUID> = []
+  private(set) var speakerSuggestionSessionIDs: Set<UUID> = []
 
   /// How the meeting microphone is gated; applies from the next recording.
-  @Published var microphoneGateMode: MeetingMicrophoneGateMode = {
+  var microphoneGateMode: MeetingMicrophoneGateMode = {
     MeetingMicrophoneGateMode.selected()
   }() {
     didSet {
@@ -382,19 +435,19 @@ final class MeetingCoordinator: ObservableObject {
   }
 
   /// The user muted the meeting microphone: what it hears is recorded but not transcribed.
-  @Published private(set) var isMicrophoneMuted = false
+  private(set) var isMicrophoneMuted = false
   /// Shown in the meeting overlay while call audio is not being recorded.
-  @Published private(set) var captureWarning: String?
-  private var microphoneMuteRecorder: MeetingMicrophoneMuteRecorder?
+  private(set) var captureWarning: String?
+  @ObservationIgnored private var microphoneMuteRecorder: MeetingMicrophoneMuteRecorder?
 
   private let store: MeetingSessionStore
   private let capture = MeetingCaptureService()
   private let detector = MeetingDetector()
   /// Listens for audio activity while automatic detection is on; nil under the test runner
   /// unless a test passes one.
-  private var audioActivityMonitor: MeetingAudioActivityMonitoring?
+  @ObservationIgnored private var audioActivityMonitor: MeetingAudioActivityMonitoring?
   /// Whether `audioActivityMonitor` is currently started.
-  private(set) var isMonitoringAudioActivity = false
+  @ObservationIgnored private(set) var isMonitoringAudioActivity = false
   private let noteGenerator: (MeetingSession, String, String) async throws -> MeetingGeneratedNotes
   private let vaultIndex = MeetingVaultIndex()
   private let contextSummarizer = MeetingContextSummarizer()
@@ -410,48 +463,57 @@ final class MeetingCoordinator: ObservableObject {
     : MeetingSpeakerPassService { _ in [] }
   private let speakerNameSuggester = MeetingSpeakerNameSuggester()
   private let audioLevelGate = MeetingAudioLevelGate()
-  /// Webhook endpoints and deliveries. Its changes are forwarded to this object's
-  /// `objectWillChange`, so views observing the coordinator also refresh on webhook updates.
+  /// Webhook endpoints and deliveries. Observable itself, so a view reading webhook state
+  /// through the coordinator refreshes on webhook updates.
   let webhooks = MeetingWebhookCenter()
-  private var webhookChangeForwarding: AnyCancellable?
 
-  private var transcriber: MeetingTranscriptionService?
-  private var preparationTask: Task<Void, Error>?
-  private var preparationMonitorTask: Task<Void, Never>?
-  private var ingestionTask: Task<Void, Never>?
-  private var finalizationTasks: [UUID: Task<Void, Never>] = [:]
-  private var discardCleanupTasks: [UUID: Task<Void, Never>] = [:]
-  private var transcriptionCleanupTasks: [UUID: Task<Void, Never>] = [:]
-  private var audioContinuation: AsyncStream<MeetingAudioChunk>.Continuation?
-  private var ingestionBacklogGate: MeetingIngestionBacklogGate?
-  private var persistTask: Task<Void, Never>?
-  private var dirtySessionIDs: Set<UUID> = []
-  private var contextTasks: [UUID: Task<Void, Never>] = [:]
-  private var contextAnalysisTask: Task<Void, Never>?
-  private var contextAnalysisID: UUID?
-  private var lastContextAnalysisTokenCount = 0
-  private var lastContextAnalysisAt: Date?
-  private var detectorTimer: Timer?
-  private var detectorTimerGeneration = 0
-  private var detectorEventTask: Task<Void, Never>?
-  private var detectorEventPending = false
-  private var detectorConfirmationTask: Task<Void, Never>?
-  private var lastActiveMeetingPollAt: Date?
-  private var candidate: MeetingDetectionCandidate?
-  private var candidateDetectedAt: Date?
-  private var automaticCandidate: MeetingDetectionCandidate?
-  private var candidateMissingSince: Date?
-  private var suppressedAutomaticFamily: String?
-  private var suppressedFamilyMissingSince: Date?
-  private var lastDetectedFamily: String?
-  private var lastDetectedAt: Date?
-  private var seenContextTerms: Set<String> = []
-  private var generatedTitleEligibleSessionIDs: Set<UUID> = []
-  private var resumedSessionIDs: Set<UUID> = []
+  @ObservationIgnored private var transcriber: MeetingTranscriptionService?
+  @ObservationIgnored private var preparationTask: Task<Void, Error>?
+  @ObservationIgnored private var preparationMonitorTask: Task<Void, Never>?
+  @ObservationIgnored private var ingestionTask: Task<Void, Never>?
+  @ObservationIgnored private var finalizationTasks: [UUID: Task<Void, Never>] = [:] {
+    didSet {
+      let ids = Set(finalizationTasks.keys)
+      if ids != finalizingSessionIDs { finalizingSessionIDs = ids }
+    }
+  }
+  /// The meetings still finalizing: `finalizationTasks`' keys, tracked so the meeting page's
+  /// Resume, Retry Discard and webhook buttons (`canResumeMeeting` and the like) refresh when
+  /// one finishes. The task map itself stays untracked: `deinit` cancels its tasks.
+  private var finalizingSessionIDs: Set<UUID> = []
+  @ObservationIgnored private var discardCleanupTasks: [UUID: Task<Void, Never>] = [:]
+  @ObservationIgnored private var transcriptionCleanupTasks: [UUID: Task<Void, Never>] = [:]
+  @ObservationIgnored private var audioContinuation: AsyncStream<MeetingAudioChunk>.Continuation?
+  @ObservationIgnored private var ingestionBacklogGate: MeetingIngestionBacklogGate?
+  @ObservationIgnored private var persistTask: Task<Void, Never>?
+  @ObservationIgnored private var dirtySessionIDs: Set<UUID> = []
+  @ObservationIgnored private var contextTasks: [UUID: Task<Void, Never>] = [:]
+  @ObservationIgnored private var contextAnalysisTask: Task<Void, Never>?
+  @ObservationIgnored private var contextAnalysisID: UUID?
+  @ObservationIgnored private var lastContextAnalysisTokenCount = 0
+  @ObservationIgnored private var lastContextAnalysisAt: Date?
+  @ObservationIgnored private var detectorTimer: Timer?
+  @ObservationIgnored private var detectorTimerGeneration = 0
+  @ObservationIgnored private var detectorEventTask: Task<Void, Never>?
+  @ObservationIgnored private var detectorEventPending = false
+  @ObservationIgnored private var detectorConfirmationTask: Task<Void, Never>?
+  @ObservationIgnored private var lastActiveMeetingPollAt: Date?
+  @ObservationIgnored private var candidate: MeetingDetectionCandidate?
+  @ObservationIgnored private var candidateDetectedAt: Date?
+  @ObservationIgnored private var automaticCandidate: MeetingDetectionCandidate?
+  @ObservationIgnored private var candidateMissingSince: Date?
+  @ObservationIgnored private var suppressedAutomaticFamily: String?
+  @ObservationIgnored private var suppressedFamilyMissingSince: Date?
+  @ObservationIgnored private var lastDetectedFamily: String?
+  @ObservationIgnored private var lastDetectedAt: Date?
+  @ObservationIgnored private var seenContextTerms: Set<String> = []
+  @ObservationIgnored private var generatedTitleEligibleSessionIDs: Set<UUID> = []
+  @ObservationIgnored private var resumedSessionIDs: Set<UUID> = []
+  /// Tracked: the meeting overlay reads it through `recordingRunID(for:)`.
   private var recordingRunIDs: [UUID: UUID] = [:]
-  private var forcedFullRecoverySources: [UUID: Set<MeetingAudioSource>] = [:]
-  private var manualNotesDrafts: [UUID: String] = [:]
-  private var manualNotesRevisions: [UUID: Int] = [:]
+  @ObservationIgnored private var forcedFullRecoverySources: [UUID: Set<MeetingAudioSource>] = [:]
+  @ObservationIgnored private var manualNotesDrafts: [UUID: String] = [:]
+  @ObservationIgnored private var manualNotesRevisions: [UUID: Int] = [:]
 
   var activeSession: MeetingSession? {
     guard let activeSessionID else { return nil }
@@ -487,9 +549,6 @@ final class MeetingCoordinator: ObservableObject {
   ) {
     self.store = store
     self.noteGenerator = noteGenerator
-    webhookChangeForwarding = webhooks.objectWillChange.sink { [weak self] _ in
-      self?.objectWillChange.send()
-    }
     webhooks.onFinalFailure = { [weak self] message in
       self?.lastError = message
     }
@@ -558,14 +617,14 @@ final class MeetingCoordinator: ObservableObject {
       && !isLoadingSessions
       && !isStarting
       && !isStopping
-      && finalizationTasks[session.id] == nil
+      && !finalizingSessionIDs.contains(session.id)
       && !noteGenerationSessionIDs.contains(session.id)
   }
 
   func canRetryDiscard(_ session: MeetingSession) -> Bool {
     session.pendingDiscard != nil && activeSessionID == nil
       && !isLoadingSessions && !isStarting && !isStopping
-      && finalizationTasks[session.id] == nil
+      && !finalizingSessionIDs.contains(session.id)
       && !noteGenerationSessionIDs.contains(session.id)
   }
 
@@ -1419,7 +1478,7 @@ final class MeetingCoordinator: ObservableObject {
           let current = self.session(withID: session.id) else { return false }
     return current.status.isTerminal
       && current.id != activeSessionID
-      && finalizationTasks[current.id] == nil
+      && !finalizingSessionIDs.contains(current.id)
       && !noteGenerationSessionIDs.contains(current.id)
   }
 
@@ -2799,7 +2858,7 @@ final class MeetingCoordinator: ObservableObject {
   /// Finished and not being finalized, summarized or discarded: export and regenerate wait.
   private func isIdleForContent(_ session: MeetingSession) -> Bool {
     canUseMeetingContent(session.id) && session.status.isTerminal
-      && finalizationTasks[session.id] == nil && !noteGenerationSessionIDs.contains(session.id)
+      && !finalizingSessionIDs.contains(session.id) && !noteGenerationSessionIDs.contains(session.id)
   }
 
   /// Runs a synchronous action again once the meeting's transcript is loaded.

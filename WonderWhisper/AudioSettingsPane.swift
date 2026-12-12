@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Settings → Audio: microphone priority, recording behaviour and feedback sounds.
 struct AudioSettingsPane: View {
-  @ObservedObject var vm: DictationViewModel
+  @Bindable var vm: DictationViewModel
   @State private var availableDevices: [AudioDeviceInfo] = []
   @State private var priorityDevices: [AudioDeviceInfo] = []
   @State private var systemDefaultUID: String?

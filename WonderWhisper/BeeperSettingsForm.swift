@@ -2,7 +2,9 @@ import SwiftUI
 
 /// Settings → Integrations → Beeper.
 struct BeeperSettingsForm: View {
-  @ObservedObject var vm: DictationViewModel
+  @Bindable var beeper: BeeperController
+  /// Owns the recording flow behind "Record Message".
+  let vm: DictationViewModel
   @State private var isTestingConnection = false
 
   var body: some View {
@@ -19,12 +21,12 @@ struct BeeperSettingsForm: View {
 
   private var connectionSection: some View {
     Section {
-      Toggle("Enable Beeper voice send", isOn: $vm.beeperEnabled)
+      Toggle("Enable Beeper voice send", isOn: $beeper.isEnabled)
 
       SettingsRow("API URL", info: "Beeper Desktop API usually runs locally on port 23373.") {
         TextField(
           "API URL",
-          text: $vm.beeperBaseURLString,
+          text: $beeper.baseURLString,
           prompt: Text(AppConfig.defaultBeeperBaseURLString)
         )
         .labelsHidden()
@@ -36,13 +38,13 @@ struct BeeperSettingsForm: View {
         title: "Access token",
         alias: AppConfig.beeperAccessTokenAlias,
         detail: "From Beeper Desktop's Approved connections.",
-        onSave: vm.saveBeeperAccessToken
+        onSave: beeper.saveBeeperAccessToken
       )
 
       LabeledContent {
         HStack(spacing: DesignTokens.Spacing.small) {
-          if let status = vm.beeperConnectionStatus {
-            StatusBadge.connection(vm.beeperConnectionSucceeded, status)
+          if let status = beeper.connectionStatus {
+            StatusBadge.connection(beeper.connectionSucceeded, status)
               .textSelection(.enabled)
           }
           Button(action: testConnection) {
@@ -67,11 +69,11 @@ struct BeeperSettingsForm: View {
 
   private var chatsSection: some View {
     Section {
-      if vm.beeperChats.isEmpty {
+      if beeper.chats.isEmpty {
         Text("No chats yet.")
           .foregroundStyle(.secondary)
       } else {
-        ForEach($vm.beeperChats) { $entry in
+        ForEach($beeper.chats) { $entry in
           chatRow($entry)
         }
       }
@@ -83,7 +85,7 @@ struct BeeperSettingsForm: View {
           + "monitored for replies; the starred chat receives new voice messages."
       ) {
         Button {
-          vm.beeperChats.append(BeeperChatEntry())
+          beeper.chats.append(BeeperChatEntry())
         } label: {
           Label("Add Chat", systemImage: "plus")
         }
@@ -127,7 +129,7 @@ struct BeeperSettingsForm: View {
       .accessibilityLabel(isDefault ? "\(name) is the default chat" : "Make \(name) default")
 
       Button {
-        vm.beeperChats.removeAll { $0.id == chat.id }
+        beeper.chats.removeAll { $0.id == chat.id }
       } label: {
         Image(systemName: "minus.circle")
       }
@@ -138,16 +140,16 @@ struct BeeperSettingsForm: View {
     .opacity(chat.isEnabled ? 1 : 0.6)
   }
 
-  /// The first enabled row with a non-blank chat ID (matches `vm.defaultBeeperChatID`).
+  /// The first enabled row with a non-blank chat ID (matches `beeper.defaultChatID`).
   private var defaultChatEntryID: UUID? {
-    vm.beeperChats.first {
+    beeper.chats.first {
       $0.isEnabled && !$0.chatID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }?.id
   }
 
   private func makeDefault(_ entry: BeeperChatEntry) {
-    guard let index = vm.beeperChats.firstIndex(where: { $0.id == entry.id }) else { return }
-    vm.beeperChats.insert(vm.beeperChats.remove(at: index), at: 0)
+    guard let index = beeper.chats.firstIndex(where: { $0.id == entry.id }) else { return }
+    beeper.chats.insert(beeper.chats.remove(at: index), at: 0)
   }
 
   // MARK: - Sending
@@ -157,21 +159,21 @@ struct BeeperSettingsForm: View {
       SettingsToggleRow(
         "LLM post-processing",
         subtitle: "Cleans up with the Dictation prompt.",
-        isOn: $vm.beeperPostProcessingEnabled
+        isOn: $beeper.postProcessingEnabled
       )
       SettingsToggleRow(
         "Include copied text",
         subtitle: "Attaches recently copied text.",
-        isOn: $vm.beeperClipboardContextEnabled
+        isOn: $beeper.clipboardContextEnabled
       )
       NumberStepperRow(
         title: "Copied text freshness",
-        value: $vm.beeperClipboardTimeoutSeconds,
+        value: $beeper.clipboardTimeoutSeconds,
         range: HermesClipboardContextPolicy.minimumRetentionWindow
           ... HermesClipboardContextPolicy.maximumRetentionWindow,
         unit: "s"
       )
-      .disabled(!vm.beeperClipboardContextEnabled)
+      .disabled(!beeper.clipboardContextEnabled)
     } header: {
       Text("Sending")
     }
@@ -182,12 +184,12 @@ struct BeeperSettingsForm: View {
       SettingsToggleRow(
         "Show response window",
         subtitle: "Shows the first reply after sending.",
-        isOn: $vm.beeperResponseMonitoringEnabled
+        isOn: $beeper.responseMonitoringEnabled
       )
-      if vm.beeperResponseMonitoringEnabled {
+      if beeper.responseMonitoringEnabled {
         NumberStepperRow(
           title: "Check for replies every",
-          value: $vm.beeperResponsePollingIntervalSeconds,
+          value: $beeper.responsePollingIntervalSeconds,
           range: 2...60,
           unit: "s"
         )
@@ -197,7 +199,7 @@ struct BeeperSettingsForm: View {
         ) {
           TextField(
             "Ignore replies containing",
-            text: $vm.beeperResponseFilterKeywords,
+            text: $beeper.responseFilterKeywords,
             prompt: Text("running, bash, tool")
           )
           .labelsHidden()
@@ -207,12 +209,12 @@ struct BeeperSettingsForm: View {
       }
       SettingsToggleRow(
         "Don't show when Telegram or Beeper is focused",
-        isOn: $vm.beeperSuppressWhenChatAppFrontmost
+        isOn: $beeper.suppressWhenChatAppFrontmost
       )
       NumberStepperRow(
         title: "Response window text size",
         subtitle: "Applies to new windows.",
-        value: $vm.responseWindowFontSize,
+        value: $beeper.responseWindowFontSize,
         range: 11...28,
         unit: "pt"
       )
@@ -227,40 +229,40 @@ struct BeeperSettingsForm: View {
     Section {
       SettingsRow("Try it", subtitle: "Set the shortcut in Shortcuts.") {
         HStack(spacing: DesignTokens.Spacing.small) {
-          if vm.beeperIsSending {
+          if beeper.isSending {
             ProgressView().controlSize(.small)
           }
-          if vm.beeperIsAwaitingResponse {
+          if beeper.isAwaitingResponse {
             StatusBadge(.neutral, "Waiting for response")
           }
           Button {
             vm.startBeeperRecording()
           } label: {
             Label(
-              vm.isBeeperRecording ? "Send Recording" : "Voice Message",
-              systemImage: vm.isBeeperRecording ? "paperplane" : "mic"
+              beeper.isRecording ? "Send Recording" : "Voice Message",
+              systemImage: beeper.isRecording ? "paperplane" : "mic"
             )
           }
-          .disabled(!vm.beeperEnabled || vm.beeperIsSending)
+          .disabled(!beeper.isEnabled || beeper.isSending)
         }
       }
 
-      if !vm.beeperLastSentText.isEmpty {
+      if !beeper.lastSentText.isEmpty {
         LabeledContent("Last sent") {
-          Text(vm.beeperLastSentText)
+          Text(beeper.lastSentText)
             .textSelection(.enabled)
             .multilineTextAlignment(.trailing)
             .lineLimit(4)
         }
       }
 
-      if !vm.beeperLastResponseText.isEmpty {
+      if !beeper.lastResponseText.isEmpty {
         LabeledContent(
-          vm.beeperLastResponseSender.isEmpty
+          beeper.lastResponseSender.isEmpty
             ? "Last response"
-            : "Last response from \(vm.beeperLastResponseSender)"
+            : "Last response from \(beeper.lastResponseSender)"
         ) {
-          Text(vm.beeperLastResponseText)
+          Text(beeper.lastResponseText)
             .textSelection(.enabled)
             .multilineTextAlignment(.trailing)
             .lineLimit(4)
@@ -274,7 +276,7 @@ struct BeeperSettingsForm: View {
   private func testConnection() {
     isTestingConnection = true
     Task {
-      await vm.testBeeperConnection()
+      await beeper.testBeeperConnection()
       await MainActor.run { isTestingConnection = false }
     }
   }

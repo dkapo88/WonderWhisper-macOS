@@ -3,7 +3,7 @@ import SwiftUI
 /// Settings → General: iCloud sync, dictation output and updates. The exemplar page for the
 /// design system: three cards, one short line per row, longer help behind info buttons.
 struct GeneralSettingsPane: View {
-  @ObservedObject var vm: DictationViewModel
+  @Bindable var vm: DictationViewModel
   @ObservedObject private var updater = UpdaterController.shared
   @AppStorage(DeterministicDictationFormatter.enabledKey, store: AppConfig.defaults)
   private var spokenCommandsWithoutCleanup = false

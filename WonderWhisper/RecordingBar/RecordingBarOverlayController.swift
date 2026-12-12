@@ -38,13 +38,16 @@ final class RecordingBarOverlayController {
     barView.onDidHide = { [weak self] in self?.panel.orderOut(nil) }
   }
 
-  convenience init(viewModel: DictationViewModel) {
-    self.init()
+  convenience init(
+    viewModel: DictationViewModel,
+    orderFront: @escaping (NSPanel) -> Void = { $0.orderFrontRegardless() }
+  ) {
+    self.init(orderFront: orderFront)
     vm = viewModel
     // Delivered on the next main-queue turn so showing the bar never runs inside the
-    // hotkey's start path (the published values fire before they are stored).
-    viewModel.$isRecording
-      .combineLatest(viewModel.$status)
+    // hotkey's start path.
+    viewModel.isRecordingPublisher
+      .combineLatest(viewModel.statusPublisher)
       .receive(on: DispatchQueue.main)
       .sink { [weak self] isRecording, status in
         self?.update(isRecording: isRecording, status: status)
