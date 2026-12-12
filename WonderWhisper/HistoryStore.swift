@@ -431,68 +431,74 @@ private extension HistoryStore {
         }
     }
 
+    /// Retention on the write path (a save, or a lower limit): entries past `maxEntries` leave
+    /// memory and disk, with their audio and screenshots. That includes entry files past the
+    /// limit that were never loaded, so a lower limit frees their space too. Loading never calls
+    /// this, so a load or page never deletes anything.
     func enforceMaxEntries() {
-        guard entries.count > maxEntries else { return }
-        
-        // Remove excess entries from memory
-        let excessCount = entries.count - maxEntries
-        let entriesToRemove = Array(entries.suffix(excessCount))
-        
-        // Update in-memory state
-        entries = Array(entries.prefix(maxEntries))
-        
-        // Clean up files in background - ALL array access must be on same queue
+        let retained = Array(entries.prefix(maxEntries))
+        let excess = Array(entries.dropFirst(maxEntries))
+        if !excess.isEmpty { entries = retained }
+        let keptIDs = Set(retained.map(\.id))
+        let excessIDs = Set(excess.map(\.id))
+        // The listing is newest first, so files past the limit are older than every kept entry.
+        // It is only complete once the first load listed the folder.
+        let unloaded = isLoadingInitial ? [] : allEntryFiles.dropFirst(maxEntries).filter { url in
+            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else {
+                return false
+            }
+            return !keptIDs.contains(id) && !excessIDs.contains(id)
+        }
+        guard !excess.isEmpty || !unloaded.isEmpty else { return }
+        // Media a kept entry still points at is never removed.
+        let keptMedia = Set(retained.flatMap { [$0.audioFilename, $0.screenImageFilename] }
+            .compactMap { $0 })
+        let entriesDir = entriesDir, audioDir = audioDir, imageDir = imageDir
+
+        // Remove the files in the background, then drop them from the listing on the main actor.
         backgroundQueue.async { [weak self] in
             guard let self = self else { return }
             let fm = FileManager.default
-            
-            // Track files that need removal from allEntryFiles array
-            var filesToRemoveFromArray: [URL] = []
-            
-            for entry in entriesToRemove {
-                // Remove JSON
+            let decoder = JSONDecoder()
+            // Each pruned entry with its own file: the loaded excess by id, the unloaded files
+            // as listed (one that no longer decodes is past the limit all the same).
+            let pruned: [(file: URL, entry: HistoryEntry?)] =
+                excess.map { (entriesDir.appendingPathComponent("\($0.id).json"), $0) }
+                + unloaded.map { url in
+                    (url, (try? Data(contentsOf: url)).flatMap {
+                        try? decoder.decode(HistoryEntry.self, from: $0)
+                    })
+                }
+            var removedPaths: Set<String> = []
+
+            for (file, entry) in pruned {
                 // removeItem fails harmlessly on a missing file, so no fileExists check first.
-                let jsonURL = self.entriesDir.appendingPathComponent("\(entry.id).json")
-                if (try? fm.removeItem(at: jsonURL)) != nil {
-                    filesToRemoveFromArray.append(jsonURL)
+                if (try? fm.removeItem(at: file)) != nil { removedPaths.insert(file.path) }
+                if let name = entry?.audioFilename, !keptMedia.contains(name) {
+                    try? fm.removeItem(at: audioDir.appendingPathComponent(name))
                 }
-
-                // Remove audio
-                if let name = entry.audioFilename {
-                    try? fm.removeItem(at: self.audioDir.appendingPathComponent(name))
-                }
-
-                // Remove image
-                if let imageName = entry.screenImageFilename {
-                    try? fm.removeItem(at: self.imageDir.appendingPathComponent(imageName))
+                if let imageName = entry?.screenImageFilename, !keptMedia.contains(imageName) {
+                    try? fm.removeItem(at: imageDir.appendingPathComponent(imageName))
                 }
             }
-            
+
+            let removed = removedPaths
             // Update allEntryFiles array on main thread to avoid race conditions
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
-                
-                // Find indices before removing to avoid shifting issues
-                var indicesToRemove: [Int] = []
-                for fileURL in filesToRemoveFromArray {
-                    if let index = self.allEntryFiles.firstIndex(of: fileURL) {
-                        indicesToRemove.append(index)
-                    }
-                }
-                
-                // Count how many files below currentIndex will be removed
-                let filesBelowCurrent = indicesToRemove.filter { $0 < self.currentIndex }.count
-                
-                // Remove files from allEntryFiles array (in reverse order to avoid index shifting)
-                for index in indicesToRemove.sorted(by: >) {
-                    self.allEntryFiles.remove(at: index)
-                }
-                
+
+                // Count how many removed files sat below currentIndex, then drop them all.
+                let isRemoved = { (url: URL) in removed.contains(url.path) }
+                let filesBelowCurrent = self.allEntryFiles.prefix(self.currentIndex)
+                    .filter(isRemoved).count
+                self.allEntryFiles.removeAll(where: isRemoved)
+
                 // Apply index adjustment based on files removed before currentIndex
                 self.currentIndex = max(0, self.currentIndex - filesBelowCurrent)
-                
+
                 // Update hasMoreEntries flag
-                self.hasMoreEntries = self.currentIndex < self.allEntryFiles.count
+                let hasMore = self.currentIndex < self.allEntryFiles.count
+                if self.hasMoreEntries != hasMore { self.hasMoreEntries = hasMore }
             }
         }
     }

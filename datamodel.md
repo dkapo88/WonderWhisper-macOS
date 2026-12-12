@@ -574,11 +574,11 @@ QA Debug builds (see Overview) use the same layout under `$WW_QA_ROOT/Applicatio
 │   └── conversations/
 │       ├── <promptID>_messages.json    # PromptConversationMessage[]
 │       └── <promptID>_metadata.json    # ConversationHistoryMetadata
-├── Sync/                  # iCloud Records state (identity.json, *-state.json, deletes.log)
+├── Sync/                  # iCloud Records state (identity.json, *-state.json, *-state-imported/, deletes.log)
 ├── HermesChat/            # Retired Hermes chat files, left in place and unread
 └── Meetings/
     └── <uuid>/
-        ├── manifest.json          # MeetingSession and MeetingTranscriptToken[]
+        ├── manifest.json          # MeetingSession and MeetingTranscriptToken[] (compact JSON)
         ├── manual-notes.md        # Atomically saved user-authored notes
         ├── .resume-checkpoint.json # Pre-resume manifest/notes bytes and file inventory
         ├── microphone-0001.caf   # One-minute 16 kHz mono segments
@@ -801,9 +801,14 @@ Local state, never synced, under `Application Support/HermesWhisper/Sync/`:
 - `identity.json`: `{folderID, hardwareID}`. A copy on other hardware (Migration Assistant)
   mints a new folder id.
 - `history-state.json`, `meetings-state.json`: `published` (own record id to the local date last
-  published) and `imported` (other Macs' copies with their folder and file date). Imported copies
-  are a cache: never written into `History/` or `Meetings/`, never counted by the history limit
-  (every imported copy is listed; `history.maxEntries` applies to this Mac's own entries only),
+  published), `tombstones` and `importedIDs`, the index of other Macs' copies. Each copy (with
+  its folder and file date) is its own file, `history-state-imported/<uuid>.json` or
+  `meetings-state-imported/<uuid>.json`, so a change rewrites only the copies that changed.
+  `imported` is written empty so an older build still reads the file; a state from an earlier
+  build (no `importedIDs`, copies inline in `imported`) is moved into per-copy files at its next
+  save. Imported copies are a cache: never written into `History/` or `Meetings/`, never
+  counted by the history limit (every imported copy is listed; `history.maxEntries` applies to
+  this Mac's own entries only),
   cleared when the switch is turned off. A pass imports before it publishes this Mac's own
   records, so the cached and new copies show at launch and within seconds of a first enable;
   the state is also saved every 100 publishes, so a quit mid-publish keeps its progress. The
@@ -813,7 +818,8 @@ Local state, never synced, under `Application Support/HermesWhisper/Sync/`:
   deleted record back.
 - `deletes.log`: one record id per line, appended (on a new line) and flushed before a user's
   delete removes anything while sync is on, then published as a tombstone. Append-only; lines
-  that aren't an id are skipped.
+  that aren't an id are skipped. Since it only grows, an engine rereads it only when its size,
+  date or file number changed since its last read.
 
 Only a regular, downloaded tombstone file whose contents decode with the matching id counts;
 anything else is ignored and left in place. A tombstone from any Mac hides the record
@@ -1166,7 +1172,8 @@ sequenceDiagram
 ### Audio & Screen Captures
 - Stored locally in Application Support directory
 - No cloud sync or external transmission
-- User controls retention via `maxEntries` setting
+- User controls retention via `maxEntries` setting; a save or a lower limit removes entries
+  past it (and their audio and screenshots) from disk, loaded or not. Loading never deletes.
 
 ### Prompt Library
 - User-created prompts stored locally

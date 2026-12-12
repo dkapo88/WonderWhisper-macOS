@@ -84,16 +84,19 @@ final class CohereTranscriptionProvider: TranscriptionProvider {
       model: settings.model,
       language: language
     )
+    // Cohere accepts FLAC (audio/flac). The size guard above stays on the source WAV, so the
+    // limit users see does not depend on how well a recording compresses.
+    let upload = ext == "wav" ? AudioUploadEncoder.upload(forWAV: fileURL, data: data) : nil
     let file = MultipartHTTPClient.MultipartFile(
       fieldName: "file",
-      filename: fileURL.lastPathComponent,
-      mimeType: mimeType,
-      data: data
+      filename: upload?.filename ?? fileURL.lastPathComponent,
+      mimeType: upload?.mimeType ?? mimeType,
+      data: upload?.data ?? data
     )
     let fields: [(String, String)] = [("model", settings.model), ("language", language)]
 
     AppLog.dictation.log(
-      "Cohere transcription start model=\(settings.model, privacy: .public) bytes=\(data.count, privacy: .public) language=\(language, privacy: .public)"
+      "Cohere transcription start model=\(settings.model, privacy: .public) bytes=\(file.data.count, privacy: .public) mime=\(file.mimeType, privacy: .public) language=\(language, privacy: .public)"
     )
     let t0 = Date()
     let responseData = try await client.postMultipart(

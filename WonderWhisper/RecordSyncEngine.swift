@@ -28,7 +28,9 @@ protocol RecordSyncLocal: Sendable {
 /// One pass of one-way sync for one kind (history or meetings).
 ///
 /// Each Mac is the only writer of its own folder (`<root>/<folder id>/<kind>/`), so no two Macs
-/// can overwrite each other. Other Macs' records are a rebuildable cache (`state.imported`).
+/// can overwrite each other. Other Macs' records are a rebuildable cache (`state.imported`),
+/// kept on disk as one file per record next to the state file, so a change rewrites only the
+/// copies that changed and a small index, never the whole cache.
 /// A user's delete anywhere is a `<folder id>/tombstones/<id>.json` tombstone, never removed, so
 /// delete always wins; nothing else ever removes a local record.
 actor RecordSyncEngine<Local: RecordSyncLocal> {
@@ -41,13 +43,24 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     var envelope: Envelope
   }
 
-  struct State: Codable, Sendable {
+  struct State: Sendable {
     /// Own records: the local modification date last published.
     var published: [UUID: Date] = [:]
     var imported: [UUID: Imported] = [:]
     /// Every valid tombstone seen, so a folder that can't be listed later can't bring a record
     /// back. Only checked tombstone files get in.
     var tombstones: Set<UUID> = []
+  }
+
+  /// `*-state.json` as written. `imported` is always written empty so an older build still
+  /// decodes the file (keeping `published` and `tombstones`) and rebuilds its cache from iCloud;
+  /// a file whose `importedIDs` is missing came from an older build and its inline copies are
+  /// moved into per-record files at the next save.
+  private struct StoredState: Codable {
+    var published: [UUID: Date]
+    var imported: [UUID: Imported]
+    var tombstones: Set<UUID>
+    var importedIDs: [UUID]?
   }
 
   struct Summary: Sendable {
@@ -67,9 +80,22 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
   private let stateURL: URL?
   private let journalURL: URL
   private let isOn: @Sendable () -> Bool
+  /// One coder pair per engine, used only inside the actor, instead of one per file.
+  private let encoder: JSONEncoder = {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return encoder
+  }()
+  private let decoder = JSONDecoder()
   /// Loaded on first use inside the actor, so a large cache never decodes on the main actor.
-  private(set) lazy var state: State = Self.load(stateURL)
-  /// Saving re-encodes the whole state (tens of MB with meetings), so only a change is saved.
+  private(set) lazy var state: State = load()
+  /// Each imported copy's file signature as last written to `importedDirectory`, so a save
+  /// writes only the copies that changed and removes only the ones that left.
+  private var savedImports: [UUID: String] = [:]
+  /// `deletes.log` with the file identity it was read at. The log is append-only, so an
+  /// unchanged size, date and file number means unchanged contents and it is not read again.
+  private var journalCache: (stamp: [String], ids: Set<UUID>)?
+  /// Only a change is saved: the index, plus the imported copies that changed.
   private var isDirty = false
   /// Bumped when the imported copies change; `onImported` runs only for a version not yet sent.
   private var importsVersion = 0
@@ -83,15 +109,71 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     (self.cloud, self.stateURL, self.journalURL, self.isOn) = (cloud, stateURL, journalURL, isOn)
   }
 
-  private static func load(_ url: URL?) -> State {
-    url.flatMap { try? Data(contentsOf: $0) }
-      .flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
+  /// `<state name>-imported/` beside the state file: one `<id>.json` per imported copy.
+  private var importedDirectory: URL? {
+    stateURL.map {
+      $0.deletingLastPathComponent().appendingPathComponent(
+        $0.deletingPathExtension().lastPathComponent + "-imported", isDirectory: true
+      )
+    }
+  }
+
+  private func load() -> State {
+    guard let stateURL, let data = try? Data(contentsOf: stateURL),
+          let stored = try? decoder.decode(StoredState.self, from: data) else { return State() }
+    var state = State(published: stored.published, imported: [:], tombstones: stored.tombstones)
+    let manager = FileManager.default
+    guard let ids = stored.importedIDs, let directory = importedDirectory else {
+      // An older build's inline cache: kept, and split into per-record files at the next save.
+      // Files left by an earlier newer build are stale against it, so they go first.
+      if let directory = importedDirectory { try? manager.removeItem(at: directory) }
+      state.imported = stored.imported
+      isDirty = true
+      return state
+    }
+    // A copy written just before a quit, before its index, is not listed: removed.
+    let listed = Set(ids.map(Self.fileName))
+    for name in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
+    where !listed.contains(name) {
+      try? manager.removeItem(at: directory.appendingPathComponent(name))
+    }
+    for id in ids {
+      // A missing or unreadable copy is dropped: the next pass reads it again from iCloud.
+      guard let data = try? Data(contentsOf: directory.appendingPathComponent(Self.fileName(id))),
+            let copy = try? decoder.decode(Imported.self, from: data),
+            copy.envelope.id == id else {
+        isDirty = true
+        continue
+      }
+      state.imported[id] = copy
+      savedImports[id] = Self.signature(copy)
+    }
+    return state
+  }
+
+  private static func signature(_ copy: Imported) -> String {
+    "\(copy.folder) \(copy.fileDate.timeIntervalSinceReferenceDate)"
+  }
+
+  /// The journal's ids, read from disk only when the file changed since the last read.
+  private func journal() -> Set<UUID> {
+    let attributes = try? FileManager.default.attributesOfItem(atPath: journalURL.path)
+    let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate
+    let stamp = [
+      (attributes?[.size] as? NSNumber)?.stringValue,
+      modified.map { "\($0)" },
+      (attributes?[.systemFileNumber] as? NSNumber)?.stringValue
+    ].map { $0 ?? "-" }
+    if let journalCache, journalCache.stamp == stamp { return journalCache.ids }
+    let ids = RecordSyncJournal.read(journalURL)
+    journalCache = (stamp, ids)
+    return ids
   }
 
   /// The cached copies, minus any delete already journaled or seen, so a delete made just
   /// before a quit can't bring a record back at the next launch.
   var importedRecords: [(record: Record, owner: String)] {
-    let deleted = RecordSyncJournal.read(journalURL).union(state.tombstones)
+    let deleted = journal().union(state.tombstones)
     return state.imported.values.filter { !deleted.contains($0.envelope.id) }
       .sorted { $0.envelope.id.uuidString < $1.envelope.id.uuidString }
       .map { ($0.envelope.record, $0.envelope.owner) }
@@ -108,10 +190,9 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
   }
 
   private func setImported(_ imported: [UUID: Imported]) {
-    let signature = { (records: [UUID: Imported]) in
-      records.mapValues { "\($0.folder) \($0.fileDate.timeIntervalSinceReferenceDate)" }
+    guard imported.mapValues(Self.signature) != state.imported.mapValues(Self.signature) else {
+      return
     }
-    guard signature(imported) != signature(state.imported) else { return }
     state.imported = imported
     isDirty = true
     importsVersion += 1
@@ -131,7 +212,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     var summary = Summary()
     guard allowed() else { return summary }
     defer { save() }
-    let journal = RecordSyncJournal.read(journalURL)
+    let journal = self.journal()
     let folders = try? cloud.folders()
 
     // 1. Deletes from every Mac. The journal counts at once, even before its tombstone lands.
@@ -144,7 +225,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       for (name, file) in files {
         guard file != .pending, let id = Self.id(fromFileName: name) else { continue }
         if state.tombstones.contains(id) || Self.isTombstone(
-          try? cloud.read(folder, Self.tombstones, name), for: id
+          try? cloud.read(folder, Self.tombstones, name), for: id, using: decoder
         ) { ids.insert(id) }
       }
       if !ids.isSubset(of: state.tombstones) {
@@ -157,7 +238,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     for id in journal.subtracting(mine ?? journal).sorted(by: Self.order) {
       guard allowed() else { return summary }
       do {
-        let data = try JSONEncoder().encode(RecordSyncTombstone(id: id))
+        let data = try encoder.encode(RecordSyncTombstone(id: id))
         try cloud.write(data, to: folderID, Self.tombstones, Self.fileName(id))
       } catch {
         summary.failures += 1
@@ -196,7 +277,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
           var candidate = cachedHere[id]
           if case .ready(let date) = file, candidate?.fileDate != date,
              let data = try? cloud.read(folder, kind, name),
-             let envelope = Self.decode(data), envelope.id == id {
+             let envelope = Self.decode(data, using: decoder), envelope.id == id {
             candidate = Imported(folder: folder, fileDate: date, envelope: envelope)
           }
           // Two folders with one record (a cloned Mac): the newer copy wins.
@@ -211,7 +292,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     }
     guard isOn(), cloud.isAvailable else { return summary }
     // A delete journaled while this pass was suspended counts too.
-    let late = RecordSyncJournal.read(journalURL)
+    let late = self.journal()
     setImported(next.filter {
       !deleted.contains($0.key) && !late.contains($0.key) && ownListing?[$0.key] == nil
     })
@@ -233,7 +314,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
           id: id, owner: owner, modifiedAt: snapshot.modifiedAt, record: snapshot.record
         )
         do {
-          try cloud.write(Self.encode(envelope), to: folderID, kind, Self.fileName(id))
+          try cloud.write(encoder.encode(envelope), to: folderID, kind, Self.fileName(id))
           state.published[id] = snapshot.modifiedAt
           isDirty = true
           summary.published += 1
@@ -260,7 +341,7 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     }
 
     // A delete journaled while own records were published leaves the cache too.
-    let later = RecordSyncJournal.read(journalURL)
+    let later = self.journal()
     setImported(state.imported.filter { !later.contains($0.key) })
     return summary
   }
@@ -268,18 +349,38 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
   /// A file in this Mac's own folder from a newer build (before a downgrade): left as it is.
   private func ownIsNewer(_ id: UUID) -> Bool {
     guard let data = try? cloud.read(folderID, kind, Self.fileName(id)),
-          let header = try? JSONDecoder().decode(RecordSyncSchemaHeader.self, from: data) else {
+          let header = try? decoder.decode(RecordSyncSchemaHeader.self, from: data) else {
       return false
     }
     return header.schema > Envelope.currentSchema
   }
 
+  /// Changed imported copies are written first, then the index, then copies that left are
+  /// removed, so a quit at any point leaves an index whose files are all on disk.
   private func save() {
-    guard isDirty, let stateURL, let data = try? JSONEncoder().encode(state) else { return }
-    try? FileManager.default.createDirectory(
-      at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true
+    guard isDirty, let stateURL, let directory = importedDirectory else { return }
+    let manager = FileManager.default
+    try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
+    var written = savedImports.filter { state.imported[$0.key] != nil }
+    for (id, copy) in state.imported {
+      let signature = Self.signature(copy)
+      guard written[id] != signature else { continue }
+      let url = directory.appendingPathComponent(Self.fileName(id))
+      guard let data = try? encoder.encode(copy),
+            (try? data.write(to: url, options: .atomic)) != nil else { return }
+      written[id] = signature
+    }
+    let stored = StoredState(
+      published: state.published, imported: [:], tombstones: state.tombstones,
+      importedIDs: state.imported.keys.sorted(by: Self.order)
     )
-    if (try? data.write(to: stateURL, options: .atomic)) != nil { isDirty = false }
+    guard let data = try? encoder.encode(stored),
+          (try? data.write(to: stateURL, options: .atomic)) != nil else { return }
+    for id in savedImports.keys where state.imported[id] == nil {
+      try? manager.removeItem(at: directory.appendingPathComponent(Self.fileName(id)))
+    }
+    savedImports = written
+    isDirty = false
   }
 
   static func order(_ lhs: UUID, _ rhs: UUID) -> Bool { lhs.uuidString < rhs.uuidString }
@@ -291,24 +392,31 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
     return UUID(uuidString: String(name.dropLast(".json".count)))
   }
 
-  static func encode(_ envelope: Envelope) throws -> Data {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    return try encoder.encode(envelope)
-  }
-
-  static func isTombstone(_ data: Data?, for id: UUID) -> Bool {
-    guard let data, let tombstone = try? JSONDecoder().decode(RecordSyncTombstone.self, from: data)
+  static func isTombstone(_ data: Data?, for id: UUID, using decoder: JSONDecoder) -> Bool {
+    guard let data, let tombstone = try? decoder.decode(RecordSyncTombstone.self, from: data)
     else { return false }
     return tombstone.kind == "tombstone" && tombstone.id == id
       && tombstone.schema <= RecordSyncTombstone.currentSchema
   }
 
   /// Nil for a newer schema: it is ignored, and never rewritten since only its owner writes it.
-  static func decode(_ data: Data) -> Envelope? {
-    guard let header = try? JSONDecoder().decode(RecordSyncSchemaHeader.self, from: data),
-          header.schema <= Envelope.currentSchema else { return nil }
-    return try? JSONDecoder().decode(Envelope.self, from: data)
+  /// The schema and the envelope come from one parse of the file.
+  static func decode(_ data: Data, using decoder: JSONDecoder = JSONDecoder()) -> Envelope? {
+    (try? decoder.decode(RecordSyncVersionedFile<Record>.self, from: data))?.envelope
+  }
+}
+
+/// A published record file read in one pass: its `schema` first, then the whole envelope from
+/// the same parse only when this build understands that schema.
+private struct RecordSyncVersionedFile<Record: Codable & Sendable>: Decodable {
+  let envelope: RecordSyncEnvelope<Record>?
+
+  private enum CodingKeys: String, CodingKey { case schema }
+
+  init(from decoder: any Decoder) throws {
+    let schema = try decoder.container(keyedBy: CodingKeys.self).decode(Int.self, forKey: .schema)
+    envelope = schema <= RecordSyncEnvelope<Record>.currentSchema
+      ? try RecordSyncEnvelope<Record>(from: decoder) : nil
   }
 }
 

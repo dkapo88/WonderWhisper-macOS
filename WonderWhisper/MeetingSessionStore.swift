@@ -21,7 +21,9 @@ actor MeetingSessionStore {
         .appendingPathComponent("Meetings", isDirectory: true)
 
     let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    // Compact: the live meeting rewrites this every few seconds. Readers parse JSON, so older
+    // pretty-printed manifests still load unchanged.
+    encoder.outputFormatting = [.withoutEscapingSlashes]
     encoder.dateEncodingStrategy = .iso8601
     self.encoder = encoder
 

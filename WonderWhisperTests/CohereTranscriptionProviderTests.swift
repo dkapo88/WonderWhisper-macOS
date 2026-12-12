@@ -36,8 +36,10 @@ struct CohereTranscriptionProviderTests {
     let body = try #require(stub.bodies.first.flatMap { String(data: $0, encoding: .isoLatin1) })
     #expect(body.contains("name=\"model\"\r\n\r\ncohere-transcribe-2.0-nano\r\n"))
     #expect(body.contains("name=\"language\"\r\n\r\nen\r\n"))
-    #expect(body.contains("name=\"file\"; filename=\"\(wav.lastPathComponent)\""))
-    #expect(body.contains("Content-Type: audio/wav"))
+    // The WAV is uploaded as lossless FLAC under the same base name.
+    let flacName = wav.deletingPathExtension().lastPathComponent + ".flac"
+    #expect(body.contains("name=\"file\"; filename=\"\(flacName)\""))
+    #expect(body.contains("Content-Type: audio/flac"))
     #expect(!body.contains("Priya"), "Cohere has no vocabulary field")
     #expect(!body.contains("response_format"))
     #expect(!body.contains("transcript_mode"))
