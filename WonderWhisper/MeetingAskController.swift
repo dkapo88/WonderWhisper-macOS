@@ -175,7 +175,7 @@ final class MeetingAskController: ObservableObject {
   convenience init(coordinator: MeetingCoordinator) {
     self.init(environment: Environment(
       activeSession: { [weak coordinator] in coordinator?.activeSession },
-      livePreviews: { [weak coordinator] in coordinator?.liveTranscriptPreviews ?? [:] },
+      livePreviews: { [weak coordinator] in coordinator?.liveTelemetry.transcriptPreviews ?? [:] },
       model: { [weak coordinator] in coordinator?.noteModel ?? "" },
       hasKey: { model in
         KeychainService().getSecret(forKey: AppConfig.llmRoute(for: model).keyAlias) != nil

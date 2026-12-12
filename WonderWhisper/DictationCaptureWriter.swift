@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 import AVFAudio
 
 /// Turns mono capture buffers into the dictation's 16 kHz mono Int16 audio in one pass: it
@@ -22,6 +23,9 @@ final class DictationCaptureWriter {
     willSet { flushStream() }
   }
   private var pendingStream = Data()
+  /// The converter's output buffer, reused for every tap and only replaced when a larger tap
+  /// needs more room. Each fill is written out before the next one starts.
+  private var outputBuffer: AVAudioPCMBuffer?
   /// 1,600 frames: the ~100 ms frames the streaming engines have always received.
   static let streamChunkBytes = 3_200
 
@@ -79,11 +83,12 @@ final class DictationCaptureWriter {
     let ratio = outputFormat.sampleRate / converter.inputFormat.sampleRate
     let capacity = AVAudioFrameCount(max(ceil(Double(input?.frameLength ?? 0) * ratio) + 256, 1_024))
     var supplied = false
+    guard let output = reusableOutputBuffer(capacity: capacity) else {
+      failed = true
+      return
+    }
     while !failed {
-      guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
-        failed = true
-        return
-      }
+      output.frameLength = 0
       var error: NSError?
       let status = converter.convert(to: output, error: &error) { _, outStatus in
         guard let input, !supplied else {
@@ -102,6 +107,12 @@ final class DictationCaptureWriter {
       write(output)
       if output.frameLength == 0 || status == .endOfStream { return }
     }
+  }
+
+  private func reusableOutputBuffer(capacity: AVAudioFrameCount) -> AVAudioPCMBuffer? {
+    if let outputBuffer, outputBuffer.frameCapacity >= capacity { return outputBuffer }
+    outputBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity)
+    return outputBuffer
   }
 
   private func write(_ output: AVAudioPCMBuffer) {
@@ -126,7 +137,7 @@ final class DictationCaptureWriter {
   private func flushStream() {
     guard !pendingStream.isEmpty else { return }
     streamSink?(pendingStream)
-    pendingStream = Data()
+    pendingStream.removeAll(keepingCapacity: true)
   }
 }
 
@@ -142,6 +153,17 @@ final class DictationMonoInput {
   private(set) var lockedChannel: Int?
 
   func mono(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+    // Already one deinterleaved Float32 channel: that channel is the output, no copy needed.
+    // Channel 1 is the only one there is, so locking to it changes nothing but the record.
+    let format = buffer.format
+    if format.commonFormat == .pcmFormatFloat32, !format.isInterleaved, format.channelCount == 1 {
+      if lockedChannel == nil, let data = buffer.floatChannelData, buffer.frameLength > 0 {
+        var peak: Float = 0
+        vDSP_maxmgv(data[0], 1, &peak, vDSP_Length(buffer.frameLength))
+        if peak > 0 { lockedChannel = 0 }
+      }
+      return buffer
+    }
     guard let planar = planarFloat(buffer), let data = planar.floatChannelData else { return nil }
     let frames = Int(planar.frameLength)
     let channels = Int(planar.format.channelCount)

@@ -191,8 +191,9 @@ final class MeetingCoordinator: ObservableObject {
   @Published private(set) var contextStatus = "Listening for useful topics…"
   @Published private(set) var contextError: String?
   @Published private(set) var isContextSearching = false
-  @Published private(set) var liveTranscriptPreviews: [MeetingAudioSource: String] = [:]
-  @Published private(set) var liveAudioLevels: [MeetingAudioSource: Float] = [:]
+  /// Live previews and audio levels, published on their own so their 10-30 Hz updates never
+  /// invalidate every view that observes the coordinator.
+  let liveTelemetry = MeetingLiveTelemetry()
   @Published private(set) var triggerRules: [MeetingTriggerRule] = MeetingTriggerRule.load()
   @Published private(set) var liveMicrophoneApplications: [MeetingMicrophoneApplication] = []
   @Published private(set) var overlayMinimizedSessionID: UUID? {
@@ -719,8 +720,7 @@ final class MeetingCoordinator: ObservableObject {
     suppressedFamilyMissingSince = nil
     candidateMissingSince = nil
     seenContextTerms.removeAll()
-    liveTranscriptPreviews.removeAll()
-    liveAudioLevels.removeAll()
+    liveTelemetry.reset()
     captureWarning = nil
     overlayMinimizedSessionID = nil
     await persist(session)
@@ -825,8 +825,7 @@ final class MeetingCoordinator: ObservableObject {
     suppressedAutomaticFamily = familyToSuppress
     suppressedFamilyMissingSince = nil
     candidateMissingSince = nil
-    liveTranscriptPreviews.removeAll()
-    liveAudioLevels.removeAll()
+    liveTelemetry.reset()
     overlayMinimizedSessionID = nil
     seenContextTerms.removeAll()
     dirtySessionIDs.remove(sessionID)
@@ -1960,8 +1959,7 @@ final class MeetingCoordinator: ObservableObject {
       : "Live context is off"
     selectedSessionID = session.id
     automaticCandidate = candidate
-    liveTranscriptPreviews.removeAll()
-    liveAudioLevels.removeAll()
+    liveTelemetry.reset()
     captureWarning = nil
     overlayMinimizedSessionID = nil
     // A mute still on when an earlier run ended (a crash) ends with that run.
@@ -2151,8 +2149,7 @@ final class MeetingCoordinator: ObservableObject {
         suppressedAutomaticFamily = candidate?.bundleFamily
         suppressedFamilyMissingSince = nil
       }
-      liveTranscriptPreviews.removeAll()
-      liveAudioLevels.removeAll()
+      liveTelemetry.reset()
       overlayMinimizedSessionID = nil
       SystemAudioController.shared.setMeetingCaptureActive(false)
       isStarting = false
@@ -2206,11 +2203,7 @@ final class MeetingCoordinator: ObservableObject {
   ) {
     guard acceptsRecordingCallback(sessionID, runID: runID),
           activeSessionID == sessionID else { return }
-    if text.isEmpty {
-      liveTranscriptPreviews.removeValue(forKey: source)
-    } else {
-      liveTranscriptPreviews[source] = text
-    }
+    liveTelemetry.setPreview(text, for: source)
   }
 
   private func receiveAudioLevel(
@@ -2220,7 +2213,7 @@ final class MeetingCoordinator: ObservableObject {
   ) {
     guard activeSessionID == sessionID,
           overlayMinimizedSessionID == sessionID else { return }
-    liveAudioLevels[source] = min(max(level, 0), 1)
+    liveTelemetry.setAudioLevel(level, for: source)
   }
 
   private func discoverContext(in session: MeetingSession) {
@@ -3102,11 +3095,13 @@ extension MeetingCoordinator {
         for count in 1...words.count {
           try? await Task.sleep(for: .milliseconds(350))
           guard self.activeSessionID == sessionID else { return }
-          self.liveTranscriptPreviews[line.0] = words.prefix(count).joined(separator: " ")
+          self.liveTelemetry.setPreview(
+            words.prefix(count).joined(separator: " "), for: line.0
+          )
         }
         try? await Task.sleep(for: .milliseconds(350))
         guard self.activeSessionID == sessionID else { return }
-        self.liveTranscriptPreviews.removeValue(forKey: line.0)
+        self.liveTelemetry.setPreview("", for: line.0)
         time = self.qaCommitSimulatedLine(line, at: time, sessionID: sessionID)
         AppLog.dictation.log("QASimulatedMeeting: turn \(lineIndex, privacy: .public)")
       }

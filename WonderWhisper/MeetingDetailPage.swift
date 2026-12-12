@@ -92,13 +92,29 @@ struct MeetingDetailPage: View {
 
   private func detail(_ session: MeetingSession) -> some View {
     let isImported = coordinator.importedOrigins[session.id] != nil
-    return MeetingDetailView(
+    let isActive = session.id == coordinator.activeSessionID
+    // Only the live meeting follows the coordinator's previews; any other meeting reads an
+    // idle source that never changes, so a meeting recording elsewhere never re-renders it.
+    return MeetingLivePreviewReader(
+      telemetry: isActive ? coordinator.liveTelemetry : MeetingLivePreviewIdleSource.telemetry
+    ) { livePreviews in
+      meetingDetailView(
+        session, isImported: isImported, isActive: isActive, livePreviews: livePreviews
+      )
+    }
+  }
+
+  private func meetingDetailView(
+    _ session: MeetingSession,
+    isImported: Bool,
+    isActive: Bool,
+    livePreviews: [MeetingAudioSource: String]
+  ) -> MeetingDetailView {
+    MeetingDetailView(
       session: session,
       origin: coordinator.importedOrigins[session.id],
-      isActive: session.id == coordinator.activeSessionID,
-      livePreviews: session.id == coordinator.activeSessionID
-        ? coordinator.liveTranscriptPreviews
-        : [:],
+      isActive: isActive,
+      livePreviews: livePreviews,
       onTitleChange: { coordinator.updateTitle($0, for: session.id) },
       onAttendeesChange: { coordinator.updateAttendees($0, for: session.id) },
       speakerActions: MeetingSpeakerActions(
@@ -145,6 +161,24 @@ struct MeetingDetailPage: View {
   }
 }
 
+/// Hands its content the live transcript previews. It is the only part of the meeting page that
+/// observes `MeetingLiveTelemetry`, so preview updates never re-render the coordinator's other
+/// observers.
+private struct MeetingLivePreviewReader<Content: View>: View {
+  @ObservedObject var telemetry: MeetingLiveTelemetry
+  @ViewBuilder var content: ([MeetingAudioSource: String]) -> Content
+
+  var body: some View {
+    content(telemetry.transcriptPreviews)
+  }
+}
+
+/// Stands in for a meeting that is not recording: never written to.
+@MainActor
+private enum MeetingLivePreviewIdleSource {
+  static let telemetry = MeetingLiveTelemetry()
+}
+
 private struct MeetingDetailView: View {
   private static let topAnchorID = "meeting-detail-top"
 
@@ -188,6 +222,8 @@ private struct MeetingDetailView: View {
   @State private var speakerPendingRename: MeetingSpeakerKey?
   @State private var speakerNameDraft = ""
   @State private var contentTab: MeetingContentTab = .notes
+  /// Speaker directory and transcript blocks between renders.
+  @State private var transcriptCache = MeetingTranscriptBlockCache()
 
   /// A finished meeting with notes shows Notes and Transcript as two tabs; a live meeting, or
   /// one without notes, shows everything in one scroll as before.
@@ -205,11 +241,13 @@ private struct MeetingDetailView: View {
   private var showsTranscript: Bool { !showsContentTabs || contentTab == .transcript }
 
   var body: some View {
-    let speakers = session.speakerDirectory
-    let blocks = MeetingTranscriptFormatter.blocks(
-      tokens: session.transcriptTokens,
-      speakers: speakers
-    )
+    let speakers = transcriptCache.speakerDirectory(for: session)
+    // The Notes tab never shows the blocks, so it never groups the tokens.
+    let blocks = showsTranscript
+      ? transcriptCache.blocks(
+        sessionID: session.id, tokens: session.transcriptTokens, speakers: speakers
+      )
+      : []
     VStack(alignment: .leading, spacing: 0) {
       header(speakers: speakers)
         .padding(.bottom, 12)

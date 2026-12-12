@@ -9,17 +9,17 @@ struct HermesMarkdownView: View {
   var isHTML: Bool = false
 
   var body: some View {
-    if isHTML, let html = HermesMarkdownContent.htmlAttributedString(from: text) {
+    // Rendering is memoised: a re-render for a resize, focus or unrelated state change reuses
+    // the attributed string instead of parsing the HTML or Markdown again.
+    if isHTML, let html = HermesMarkdownRenderCache.html(text) {
       HermesAttributedTextView(attributed: html)
         .frame(maxWidth: .infinity, alignment: .leading)
     } else if !isHTML, HermesMarkdownContent.containsTable(text) {
       // Tables need the full text engine; SwiftUI `Text` flattens them.
-      HermesAttributedTextView(
-        attributed: HermesMarkdownContent.nsAttributedString(from: text)
-      )
-      .frame(maxWidth: .infinity, alignment: .leading)
+      HermesAttributedTextView(attributed: HermesMarkdownRenderCache.markdown(text))
+        .frame(maxWidth: .infinity, alignment: .leading)
     } else {
-      Text(HermesMarkdownContent.attributedString(from: text))
+      Text(HermesMarkdownRenderCache.text(text))
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -31,6 +31,15 @@ struct HermesMarkdownView: View {
 /// full text engine (SwiftUI `Text` can't lay those out).
 struct HermesAttributedTextView: NSViewRepresentable {
   let attributed: NSAttributedString
+
+  /// The string last put in the text view, so an unchanged one is not set (and laid out) again.
+  final class Coordinator {
+    var shown: NSAttributedString?
+  }
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator()
+  }
 
   func makeNSView(context: Context) -> NSTextView {
     let textView = NSTextView()
@@ -46,7 +55,14 @@ struct HermesAttributedTextView: NSViewRepresentable {
   }
 
   func updateNSView(_ textView: NSTextView, context: Context) {
-    textView.textStorage?.setAttributedString(attributed)
+    guard let storage = textView.textStorage else { return }
+    if let shown = context.coordinator.shown,
+       shown === attributed || shown.isEqual(to: attributed),
+       storage.length == attributed.length {
+      return
+    }
+    storage.setAttributedString(attributed)
+    context.coordinator.shown = attributed
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView textView: NSTextView, context: Context) -> CGSize? {

@@ -542,6 +542,19 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-12: Performance Tier 2 2A/2B (issue #176). Meeting live previews and audio levels
+  publish on `MeetingCoordinator.liveTelemetry` (`MeetingLiveTelemetry`), observed only by the
+  live transcript lists and the bubble's level bar, never through the coordinator's
+  `objectWillChange`. The meeting companion and bubble panels are created on first use and
+  mount their SwiftUI content only while shown (the companion keeps its tab across a minimise).
+  `MeetingTranscriptBlockCache` keeps the speaker directory and transcript blocks between
+  renders (blocks only on the Transcript tab); `HermesMarkdownRenderCache` keeps rendered
+  HTML/Markdown, and the attributed text view skips unchanged strings. Audio: the capture writer
+  reuses its output buffer, mono Float32 taps pass through without a copy, meter/first-audio/
+  release-tail levels and the Parakeet live chunk conversion use vDSP, 16 kHz mono files skip
+  the converter for Qwen3-ASR, Cohere Nano and Bark Clean (`Mono16kAudioFileReader`, same
+  samples), the silence gate skips the quiet-speech measures for clips reaching -50 dBFS, and
+  the speculative-shadow comparison runs beside the LLM request instead of before it.
 - 2026-12-12: Performance Tier 1 (issue #170). Release strips the installed product
   (`STRIP_INSTALLED_PRODUCT`, `DEPLOYMENT_POSTPROCESSING`; dSYMs unchanged), `ENABLE_PREVIEWS`
   is off in Release and the unused `ENABLE_NATIVE_SPEECH_ANALYZER` condition is gone. The view

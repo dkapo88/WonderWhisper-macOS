@@ -39,8 +39,13 @@ enum MeetingBubbleInteractionPolicy {
 final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
   private let coordinator: MeetingCoordinator
   private let askController: MeetingAskController
-  private let panel: MeetingOverlayPanel
-  private let bubblePanel: MeetingOverlayPanel
+  /// The companion and the bubble are created when a meeting first needs them, not at launch,
+  /// and their SwiftUI content is mounted only while they are on screen.
+  private var panel: MeetingOverlayPanel?
+  private var bubblePanel: MeetingOverlayPanel?
+  /// The companion's tab, kept here so it survives the content being unmounted while the
+  /// meeting is minimised to the bubble.
+  private var selectedTab: MeetingOverlayTab = .transcript
   private var autoStartPanel: NSPanel?
   private var autoStartTask: Task<Void, Never>?
   private var autoStartSessionID: UUID?
@@ -48,23 +53,76 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
   private var hasPositionedBubble = false
   private var cancellables: Set<AnyCancellable> = []
 
+  /// Whether the companion and bubble panels exist yet (tests).
+  var hasAllocatedPanels: Bool { panel != nil || bubblePanel != nil }
+  /// Whether either panel currently hosts SwiftUI content (tests).
+  var hasMountedContent: Bool { panel?.contentView != nil || bubblePanel?.contentView != nil }
+
   init(coordinator: MeetingCoordinator) {
     self.coordinator = coordinator
     self.askController = MeetingAskController(coordinator: coordinator)
-    self.panel = MeetingOverlayPanel(
+    super.init()
+
+    Publishers.CombineLatest3(
+      coordinator.$activeSessionID,
+      coordinator.$meetingOverlayEnabled,
+      coordinator.$overlayMinimizedSessionID
+    )
+      .removeDuplicates { lhs, rhs in
+        lhs.0 == rhs.0 && lhs.1 == rhs.1 && lhs.2 == rhs.2
+      }
+      .sink { [weak self] sessionID, enabled, minimizedSessionID in
+        guard let self else { return }
+        if sessionID == nil || !enabled {
+          self.hidePanel()
+          self.hideBubble()
+        } else if sessionID == minimizedSessionID {
+          self.showBubble()
+        } else {
+          self.hideBubble()
+          self.show()
+        }
+      }
+      .store(in: &cancellables)
+
+    coordinator.$activeSessionID
+      .removeDuplicates()
+      .sink { [weak self] sessionID in
+        if let self, let panel = self.panel, let sheet = panel.attachedSheet {
+          panel.endSheet(sheet, returnCode: .cancel)
+        }
+        self?.updateAutoStartToast(sessionID: sessionID)
+      }
+      .store(in: &cancellables)
+
+    coordinator.$isStopping
+      .filter { $0 }
+      .sink { [weak self] _ in
+        guard let panel = self?.panel, let sheet = panel.attachedSheet else { return }
+        panel.endSheet(sheet, returnCode: .cancel)
+      }
+      .store(in: &cancellables)
+
+    NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+      .sink { [weak self] _ in
+        guard let self, self.bubblePanel != nil,
+              self.coordinator.overlayMinimizedSessionID
+                == self.coordinator.activeSessionID else { return }
+        if !self.bubbleIsVisibleOnScreen {
+          self.positionBubble()
+        }
+      }
+      .store(in: &cancellables)
+  }
+
+  private func companionPanel() -> MeetingOverlayPanel {
+    if let panel { return panel }
+    let panel = MeetingOverlayPanel(
       contentRect: NSRect(origin: .zero, size: MeetingOverlayLayout.defaultSize),
       styleMask: [.borderless, .resizable],
       backing: .buffered,
       defer: false
     )
-    self.bubblePanel = MeetingOverlayPanel(
-      contentRect: NSRect(origin: .zero, size: MeetingOverlayLayout.bubbleSize),
-      styleMask: [.borderless],
-      backing: .buffered,
-      defer: false
-    )
-    super.init()
-
     panel.title = "Meeting Companion"
     panel.titleVisibility = .hidden
     panel.isOpaque = false
@@ -80,12 +138,18 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
     panel.contentMinSize = MeetingOverlayLayout.minimumSize
     panel.animationBehavior = .utilityWindow
     panel.delegate = self
-    panel.contentView = NSHostingView(
-      rootView: MeetingOverlayView(coordinator: coordinator, askController: askController, onDiscard: { [weak self] in
-        self?.confirmDiscard()
-      })
-    )
+    self.panel = panel
+    return panel
+  }
 
+  private func meetingBubblePanel() -> MeetingOverlayPanel {
+    if let bubblePanel { return bubblePanel }
+    let bubblePanel = MeetingOverlayPanel(
+      contentRect: NSRect(origin: .zero, size: MeetingOverlayLayout.bubbleSize),
+      styleMask: [.borderless],
+      backing: .buffered,
+      defer: false
+    )
     bubblePanel.title = "Meeting Recording"
     bubblePanel.titleVisibility = .hidden
     bubblePanel.isOpaque = false
@@ -101,63 +165,46 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
     bubblePanel.contentMinSize = MeetingOverlayLayout.bubbleSize
     bubblePanel.contentMaxSize = MeetingOverlayLayout.bubbleSize
     bubblePanel.animationBehavior = .utilityWindow
-    bubblePanel.contentView = NSHostingView(
-      rootView: MeetingOverlayBubbleContainerView(coordinator: coordinator)
+    self.bubblePanel = bubblePanel
+    return bubblePanel
+  }
+
+  /// The companion's content, mounted when it is shown.
+  private func mountPanelContent(in panel: MeetingOverlayPanel) {
+    guard panel.contentView == nil else { return }
+    panel.contentView = NSHostingView(
+      rootView: MeetingOverlayView(
+        coordinator: coordinator,
+        askController: askController,
+        initialTab: selectedTab,
+        onTabChange: { [weak self] in self?.selectedTab = $0 },
+        onDiscard: { [weak self] in self?.confirmDiscard() }
+      )
     )
+  }
 
-    Publishers.CombineLatest3(
-      coordinator.$activeSessionID,
-      coordinator.$meetingOverlayEnabled,
-      coordinator.$overlayMinimizedSessionID
-    )
-      .removeDuplicates { lhs, rhs in
-        lhs.0 == rhs.0 && lhs.1 == rhs.1 && lhs.2 == rhs.2
-      }
-      .sink { [weak self] sessionID, enabled, minimizedSessionID in
-        guard let self else { return }
-        if sessionID == nil || !enabled {
-          self.panel.orderOut(nil)
-          self.bubblePanel.orderOut(nil)
-        } else if sessionID == minimizedSessionID {
-          self.showBubble()
-        } else {
-          self.bubblePanel.orderOut(nil)
-          self.show()
-        }
-      }
-      .store(in: &cancellables)
+  /// Hides the companion and unmounts its content, so a hidden companion renders nothing.
+  /// A sheet still attached (the discard alert) keeps it mounted until the sheet ends.
+  private func hidePanel() {
+    guard let panel else { return }
+    panel.orderOut(nil)
+    if panel.attachedSheet == nil { panel.contentView = nil }
+  }
 
-    coordinator.$activeSessionID
-      .removeDuplicates()
-      .sink { [weak self] sessionID in
-        if let self, let sheet = self.panel.attachedSheet {
-          self.panel.endSheet(sheet, returnCode: .cancel)
-        }
-        self?.updateAutoStartToast(sessionID: sessionID)
-      }
-      .store(in: &cancellables)
+  private func unmountPanelContentIfHidden() {
+    guard let panel, !panel.isVisible, panel.attachedSheet == nil else { return }
+    panel.contentView = nil
+  }
 
-    coordinator.$isStopping
-      .filter { $0 }
-      .sink { [weak self] _ in
-        guard let self, let sheet = panel.attachedSheet else { return }
-        panel.endSheet(sheet, returnCode: .cancel)
-      }
-      .store(in: &cancellables)
-
-    NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
-      .sink { [weak self] _ in
-        guard let self,
-              self.coordinator.overlayMinimizedSessionID
-                == self.coordinator.activeSessionID else { return }
-        if !self.bubbleIsVisibleOnScreen {
-          self.positionBubble()
-        }
-      }
-      .store(in: &cancellables)
+  private func hideBubble() {
+    guard let bubblePanel else { return }
+    bubblePanel.orderOut(nil)
+    bubblePanel.contentView = nil
   }
 
   private func show() {
+    let panel = companionPanel()
+    mountPanelContent(in: panel)
     if !hasPositionedPanel {
       positionPanel()
       hasPositionedPanel = true
@@ -166,12 +213,13 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
   }
 
   private func confirmDiscard() {
-    guard panel.attachedSheet == nil,
+    guard panel?.attachedSheet == nil,
           !coordinator.isStopping,
           let sessionID = coordinator.activeSessionID,
           let runID = coordinator.recordingRunID(for: sessionID) else { return }
     coordinator.restoreMeetingOverlayForCurrentSession()
     show()
+    let companion = companionPanel()
     let resumed = coordinator.isResumedRecording(sessionID)
     let alert = NSAlert()
     alert.alertStyle = .warning
@@ -186,22 +234,25 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
     // Neutral native styling avoids AppKit's red-on-red destructive label.
     let discard = alert.addButton(withTitle: "Discard")
     discard.keyEquivalent = ""
-    panel.makeKeyAndOrderFront(nil)
+    companion.makeKeyAndOrderFront(nil)
     // Cancel owns Return, so AppKit does not also assign it Escape automatically.
     let escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
       guard event.keyCode == 53,
-            self?.panel.attachedSheet === alert.window else { return event }
-      self?.panel.endSheet(alert.window, returnCode: .cancel)
+            self?.panel?.attachedSheet === alert.window else { return event }
+      self?.panel?.endSheet(alert.window, returnCode: .cancel)
       return nil
     }
-    alert.beginSheetModal(for: panel) { [weak self] response in
+    alert.beginSheetModal(for: companion) { [weak self] response in
       if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+      // The companion may have been hidden while the sheet was up (the meeting ended).
+      Task { @MainActor [weak self] in self?.unmountPanelContentIfHidden() }
       guard response == .alertSecondButtonReturn, let self else { return }
       Task { await self.coordinator.discardMeeting(sessionID: sessionID, runID: runID) }
     }
   }
 
   private func positionPanel() {
+    guard let panel else { return }
     let pointer = NSEvent.mouseLocation
     let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main
     guard let visible = screen?.visibleFrame else { return }
@@ -216,12 +267,19 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
     if !hasPositionedBubble || !bubbleIsVisibleOnScreen {
       positionBubble()
     }
-    panel.orderOut(nil)
+    hidePanel()
+    let bubblePanel = meetingBubblePanel()
+    if bubblePanel.contentView == nil {
+      bubblePanel.contentView = NSHostingView(
+        rootView: MeetingOverlayBubbleContainerView(coordinator: coordinator)
+      )
+    }
     bubblePanel.orderFrontRegardless()
   }
 
   private var bubbleIsVisibleOnScreen: Bool {
-    NSScreen.screens.contains { screen in
+    guard let bubblePanel else { return false }
+    return NSScreen.screens.contains { screen in
       let intersection = screen.visibleFrame.intersection(bubblePanel.frame)
       return intersection.width >= MeetingOverlayLayout.bubbleSize.width / 2
         && intersection.height >= MeetingOverlayLayout.bubbleSize.height / 2
@@ -229,13 +287,17 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
   }
 
   private func positionBubble() {
+    let bubblePanel = meetingBubblePanel()
     let pointer = NSEvent.mouseLocation
-    let screen = panel.screen
+    let screen = panel?.screen
       ?? NSScreen.screens.first(where: { $0.frame.contains(pointer) })
       ?? NSScreen.main
     guard let visibleFrame = screen?.visibleFrame else { return }
+    // Before the companion was ever shown, its frame would have been the default one.
+    let companionFrame = panel?.frame
+      ?? NSRect(origin: .zero, size: MeetingOverlayLayout.defaultSize)
     bubblePanel.setFrameOrigin(
-      MeetingOverlayLayout.bubbleOrigin(in: visibleFrame, near: panel.frame)
+      MeetingOverlayLayout.bubbleOrigin(in: visibleFrame, near: companionFrame)
     )
     hasPositionedBubble = true
   }
@@ -313,7 +375,11 @@ private struct MeetingOverlayBubbleContainerView: View {
 
   var body: some View {
     if let session = coordinator.activeSession {
-      MeetingOverlayBubbleView(coordinator: coordinator, session: session)
+      MeetingOverlayBubbleView(
+        coordinator: coordinator,
+        telemetry: coordinator.liveTelemetry,
+        session: session
+      )
     } else {
       Color.clear
     }
@@ -321,11 +387,13 @@ private struct MeetingOverlayBubbleContainerView: View {
 }
 
 private struct MeetingOverlayBubbleView: View {
-  @ObservedObject var coordinator: MeetingCoordinator
+  let coordinator: MeetingCoordinator
+  /// The level bar is the only thing here that changes at audio rate.
+  @ObservedObject var telemetry: MeetingLiveTelemetry
   let session: MeetingSession
 
   private var audioLevel: CGFloat {
-    CGFloat(coordinator.liveAudioLevels.values.max() ?? 0)
+    CGFloat(telemetry.peakAudioLevel)
   }
 
   var body: some View {
@@ -445,8 +513,23 @@ private final class MeetingOverlayDragHandleNSView: NSView {
 private struct MeetingOverlayView: View {
   @ObservedObject var coordinator: MeetingCoordinator
   let askController: MeetingAskController
+  let onTabChange: (MeetingOverlayTab) -> Void
   let onDiscard: () -> Void
-  @State private var selectedTab: MeetingOverlayTab = .transcript
+  @State private var selectedTab: MeetingOverlayTab
+
+  init(
+    coordinator: MeetingCoordinator,
+    askController: MeetingAskController,
+    initialTab: MeetingOverlayTab,
+    onTabChange: @escaping (MeetingOverlayTab) -> Void,
+    onDiscard: @escaping () -> Void
+  ) {
+    self.coordinator = coordinator
+    self.askController = askController
+    self.onTabChange = onTabChange
+    self.onDiscard = onDiscard
+    _selectedTab = State(initialValue: initialTab)
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -465,7 +548,10 @@ private struct MeetingOverlayView: View {
         )
         .background(MeetingOverlayDragHandle())
 
-        MeetingOverlayTabPicker(selection: selectedTab) { selectedTab = $0 }
+        MeetingOverlayTabPicker(selection: selectedTab) {
+          selectedTab = $0
+          onTabChange($0)
+        }
           .equatable()
           .padding(.horizontal, DesignTokens.Spacing.small)
           .padding(.bottom, DesignTokens.Spacing.xSmall)
@@ -481,7 +567,7 @@ private struct MeetingOverlayView: View {
           .opacity(0.6)
 
         if selectedTab == .transcript {
-          transcript(session)
+          MeetingOverlayTranscriptView(session: session, telemetry: coordinator.liveTelemetry)
         } else if selectedTab == .context {
           context
         } else if selectedTab == .ask {
@@ -500,52 +586,6 @@ private struct MeetingOverlayView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .meetingPanelSurface()
     .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous))
-  }
-
-  private func transcript(_ session: MeetingSession) -> some View {
-    let speakers = session.speakerDirectory
-    let blocks = MeetingTranscriptFormatter.blocks(
-      tokens: session.transcriptTokens,
-      speakers: speakers
-    )
-    return FollowingTranscriptScrollView(
-      isLive: true,
-      trigger: MeetingTranscriptFollowTrigger(
-        tokenCount: session.transcriptTokens.count,
-        previews: coordinator.liveTranscriptPreviews
-      ),
-      sessionID: session.id
-    ) {
-      LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.small) {
-        let previewSources = MeetingAudioSource.allCases.filter {
-          !(coordinator.liveTranscriptPreviews[$0] ?? "").isEmpty
-        }
-        if blocks.isEmpty, previewSources.isEmpty {
-          MeetingCompanionStatusRow(text: "Listening…")
-        }
-        ForEach(blocks) { block in
-          MeetingSpeakerTurnView(
-            speaker: block.displayName,
-            timestamp: MeetingTranscriptFormatter.timestamp(block.startTime),
-            text: block.text,
-            tint: MeetingCompanionStyle.tint(for: block.speaker, in: speakers)
-          )
-          .id(block.id)
-        }
-        ForEach(previewSources, id: \.self) { source in
-          MeetingSpeakerTurnView(
-            speaker: source == .microphone ? speakers.name(for: .microphone) : "Call",
-            timestamp: "Live",
-            text: coordinator.liveTranscriptPreviews[source] ?? "",
-            tint: MeetingCompanionStyle.tint(for: source),
-            isLive: true
-          )
-          .id("live-\(source.rawValue)")
-        }
-      }
-      .padding(.horizontal, DesignTokens.Spacing.small)
-      .padding(.vertical, DesignTokens.Spacing.small)
-    }
   }
 
   private var context: some View {
@@ -601,6 +641,61 @@ private struct MeetingOverlayView: View {
 
   private func notes(_ session: MeetingSession) -> some View {
     MeetingManualNotesView(coordinator: coordinator, session: session)
+  }
+}
+
+/// The companion's live transcript. It alone observes the live previews, so a preview update
+/// re-renders this list and nothing else; the finished blocks are regrouped only when the
+/// transcript changes.
+private struct MeetingOverlayTranscriptView: View {
+  let session: MeetingSession
+  @ObservedObject var telemetry: MeetingLiveTelemetry
+  @State private var transcriptCache = MeetingTranscriptBlockCache()
+
+  var body: some View {
+    let previews = telemetry.transcriptPreviews
+    let speakers = transcriptCache.speakerDirectory(for: session)
+    let blocks = transcriptCache.blocks(
+      sessionID: session.id, tokens: session.transcriptTokens, speakers: speakers
+    )
+    FollowingTranscriptScrollView(
+      isLive: true,
+      trigger: MeetingTranscriptFollowTrigger(
+        tokenCount: session.transcriptTokens.count,
+        previews: previews
+      ),
+      sessionID: session.id
+    ) {
+      LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.small) {
+        let previewSources = MeetingAudioSource.allCases.filter {
+          !(previews[$0] ?? "").isEmpty
+        }
+        if blocks.isEmpty, previewSources.isEmpty {
+          MeetingCompanionStatusRow(text: "Listening…")
+        }
+        ForEach(blocks) { block in
+          MeetingSpeakerTurnView(
+            speaker: block.displayName,
+            timestamp: MeetingTranscriptFormatter.timestamp(block.startTime),
+            text: block.text,
+            tint: MeetingCompanionStyle.tint(for: block.speaker, in: speakers)
+          )
+          .id(block.id)
+        }
+        ForEach(previewSources, id: \.self) { source in
+          MeetingSpeakerTurnView(
+            speaker: source == .microphone ? speakers.name(for: .microphone) : "Call",
+            timestamp: "Live",
+            text: previews[source] ?? "",
+            tint: MeetingCompanionStyle.tint(for: source),
+            isLive: true
+          )
+          .id("live-\(source.rawValue)")
+        }
+      }
+      .padding(.horizontal, DesignTokens.Spacing.small)
+      .padding(.vertical, DesignTokens.Spacing.small)
+    }
   }
 }
 
