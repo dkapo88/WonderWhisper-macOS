@@ -542,6 +542,20 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-12: Performance Tier 3 3A (issue #180). The FluidAudio package reference in
+  `project.pbxproj` sets SwiftPM package traits natively (`traits = (Diarizer, NemoTextProcessing)`
+  on the `XCRemoteSwiftPackageReference`; Xcode 27.2 reads them, no wrapper package or fork), so
+  the default `TTS` trait is off: FluidAudio's TTS backends (Kokoro, PocketTTS, LuxTTS...) and
+  `FluidAudio_LuxTtsG2pResources.bundle` no longer ship. The pin is unchanged (`5ce73147` already
+  has `Package@swift-6.2.swift`) and so is `Package.resolved`. Audit correction:
+  `NemoTextProcessing` stays on. It is not unused: `BarkTranscriptCleanup.defaultNormalizer`
+  runs FluidAudio's NeMo ITN (`TextNormalizer.normalizeSentence`) on every Bark Clean transcript
+  (the default local model) to write "17%", "2:30 p.m." and "$520", and without the trait
+  `TextNormalizer` silently passes text through. Dropping it (the planned -18.3 MB) would need a
+  product decision first. Release build (ad-hoc): executable 54.99 → 51.70 MiB (-3.29 MiB),
+  `.app` 62.97 → 58.71 MiB (-4.26 MiB); TTS symbols in the link map 5,110 → 134 (what remains is
+  FluidAudio's always-compiled `ModelNames` constants and small enums); NeMo and diarizer symbols
+  unchanged.
 - 2026-12-12: Performance Tier 2 2C/2D (issue #178). Cloud batch uploads: `AudioUploadEncoder`
   transcodes a 16-bit PCM WAV losslessly to FLAC with CoreAudio (`ExtAudioFile`, no new
   dependency) for the request body only; Groq, Cohere, xAI and OpenRouter all accept FLAC, so
