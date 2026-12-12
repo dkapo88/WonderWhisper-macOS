@@ -1,48 +1,68 @@
 import AppKit
 import Combine
 
+/// What `MenuBarController` needs from its status item; tests pass a stand-in so they never put
+/// an item in the real menu bar.
+@MainActor
+protocol MenuBarStatusItemHosting: AnyObject {
+    var button: NSStatusBarButton? { get }
+    var menu: NSMenu? { get set }
+}
+
+extension NSStatusItem: MenuBarStatusItemHosting {}
+
 @MainActor
 final class MenuBarController: NSObject {
-    private let statusItem: NSStatusItem
+    private let statusItem: MenuBarStatusItemHosting
     private var cancellables: Set<AnyCancellable> = []
     private weak var vm: DictationViewModel?
     private var addDictItem: NSMenuItem?
     private var muteItems: [NSMenuItem] = []
+    /// The Input Device submenu, filled from CoreAudio only when it is about to open.
+    private var inputDeviceSubmenu: NSMenu?
+    /// Full menu rebuilds so far (diagnostics and tests).
+    private(set) var menuBuildCount = 0
+    /// Status icon updates so far (diagnostics and tests).
+    private(set) var statusIconUpdateCount = 0
 
-    init(viewModel: DictationViewModel) {
+    init(viewModel: DictationViewModel, statusItem: MenuBarStatusItemHosting? = nil) {
         self.vm = viewModel
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.statusItem = statusItem
+            ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
         let meetingCoordinator = viewModel.meetingCoordinator
 
-        if let button = statusItem.button {
+        if let button = self.statusItem.button {
             button.imagePosition = .imageOnly
             button.image = Self.templateWonderWhisperImage
             button.contentTintColor = nil
             button.toolTip = "WonderWhisper"
         }
+        // The one launch build. Every subscription below drops the value it replays on
+        // subscribe, so each fires only for a real change.
         refreshStatusAndMenu()
 
-        // Observe the shared state that can affect the status icon or menu checks.
+        // Dictation start/stop only retints the icon: no menu item depends on it.
         viewModel.$isRecording
+            .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshStatusAndMenu() }
+            .sink { [weak self] _ in self?.refreshStatusIcon() }
             .store(in: &cancellables)
 
-        viewModel.$audioInputSelection
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshStatusAndMenu() }
-            .store(in: &cancellables)
+        // The Input Device submenu reads the selection (and the device list) when it opens,
+        // so a selection change needs no rebuild here.
 
         viewModel.$simpleVoiceEngine
+            .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshStatusAndMenu() }
+            .sink { [weak self] _ in self?.refreshMenu() }
             .store(in: &cancellables)
 
         viewModel.$openRouterTranscriptionModel
+            .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshStatusAndMenu() }
+            .sink { [weak self] _ in self?.refreshMenu() }
             .store(in: &cancellables)
 
         Publishers.CombineLatest3(
@@ -50,6 +70,7 @@ final class MenuBarController: NSObject {
             meetingCoordinator.$isStarting,
             meetingCoordinator.$isStopping
         )
+        .dropFirst()
         .receive(on: DispatchQueue.main)
         .sink { [weak self] _, _, _ in
             self?.refreshStatusAndMenu()
@@ -57,27 +78,31 @@ final class MenuBarController: NSObject {
         .store(in: &cancellables)
 
         meetingCoordinator.$isLoadingSessions
+            .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshStatusAndMenu() }
+            .sink { [weak self] _ in self?.refreshMenu() }
             .store(in: &cancellables)
     }
 
     private func refreshStatusAndMenu() {
+        refreshStatusIcon()
+        refreshMenu()
+    }
+
+    private func refreshStatusIcon() {
         guard let vm else { return }
         let meetingCoordinator = vm.meetingCoordinator
         updateStatusIcon(
             isRecording: vm.isRecording,
             isMeetingActive: meetingCoordinator.activeSessionID != nil || meetingCoordinator.isStarting
         )
-        let menu = buildMenu()
-        menu.delegate = self
-        statusItem.menu = menu
     }
 
     private func updateStatusIcon(
         isRecording: Bool,
         isMeetingActive: Bool
     ) {
+        statusIconUpdateCount += 1
         guard let button = statusItem.button else { return }
         button.attributedTitle = NSAttributedString(string: "")
         button.title = ""
@@ -93,6 +118,7 @@ final class MenuBarController: NSObject {
     }
 
     private func refreshMenu() {
+        menuBuildCount += 1
         let menu = buildMenu()
         menu.delegate = self
         statusItem.menu = menu
@@ -203,10 +229,20 @@ final class MenuBarController: NSObject {
         return remainder == 0 ? "\(hours)h" : "\(hours)h \(remainder)m"
     }
 
+    /// The Input Device item with an empty submenu; `menuNeedsUpdate` fills it when it opens,
+    /// so building the menu never queries CoreAudio.
     private func buildInputDeviceMenu() -> NSMenuItem {
         let inputMenu = NSMenuItem(title: "Input Device", action: nil, keyEquivalent: "")
         let sub = NSMenu()
+        sub.delegate = self
+        inputDeviceSubmenu = sub
+        inputMenu.submenu = sub
+        return inputMenu
+    }
 
+    /// Fills the Input Device submenu with System Default and the current input devices.
+    private func populateInputDeviceMenu(_ sub: NSMenu) {
+        sub.removeAllItems()
         let sysItem = makeCheckedMenuItem(
             title: "System Default",
             action: #selector(selectSystemDefault),
@@ -231,9 +267,6 @@ final class MenuBarController: NSObject {
                 isSelected: isSelected
             ))
         }
-
-        inputMenu.submenu = sub
-        return inputMenu
     }
 
     private func buildVoiceEngineMenu() -> NSMenuItem {
@@ -484,10 +517,15 @@ extension MenuBarController: NSMenuDelegate {
     /// calls this first and expects structural changes at this point, before it measures the
     /// menu for display. `menuWillOpen` stays for state on items that always exist.
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === inputDeviceSubmenu {
+            populateInputDeviceMenu(menu)
+            return
+        }
         refreshMutedBeeperChats(in: menu)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        guard menu !== inputDeviceSubmenu else { return }
         // Re-evaluate clipboard only when the menu actually opens
         let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         addDictItem?.isEnabled = !clip.isEmpty

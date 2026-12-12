@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import SystemConfiguration
 
 /// Keeps the allowlisted preferences (`SettingsSyncRegistry`) in step across Macs through a
 /// JSON file in iCloud Drive.
@@ -121,7 +122,9 @@ final class SettingsSyncService: ObservableObject {
   private let defaults: UserDefaults
   private let store: SettingsSyncFileStore
   private let iCloudRoot: URL
-  private let deviceName: String
+  /// The name this Mac signs its changes with, resolved on first sync (never at launch).
+  private let deviceNameProvider: () -> String
+  private lazy var deviceName: String = deviceNameProvider()
   private let now: () -> Date
   private let observesChanges: Bool
   private let localDebounce: Duration
@@ -160,7 +163,8 @@ final class SettingsSyncService: ObservableObject {
     defaults: UserDefaults,
     directory: URL,
     iCloudRoot: URL,
-    deviceName: String = Host.current().localizedName ?? "Mac",
+    deviceName: String? = nil,
+    deviceNameProvider: @escaping () -> String = { SettingsSyncService.localComputerName() },
     now: @escaping () -> Date = Date.init,
     conflicts: SettingsSyncConflictSource = .fileVersions,
     observesChanges: Bool = true,
@@ -171,7 +175,7 @@ final class SettingsSyncService: ObservableObject {
     self.defaults = defaults
     self.store = SettingsSyncFileStore(directory: directory, conflicts: conflicts)
     self.iCloudRoot = iCloudRoot
-    self.deviceName = deviceName
+    self.deviceNameProvider = deviceName.map { name in { name } } ?? deviceNameProvider
     self.now = now
     self.observesChanges = observesChanges
     self.localDebounce = localDebounce
@@ -194,23 +198,35 @@ final class SettingsSyncService: ObservableObject {
     isEnabled = defaults.bool(forKey: SettingsSyncStateKey.enabled)
     isICloudAvailable = SettingsSyncFileStore.isICloudDriveAvailable(root: iCloudRoot)
     lastSyncedAt = defaults.object(forKey: SettingsSyncStateKey.lastSyncedAt) as? Date
-    // Earlier schemas kept these separately; the engine state now holds everything.
-    defaults.removeObject(forKey: SettingsSyncStateKey.legacyClock)
-    defaults.removeObject(forKey: SettingsSyncStateKey.legacyCounter)
+    // Earlier schemas kept these separately; the engine state now holds everything. Removed
+    // only while still there, so an ordinary launch writes nothing.
+    for key in [SettingsSyncStateKey.legacyClock, SettingsSyncStateKey.legacyCounter]
+    where defaults.object(forKey: key) != nil {
+      defaults.removeObject(forKey: key)
+    }
     pendingFirstEnableMode = defaults.string(forKey: SettingsSyncStateKey.firstEnableMode)
       .flatMap(Mode.init(rawValue:))
   }
 
   // MARK: - Lifecycle
 
-  /// Call once at launch. Does nothing unless the user turned sync on.
+  /// Call once at launch. Does nothing unless the user turned sync on (`init` has already
+  /// checked iCloud Drive availability, so a launch with sync off does no further work).
   func start() {
     guard !started else { return }
     started = true
-    refreshAvailability()
     guard isEnabled else { return }
     beginObserving()
     Task { await syncNow() }
+  }
+
+  /// This Mac's user-facing computer name (System Settings › General › Sharing), read from the
+  /// configuration store. Unlike `Host.current().localizedName` it never waits on DNS/mDNS.
+  nonisolated static func localComputerName() -> String {
+    guard let name = SCDynamicStoreCopyComputerName(nil, nil) as String?, !name.isEmpty else {
+      return "Mac"
+    }
+    return name
   }
 
   func refreshAvailability() {

@@ -157,6 +157,7 @@ enum SettingsSyncRegistry {
     // File and folder paths
     "meeting.obsidian.vaultRoot": "local folder path",
     "meeting.obsidian.exportFolder": "local folder path",
+    MeetingObsidianPreferences.migrationDoneKey: "one-time migration marker for this Mac",
     "meeting.ask.searchNotes": "privacy switch paired with this Mac's Obsidian folder",
     // Per-Mac integration setup (paired with per-Mac API keys and installed apps)
     "beeper.enabled": "integration switch depends on this Mac's Beeper Desktop and token",
