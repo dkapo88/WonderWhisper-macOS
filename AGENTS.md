@@ -49,7 +49,8 @@ test host); `DictationTextInserting.prepareInsertion` snapshots the clipboard
 the Command-V key (`PasteKeyCodeCache`) and, for an app pasted into through System Events,
 compiles `PasteAppleScript` when Automation is already granted. Nothing is sent to System Events
 before the paste. `DictationController.events()` pushes every state change and `.inserted`, in
-order; the view model's 200 ms timer only re-applies the last pushed state.
+order. There is no polling timer: the view model re-applies the last pushed state itself when
+the Beeper flags change, when startup ends, and once when the 1.5 s start grace window ends.
 
 `outcome=pasteIssued` means a paste was sent. An insertion that sent none has its own outcome
 (`pasteBlocked` for the QA guard, `pasteUntrusted` when Accessibility is not trusted,
@@ -541,6 +542,17 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-12: Performance Tier 1 (issue #170). Release strips the installed product
+  (`STRIP_INSTALLED_PRODUCT`, `DEPLOYMENT_POSTPROCESSING`; dSYMs unchanged), `ENABLE_PREVIEWS`
+  is off in Release and the unused `ENABLE_NATIVE_SPEECH_ANALYZER` condition is gone. The view
+  model's 200 ms status timer is replaced by re-applying on change; the meeting detector's
+  CoreAudio listeners run only while automatic detection is on. Launch: no `Host.current()`
+  (the sync device name is read from the configuration store on first sync), record sync is
+  built only when on, the menu bar builds its menu once (the Input Device list is read when the
+  submenu opens, and recording only retints the icon), `DictationViewModel.init` writes each
+  core preference at most once and each `didSet` writes only its own key, the Parakeet defaults
+  observer watches only the app's defaults and acts only on a model change, and the Obsidian
+  legacy-key migration runs once (`meeting.obsidian.legacyKeysMigrated`).
 - 2026-12-10: Default OpenRouter cleanup model is now `moonshotai/kimi-k2.6` (issue #168):
   `moonshotai/kimi-k2-0905` has no OpenRouter endpoints and 404s. A stored
   `simple.model.selected` or `llm.model` that is exactly a retired default (`kimi-k2-0905`,

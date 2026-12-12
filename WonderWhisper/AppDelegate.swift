@@ -38,7 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       vm?.applySyncedSettings(changedKeys: keys)
     }
     settingsSync.start()
-    vm.recordSync.start()
+    // History and meeting sync is built only when on; Settings builds it when it is turned on.
+    vm.startRecordSyncIfEnabled()
   }
 
   /// A running Funnel must end before the app (and its listener) goes away, or Tailscale

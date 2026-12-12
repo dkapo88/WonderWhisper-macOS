@@ -84,7 +84,12 @@ enum MeetingObsidianPreferences {
     return folderPath == rootPath || folderPath.hasPrefix(rootPath + "/")
   }
 
-  private static func migrateIfNeeded(defaults: UserDefaults) {
+  /// Set once the legacy keys have been migrated, so later reads skip the migration entirely.
+  static let migrationDoneKey = "meeting.obsidian.legacyKeysMigrated"
+
+  static func migrateIfNeeded(defaults: UserDefaults) {
+    guard !defaults.bool(forKey: migrationDoneKey) else { return }
+    defer { defaults.set(true, forKey: migrationDoneKey) }
     let legacyPath = legacyKeys.compactMap {
       defaults.string(forKey: $0)?.nonEmpty
     }.first
@@ -104,6 +109,15 @@ enum MeetingObsidianPreferences {
     legacyKeys.forEach { defaults.removeObject(forKey: $0) }
   }
 }
+
+/// Starts and stops the CoreAudio audio-activity listeners that wake automatic meeting detection.
+@MainActor
+protocol MeetingAudioActivityMonitoring: AnyObject {
+  func startMonitoring(onChange: @escaping () -> Void)
+  func stopMonitoring()
+}
+
+extension MeetingDetector: MeetingAudioActivityMonitoring {}
 
 enum MeetingDetectionPolicy {
   static let idleFallbackInterval: TimeInterval = 5
@@ -237,6 +251,7 @@ final class MeetingCoordinator: ObservableObject {
       suppressedAutomaticFamily = nil
       suppressedFamilyMissingSince = nil
       resetDetectionState()
+      refreshAudioActivityMonitoring()
       refreshDetectorScheduling()
     }
   }
@@ -374,6 +389,11 @@ final class MeetingCoordinator: ObservableObject {
   private let store: MeetingSessionStore
   private let capture = MeetingCaptureService()
   private let detector = MeetingDetector()
+  /// Listens for audio activity while automatic detection is on; nil under the test runner
+  /// unless a test passes one.
+  private var audioActivityMonitor: MeetingAudioActivityMonitoring?
+  /// Whether `audioActivityMonitor` is currently started.
+  private(set) var isMonitoringAudioActivity = false
   private let noteGenerator: (MeetingSession, String, String) async throws -> MeetingGeneratedNotes
   private let vaultIndex = MeetingVaultIndex()
   private let contextSummarizer = MeetingContextSummarizer()
@@ -461,7 +481,8 @@ final class MeetingCoordinator: ObservableObject {
         model: model,
         prompt: prompt
       )
-    }
+    },
+    audioActivityMonitor: MeetingAudioActivityMonitoring? = nil
   ) {
     self.store = store
     self.noteGenerator = noteGenerator
@@ -489,11 +510,10 @@ final class MeetingCoordinator: ObservableObject {
         await pollMeetingDetector()
       }
     }
-    if MeetingDetectionPolicy.schedulingAllowed {
-      detector.startMonitoring { [weak self] in
-        self?.handleDetectorEvent()
-      }
-    }
+    // The CoreAudio listeners run only while automatic detection is on.
+    self.audioActivityMonitor = audioActivityMonitor
+      ?? (MeetingDetectionPolicy.schedulingAllowed ? detector : nil)
+    refreshAudioActivityMonitoring()
     statusMessage = automaticDetectionEnabled ? "Watching for meetings" : "Ready"
   }
 
@@ -2876,6 +2896,22 @@ final class MeetingCoordinator: ObservableObject {
   private func cancelDetectorConfirmation() {
     detectorConfirmationTask?.cancel()
     detectorConfirmationTask = nil
+  }
+
+  /// Starts the audio-activity listeners when automatic detection is on and stops them when it
+  /// is off, so a disabled detector costs no CoreAudio wakeups.
+  private func refreshAudioActivityMonitoring() {
+    guard let audioActivityMonitor else { return }
+    let wanted = automaticDetectionEnabled
+    guard wanted != isMonitoringAudioActivity else { return }
+    isMonitoringAudioActivity = wanted
+    if wanted {
+      audioActivityMonitor.startMonitoring { [weak self] in
+        self?.handleDetectorEvent()
+      }
+    } else {
+      audioActivityMonitor.stopMonitoring()
+    }
   }
 
   private func refreshDetectorScheduling() {

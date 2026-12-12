@@ -153,6 +153,7 @@ final class DictationViewModel: ObservableObject {
     // Prompts
     @Published var prompts: [PromptConfiguration] = [] {
         didSet {
+            if isInitializing { return }
             Task { @MainActor [weak self] in
                 self?.persistPromptLibrary()
                 self?.refreshPromptHotkeys()
@@ -161,6 +162,7 @@ final class DictationViewModel: ObservableObject {
     }
     @Published var selectedPromptID: UUID? {
         didSet {
+            if isInitializing { return }
             Task { @MainActor [weak self] in
                 self?.applySelection()
             }
@@ -168,6 +170,7 @@ final class DictationViewModel: ObservableObject {
     }
     @Published var systemPrompt: String = "" {
         didSet {
+            if isInitializing { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.updateActivePrompt(systemText: systemPrompt)
@@ -176,6 +179,7 @@ final class DictationViewModel: ObservableObject {
     }
     @Published var userPrompt: String = "" {
         didSet {
+            if isInitializing { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.updateActivePrompt(userText: userPrompt)
@@ -255,7 +259,9 @@ final class DictationViewModel: ObservableObject {
     }
 
     // Transcription + LLM preferences
-    @Published var transcriptionModel: String = AppConfig.defaults.string(forKey: "transcription.model") ?? AppConfig.defaultTranscriptionModel { didSet { persistAndUpdate() } }
+    @Published var transcriptionModel: String = AppConfig.defaults.string(forKey: "transcription.model") ?? AppConfig.defaultTranscriptionModel {
+        didSet { persistAndUpdate(transcriptionModel, forKey: "transcription.model") }
+    }
     // Groq Whisper options
     @Published var transcriptionLanguage: String = AppConfig.defaults.string(forKey: "transcription.language") ?? "en" {
         didSet {
@@ -280,25 +286,39 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    @Published var llmEnabled: Bool = AppConfig.defaults.object(forKey: "llm.enabled") as? Bool ?? true { didSet { persistAndUpdate() } }
-    @Published var screenContextEnabled: Bool = AppConfig.defaults.object(forKey: "screenContext.enabled") as? Bool ?? true { didSet { persistAndUpdate() } }
+    @Published var llmEnabled: Bool = AppConfig.defaults.object(forKey: "llm.enabled") as? Bool ?? true {
+        didSet { persistAndUpdate(llmEnabled, forKey: "llm.enabled") }
+    }
+    @Published var screenContextEnabled: Bool = AppConfig.defaults.object(forKey: "screenContext.enabled") as? Bool ?? true {
+        didSet { persistAndUpdate(screenContextEnabled, forKey: "screenContext.enabled") }
+    }
     @Published var screenContextCaptureMode: ScreenContextCaptureMode = {
         if let raw = AppConfig.defaults.string(forKey: "screenContext.captureMode"),
            let mode = ScreenContextCaptureMode(rawValue: raw) {
             return mode
         }
         return .image
-    }() { didSet { AppConfig.defaults.set(screenContextCaptureMode.rawValue, forKey: "screenContext.captureMode"); persistAndUpdate() } }
-    @Published var clipboardContextEnabled: Bool = AppConfig.defaults.object(forKey: "clipboardContext.enabled") as? Bool ?? true { didSet { persistAndUpdate() } }
+    }() {
+        didSet { persistAndUpdate(screenContextCaptureMode.rawValue, forKey: "screenContext.captureMode") }
+    }
+    @Published var clipboardContextEnabled: Bool = AppConfig.defaults.object(forKey: "clipboardContext.enabled") as? Bool ?? true {
+        didSet { persistAndUpdate(clipboardContextEnabled, forKey: "clipboardContext.enabled") }
+    }
 
-    @Published var llmModel: String = DictationViewModel.loadLLMModel() { didSet { persistAndUpdate() } }
+    @Published var llmModel: String = DictationViewModel.loadLLMModel() {
+        didSet { persistAndUpdate(llmModel, forKey: "llm.model") }
+    }
     // OpenRouter routing preference: "auto", "latency" or "throughput". "auto" is nothing
     // chosen: dictation cleanup then sorts by speed (`OpenRouterLLMProvider.dictationRouting`).
-    @Published var openrouterRouting: String = AppConfig.defaults.string(forKey: "llm.openrouter.routing") ?? "auto" { didSet { persistAndUpdate() } }
+    @Published var openrouterRouting: String = AppConfig.defaults.string(forKey: "llm.openrouter.routing") ?? "auto" {
+        didSet { persistAndUpdate(openrouterRouting, forKey: "llm.openrouter.routing") }
+    }
     @Published var openrouterReasoning: OpenRouterReasoningMode = {
         let raw = AppConfig.defaults.string(forKey: "llm.openrouter.reasoning") ?? OpenRouterReasoningMode.omit.rawValue
         return OpenRouterReasoningMode(rawValue: raw) ?? .omit
-    }() { didSet { persistAndUpdate() } }
+    }() {
+        didSet { persistAndUpdate(openrouterReasoning.rawValue, forKey: "llm.openrouter.reasoning") }
+    }
     @Published var llmTemperature: Double = AppConfig.defaults.object(forKey: "llm.temperature") as? Double ?? 0.2 {
         didSet {
             AppConfig.defaults.set(llmTemperature, forKey: "llm.temperature")
@@ -447,8 +467,14 @@ final class DictationViewModel: ObservableObject {
     }
     @Published var beeperConnectionStatus: String?
     @Published var beeperConnectionSucceeded: Bool?
-    @Published var beeperIsSending: Bool = false
-    @Published var beeperIsAwaitingResponse: Bool = false
+    @Published var beeperIsSending: Bool = false {
+        didSet { if beeperIsSending != oldValue { applyControllerStatus(controllerStatus) } }
+    }
+    @Published var beeperIsAwaitingResponse: Bool = false {
+        didSet {
+            if beeperIsAwaitingResponse != oldValue { applyControllerStatus(controllerStatus) }
+        }
+    }
     @Published var beeperLastSentText: String = ""
     @Published var beeperLastResponseText: String = ""
     @Published var beeperLastResponseSender: String = ""
@@ -485,25 +511,58 @@ final class DictationViewModel: ObservableObject {
     }
 
     // Vocabulary
-    @Published var vocabCustom: String = AppConfig.defaults.string(forKey: "vocab.custom") ?? "" { didSet { persistAndUpdate() } }
-    @Published var vocabSpelling: String = AppConfig.defaults.string(forKey: "vocab.spelling") ?? "" { didSet { persistAndUpdate() } }
+    @Published var vocabCustom: String = AppConfig.defaults.string(forKey: "vocab.custom") ?? "" {
+        didSet { persistAndUpdate(vocabCustom, forKey: "vocab.custom") }
+    }
+    @Published var vocabSpelling: String = AppConfig.defaults.string(forKey: "vocab.spelling") ?? "" {
+        didSet { persistAndUpdate(vocabSpelling, forKey: "vocab.spelling") }
+    }
 
+    /// True until the end of `init`: property side effects (defaults writes, provider rebuilds,
+    /// deferred prompt hops) are skipped and done once when it ends.
+    private(set) var isInitializing: Bool = true
     private var isApplyingSimplePrompts: Bool = false
     private var isApplyingSyncedSettings: Bool = false
     private var isUpdatingSimpleSidebar: Bool = false
     private var suppressSimpleSidebarSync: Bool = false
-    private var recordingStartTimestamp: Date? = nil  // Track optimistic recording start to prevent timer race
-    private var recordingStartInProgress: Bool = false
+    /// When the optimistic recording UI started; a non-recording controller state within
+    /// `recordingStartGraceInterval` of it does not clear `isRecording` yet.
+    private var recordingStartTimestamp: Date? = nil {
+        didSet { if recordingStartTimestamp == nil { cancelStatusGraceRecheck() } }
+    }
+    private var recordingStartInProgress: Bool = false {
+        // A status held back while starting is applied as soon as startup ends.
+        didSet { if oldValue, !recordingStartInProgress { scheduleControllerStatusRecheck() } }
+    }
     private var recordingStopInProgress: Bool = false
-    private var idleSkipCounter: Int = 0
-    private var timer: Timer?
+    /// Grace after an optimistic start during which a non-recording controller state is held.
+    var recordingStartGraceInterval: TimeInterval = 1.5
+    /// One-shot re-apply of the controller status once the start grace window ends.
+    private var statusGraceRecheckTask: Task<Void, Never>?
     /// Follows the controller's state changes and pastes as they happen.
     private var controllerEvents: Task<Void, Never>?
     /// The controller state last pushed, as the status text the UI shows.
     private var controllerStatus = "Idle"
     let history = HistoryStore()
     /// iCloud sync of history and meetings (opt-in; inert unless turned on in Settings › General).
-    lazy var recordSync = RecordSyncService(history: history, meetings: meetingCoordinator)
+    /// Built on first use: at launch only when sync is on, otherwise when Settings shows it.
+    var recordSync: RecordSyncService {
+        if let recordSyncStorage { return recordSyncStorage }
+        let service = RecordSyncService(history: history, meetings: meetingCoordinator)
+        recordSyncStorage = service
+        return service
+    }
+    private var recordSyncStorage: RecordSyncService?
+    /// Whether `recordSync` has been built yet.
+    var hasBuiltRecordSync: Bool { recordSyncStorage != nil }
+
+    /// Launch: starts history and meeting sync only when it is turned on. Off, the service (its
+    /// IOKit, configuration-store and disk reads) is not built at all; turning it on later in
+    /// Settings builds it and `RecordSyncService.setEnabled` starts syncing at once.
+    func startRecordSyncIfEnabled(defaults: UserDefaults = AppConfig.defaults) {
+        guard defaults.bool(forKey: RecordSyncService.enabledKey) else { return }
+        recordSync.start()
+    }
     private let promptHotkeyManager = PromptHotkeyManager()
     private var controller: DictationController!
     private var isApplyingPromptFromSelection = false
@@ -795,8 +854,7 @@ final class DictationViewModel: ObservableObject {
                 case .inserted:
                     self.dictationInserted.send()
                 case .state(let state):
-                    self.controllerStatus = Self.statusText(for: state)
-                    self.applyControllerStatus(self.controllerStatus)
+                    self.receiveControllerStatus(Self.statusText(for: state))
                 }
             }
         }
@@ -818,28 +876,69 @@ final class DictationViewModel: ObservableObject {
         // Hotkey callbacks
         hotkeys.onPaste = { [weak self] in self?.pasteLastTranscription() }
 
+        isInitializing = false
+        persistChangedCorePreferences()
         updateProviders()
         updatePasteShortcut()
         startParakeetResidencyMonitoring()
+        // The controller's state is pushed (above). What changes without a controller event
+        // re-applies the last one itself: the Beeper flags in their `didSet`, the end of startup
+        // in `recordingStartInProgress`, and the start grace window with a one-shot recheck.
+    }
 
-        // The controller's state is pushed (above). This timer only re-applies the last one, for
-        // what changes without a controller event: the Beeper statuses and the start grace period.
-        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                // Throttled when idle to reduce wakeups.
-                let isActive = self.isDictationBusy
-                    || self.beeperIsSending
-                    || self.beeperIsAwaitingResponse
-                if !isActive {
-                    self.idleSkipCounter = (self.idleSkipCounter + 1) % 5 // ~1 Hz when idle
-                    if self.idleSkipCounter != 0 { return }
-                } else {
-                    self.idleSkipCounter = 0
-                }
-                self.applyControllerStatus(self.controllerStatus)
-            }
+    /// Takes a controller state pushed as its status text and reflects it.
+    func receiveControllerStatus(_ s: String) {
+        controllerStatus = s
+        applyControllerStatus(s)
+    }
+
+    /// Optimistic recording UI for a start the controller has not confirmed yet.
+    func beginOptimisticRecording() {
+        isRecording = true
+        recordingStartTimestamp = Date()
+        recordingStartInProgress = true
+        recordingStopInProgress = false
+    }
+
+    /// Startup finished (successfully or not); a held-back status is applied.
+    func endOptimisticRecordingStartup() {
+        recordingStartInProgress = false
+    }
+
+    /// Optimistic stop: the recording UI clears before the controller confirms it.
+    func beginOptimisticStop() {
+        recordingStopInProgress = true
+        isRecording = false
+        recordingStartTimestamp = nil
+        recordingStartInProgress = false
+    }
+
+    /// Re-applies the last controller status on the next main-actor turn.
+    private func scheduleControllerStatusRecheck() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.applyControllerStatus(self.controllerStatus)
         }
+    }
+
+    /// Re-applies the last controller status once, when the start grace window has ended.
+    private func scheduleStatusGraceRecheck(after delay: TimeInterval) {
+        statusGraceRecheckTask?.cancel()
+        let nanoseconds = UInt64(max(0, delay) * 1_000_000_000)
+        statusGraceRecheckTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled, let self else { return }
+            self.statusGraceRecheckTask = nil
+            self.applyControllerStatus(self.controllerStatus)
+        }
+    }
+
+    /// Whether a grace-window recheck is waiting to run.
+    var hasPendingStatusGraceRecheck: Bool { statusGraceRecheckTask != nil }
+
+    private func cancelStatusGraceRecheck() {
+        statusGraceRecheckTask?.cancel()
+        statusGraceRecheckTask = nil
     }
 
     /// Reflects a controller state in `status` and `isRecording`.
@@ -862,10 +961,14 @@ final class DictationViewModel: ObservableObject {
             if recordingStartInProgress {
                 return
             }
-            if let startTime = recordingStartTimestamp,
-               Date().timeIntervalSince(startTime) < 1.5 {
-                // Within grace period after optimistic start - don't reset yet
-                return
+            if let startTime = recordingStartTimestamp {
+                let remaining = recordingStartGraceInterval - Date().timeIntervalSince(startTime)
+                if remaining > 0 {
+                    // Within the grace period after an optimistic start: hold, and look again
+                    // once it ends.
+                    scheduleStatusGraceRecheck(after: remaining)
+                    return
+                }
             }
         }
         if rec && !isRecording && recordingStopInProgress {
@@ -889,7 +992,7 @@ final class DictationViewModel: ObservableObject {
     }
 
     deinit {
-        timer?.invalidate()
+        statusGraceRecheckTask?.cancel()
         controllerEvents?.cancel()
         memoryPressureSource?.cancel()
         if let parakeetDefaultsObserver { NotificationCenter.default.removeObserver(parakeetDefaultsObserver) }
@@ -963,12 +1066,7 @@ final class DictationViewModel: ObservableObject {
                 await startDictationSession(promptID: SimplePromptKind.dictation.promptID, trigger: trigger)
 
             case .recording:
-                await MainActor.run { 
-                    self.recordingStopInProgress = true
-                    self.isRecording = false
-                    self.recordingStartTimestamp = nil
-                    self.recordingStartInProgress = false
-                }
+                await MainActor.run { self.beginOptimisticStop() }
                 await MainActor.run { self.persistPromptLibrary() }
                 let prompt = await MainActor.run { self.userPrompt }
                 let activePrompt = await MainActor.run { self.prompts.first(where: { $0.id == self.selectedPromptID }) }
@@ -994,12 +1092,7 @@ final class DictationViewModel: ObservableObject {
             }
 
             // Optimistically update UI immediately for snappy visual feedback
-            await MainActor.run { 
-                self.recordingStopInProgress = true
-                self.isRecording = false
-                self.recordingStartTimestamp = nil
-                self.recordingStartInProgress = false
-            }
+            await MainActor.run { self.beginOptimisticStop() }
 
 
             let prompt = await MainActor.run { self.userPrompt }
@@ -1016,11 +1109,8 @@ final class DictationViewModel: ObservableObject {
             // During startup the cancel is remembered and applied once the recorder runs.
             let cancelNow = dictationSessions.requestCancel()
             // Optimistically update UI immediately for snappy visual feedback
-            await MainActor.run { 
-                self.recordingStopInProgress = true
-                self.isRecording = false
-                self.recordingStartTimestamp = nil
-                self.recordingStartInProgress = false
+            await MainActor.run {
+                self.beginOptimisticStop()
                 self.clearActiveBeeperRecording(cancelContext: true)
             }
             await controller.cancel()
@@ -1041,10 +1131,7 @@ final class DictationViewModel: ObservableObject {
     /// records. A release or cancel that arrives during startup is applied once it is running.
     private func startDictationSession(promptID: UUID, trigger: DictationTriggerTimes) async {
         guard let session = dictationSessions.begin(promptID: promptID) else { return }
-        isRecording = true
-        recordingStartTimestamp = Date()
-        recordingStartInProgress = true
-        recordingStopInProgress = false
+        beginOptimisticRecording()
 
         // Select the hotkey's prompt now, without moving the visible sidebar.
         if selectedPromptID != promptID {
@@ -1074,7 +1161,7 @@ final class DictationViewModel: ObservableObject {
         )
         let started = await controller.currentState() == .recording
         persistPromptLibrary()
-        recordingStartInProgress = false
+        endOptimisticRecordingStartup()
 
         switch dictationSessions.startFinished(session: session, started: started) {
         case .recording:
@@ -1112,10 +1199,7 @@ final class DictationViewModel: ObservableObject {
         let promptID = dictationSessions.promptID
         // Escape keeps cancelling through the release tail.
         escapeArmedForStop = true
-        recordingStopInProgress = true
-        isRecording = false
-        recordingStartTimestamp = nil
-        recordingStartInProgress = false
+        beginOptimisticStop()
 
         let activePrompt = prompts.first { $0.id == promptID }
         await controller.finish(
@@ -1292,6 +1376,33 @@ final class DictationViewModel: ObservableObject {
 
     /// Loads the selected Parakeet backend in the background (and keeps it) while Parakeet is
     /// selected; unloads it when another engine is chosen. Re-runs on a Parakeet model switch.
+    /// The Parakeet model and selection last seen by the defaults observer.
+    private var observedParakeetDefaults: (kind: ParakeetModelKind, selected: Bool)?
+
+    /// The app's defaults changed: refreshes Parakeet residency and configuration only when the
+    /// selected Parakeet model or whether Parakeet is selected actually changed. Returns whether
+    /// it did.
+    @discardableResult
+    func parakeetDefaultsDidChange() -> Bool {
+        let current = (kind: ParakeetModelKind.selected, selected: parakeetIsSelected)
+        if let observed = observedParakeetDefaults,
+           observed.kind == current.kind, observed.selected == current.selected {
+            return false
+        }
+        observedParakeetDefaults = current
+        refreshParakeetResidency()
+        refreshConfigurationForParakeetModelChange()
+        return true
+    }
+
+    /// Stops observing defaults for Parakeet changes.
+    func stopParakeetDefaultsObservation() {
+        if let parakeetDefaultsObserver {
+            NotificationCenter.default.removeObserver(parakeetDefaultsObserver)
+        }
+        parakeetDefaultsObserver = nil
+    }
+
     private func refreshParakeetResidency() {
         // Unit tests never load the shared models in the background.
         guard !AppConfig.isTestRun || AppConfig.runsModelTests else { return }
@@ -1396,15 +1507,15 @@ final class DictationViewModel: ObservableObject {
 
     private func startParakeetResidencyMonitoring() {
         // The Parakeet model picker writes `parakeet.version` straight to defaults.
+        // Only the app's own defaults, and only a change to the Parakeet model or selection
+        // does any work: every other write in the process returns at once.
+        observedParakeetDefaults = (ParakeetModelKind.selected, parakeetIsSelected)
         parakeetDefaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
-            object: nil,
+            object: AppConfig.defaults,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                self?.refreshParakeetResidency()
-                self?.refreshConfigurationForParakeetModelChange()
-            }
+            MainActor.assumeIsolated { _ = self?.parakeetDefaultsDidChange() }
         }
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
@@ -1617,22 +1728,41 @@ final class DictationViewModel: ObservableObject {
         return DictationController.isDictationCleanup(prompt) ? global.forDictationCleanup : global
     }
 
-    private func persistAndUpdate() {
+    /// Writes one core preference (only its own key) and schedules a provider rebuild.
+    private func persistAndUpdate(_ value: Any, forKey key: String) {
         // While iCloud sync applies a received batch, UserDefaults already holds every new
-        // value; persisting here would write stale cached siblings over them.
-        if isApplyingSyncedSettings { return }
-        AppConfig.defaults.set(transcriptionModel, forKey: "transcription.model")
-        AppConfig.defaults.set(llmEnabled, forKey: "llm.enabled")
-        AppConfig.defaults.set(screenContextEnabled, forKey: "screenContext.enabled")
-        AppConfig.defaults.set(screenContextCaptureMode.rawValue, forKey: "screenContext.captureMode")
-        AppConfig.defaults.set(clipboardContextEnabled, forKey: "clipboardContext.enabled")
-
-        AppConfig.defaults.set(llmModel, forKey: "llm.model")
-        AppConfig.defaults.set(openrouterRouting, forKey: "llm.openrouter.routing")
-        AppConfig.defaults.set(openrouterReasoning.rawValue, forKey: "llm.openrouter.reasoning")
-        AppConfig.defaults.set(vocabCustom, forKey: "vocab.custom")
-        AppConfig.defaults.set(vocabSpelling, forKey: "vocab.spelling")
+        // value. During `init` the values settle first and are written once, at its end.
+        if isApplyingSyncedSettings || isInitializing { return }
+        AppConfig.defaults.set(value, forKey: key)
         updateProviders()
+    }
+
+    /// The core preferences `persistAndUpdate` writes, as currently held.
+    private var corePreferenceValues: [(key: String, value: Any)] {
+        [
+            ("transcription.model", transcriptionModel),
+            ("llm.enabled", llmEnabled),
+            ("screenContext.enabled", screenContextEnabled),
+            ("screenContext.captureMode", screenContextCaptureMode.rawValue),
+            ("clipboardContext.enabled", clipboardContextEnabled),
+            ("llm.model", llmModel),
+            ("llm.openrouter.routing", openrouterRouting),
+            ("llm.openrouter.reasoning", openrouterReasoning.rawValue),
+            ("vocab.custom", vocabCustom),
+            ("vocab.spelling", vocabSpelling)
+        ]
+    }
+
+    /// End of `init`: writes only the core preferences whose settled value differs from the
+    /// stored one, so a launch with nothing new writes nothing.
+    private func persistChangedCorePreferences() {
+        for (key, value) in corePreferenceValues {
+            if let stored = AppConfig.defaults.object(forKey: key) as? NSObject,
+               stored.isEqual(value) {
+                continue
+            }
+            AppConfig.defaults.set(value, forKey: key)
+        }
     }
 
     private func persistPromptLibrary() {
@@ -1713,7 +1843,7 @@ final class DictationViewModel: ObservableObject {
     }
 
     /// iCloud settings sync: runs `apply` (which assigns received values to cached properties)
-    /// without `persistAndUpdate()` writing the not-yet-updated siblings back to UserDefaults,
+    /// without `persistAndUpdate` writing them back over the values UserDefaults already holds,
     /// then rebuilds providers once for the whole batch.
     func withSyncedSettingsBatch(_ apply: () -> Void) {
         isApplyingSyncedSettings = true
@@ -2604,10 +2734,7 @@ final class DictationViewModel: ObservableObject {
         )
         prepareBeeperContextCapture()
         await MainActor.run {
-            self.isRecording = true
-            self.recordingStartTimestamp = Date()
-            self.recordingStartInProgress = true
-            self.recordingStopInProgress = false
+            self.beginOptimisticRecording()
             self.activeBeeperPromptID = promptID
             self.beeperConnectionStatus = "Recording Beeper message..."
             self.beeperConnectionSucceeded = nil
@@ -2634,7 +2761,7 @@ final class DictationViewModel: ObservableObject {
         await controller.toggle(userPrompt: "", activePrompt: activePrompt, trigger: trigger)
         let state = await controller.currentState()
         await MainActor.run {
-            self.recordingStartInProgress = false
+            self.endOptimisticRecordingStartup()
             if case .error = state {
                 AppLog.dictation.error("Beeper recording start ended in controller error")
                 self.clearActiveBeeperRecording(cancelContext: true)
@@ -2649,12 +2776,9 @@ final class DictationViewModel: ObservableObject {
         )
         guard beginIntegrationStop() else { return }
         await MainActor.run {
-            self.recordingStopInProgress = true
+            self.beginOptimisticStop()
             // Escape keeps cancelling through the release tail.
             self.escapeArmedForStop = true
-            self.isRecording = false
-            self.recordingStartTimestamp = nil
-            self.recordingStartInProgress = false
             self.beeperConnectionStatus = "Transcribing Beeper message..."
             self.beeperConnectionSucceeded = nil
         }
@@ -3449,12 +3573,7 @@ final class DictationViewModel: ObservableObject {
                 await startDictationSession(promptID: id, trigger: trigger)
 
             case .recording:
-                await MainActor.run { 
-                    self.recordingStopInProgress = true
-                    self.isRecording = false
-                    self.recordingStartTimestamp = nil
-                    self.recordingStartInProgress = false
-                }
+                await MainActor.run { self.beginOptimisticStop() }
 
 
                 let promptText = await MainActor.run { self.userPrompt }
@@ -3473,12 +3592,7 @@ final class DictationViewModel: ObservableObject {
             } else if duration >= promptPressThreshold {
                 let state = await controller.currentState()
                 if case .recording = state {
-                    await MainActor.run { 
-                        self.recordingStopInProgress = true
-                        self.isRecording = false
-                        self.recordingStartTimestamp = nil
-                        self.recordingStartInProgress = false
-                    }
+                    await MainActor.run { self.beginOptimisticStop() }
 
 
                     let promptText = await MainActor.run { self.userPrompt }
