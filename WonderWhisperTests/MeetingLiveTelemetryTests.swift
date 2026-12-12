@@ -4,7 +4,7 @@ import Testing
 @testable import WonderWhisper
 
 /// Live previews and audio levels publish on `MeetingLiveTelemetry`, never through the
-/// coordinator every meeting view observes; the overlay panels exist only once a meeting needs
+/// coordinator every meeting view reads; the overlay panels exist only once a meeting needs
 /// them.
 @MainActor
 struct MeetingLiveTelemetryTests {
@@ -19,28 +19,33 @@ struct MeetingLiveTelemetryTests {
     return (coordinator, root)
   }
 
-  @Test func telemetryUpdatesNeverFireTheCoordinatorsObjectWillChange() async {
+  @Test func telemetryUpdatesNeverInvalidateCoordinatorReaders() async {
     let (coordinator, root) = await makeCoordinator()
     defer { try? FileManager.default.removeItem(at: root) }
     #expect(!coordinator.isLoadingSessions)
 
-    var coordinatorChanges = 0
     var telemetryChanges = 0
-    let coordinatorSink = coordinator.objectWillChange.sink { _ in coordinatorChanges += 1 }
     let telemetrySink = coordinator.liveTelemetry.objectWillChange.sink { _ in telemetryChanges += 1 }
-    defer {
-      coordinatorSink.cancel()
-      telemetrySink.cancel()
-    }
+    defer { telemetrySink.cancel() }
 
-    for step in 0..<30 {
-      coordinator.liveTelemetry.setAudioLevel(Float(step) / 30, for: .microphone)
-      coordinator.liveTelemetry.setPreview("word \(step)", for: .systemAudio)
+    let coordinatorFired = observationFires(reading: {
+      _ = coordinator.sessions
+      _ = coordinator.activeSessionID
+      _ = coordinator.statusMessage
+      _ = coordinator.contextCards
+      _ = coordinator.overlayMinimizedSessionID
+      _ = coordinator.isMicrophoneMuted
+      _ = coordinator.captureWarning
+    }) {
+      for step in 0..<30 {
+        coordinator.liveTelemetry.setAudioLevel(Float(step) / 30, for: .microphone)
+        coordinator.liveTelemetry.setPreview("word \(step)", for: .systemAudio)
+      }
+      coordinator.liveTelemetry.reset()
     }
-    coordinator.liveTelemetry.reset()
 
     #expect(telemetryChanges > 0)
-    #expect(coordinatorChanges == 0)
+    #expect(!coordinatorFired)
   }
 
   @Test func repeatedValuesPublishNothingAndLevelsAreClamped() {

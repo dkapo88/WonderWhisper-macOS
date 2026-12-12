@@ -44,11 +44,11 @@ final class StreamingTranscriptOverlay {
     // waveform, which self-subscribes like this, kept working). Single predicate so a
     // mid-session engine switch (or a non-live engine) also hides correctly.
     Self.bind(
-      isRecording: viewModel.$isRecording,
-      engine: viewModel.$simpleVoiceEngine,
-      parakeetLive: viewModel.$parakeetLiveActive,
+      isRecording: viewModel.isRecordingPublisher,
+      engine: viewModel.simpleVoiceEnginePublisher,
+      parakeetLive: viewModel.parakeetLiveActivePublisher,
       previewText: viewModel.sonioxPreviewTextPublisher,
-      dictationError: viewModel.$dictationError,
+      dictationError: viewModel.dictationErrorPublisher,
       visibility: { [weak self] shouldShow in
         guard let self else { return }
         if shouldShow { self.show() } else { self.hide() }

@@ -2192,13 +2192,13 @@ struct SettingsSyncTests {
     defaults.set(9, forKey: "pasteShortcut.keyCode")
     defaults.set(256, forKey: "pasteShortcut.modifiers")
     vm.applySyncedSettings(changedKeys: keys)
-    #expect(vm.responseWindowFontSize == 21)
+    #expect(vm.beeper.responseWindowFontSize == 21)
     #expect(vm.history.maxEntries == 1000)
     #expect(vm.pasteShortcut == HotkeyManager.Shortcut(keyCode: 9, modifiers: 256))
 
     keys.forEach { defaults.removeObject(forKey: $0) }
     vm.applySyncedSettings(changedKeys: keys)
-    #expect(vm.responseWindowFontSize == DictationViewModel.defaultResponseWindowFontSize)
+    #expect(vm.beeper.responseWindowFontSize == DictationViewModel.defaultResponseWindowFontSize)
     #expect(vm.history.maxEntries == DictationViewModel.defaultHistoryMaxEntries)
     #expect(vm.pasteShortcut == DictationViewModel.defaultPasteShortcut)
     // Checked before yielding the main actor: the didSet writes must already be undone.
@@ -2227,10 +2227,10 @@ struct SettingsSyncTests {
 
     defaults.removeObject(forKey: key)
     vm.applySyncedSettings(changedKeys: [key])
-    vm.responseWindowFontSize = 25  // the user edits before the main actor yields
+    vm.beeper.responseWindowFontSize = 25  // the user edits before the main actor yields
 
     try await Task.sleep(for: .milliseconds(100))
-    #expect(vm.responseWindowFontSize == 25)
+    #expect(vm.beeper.responseWindowFontSize == 25)
     #expect(defaults.object(forKey: key) as? Double == 25)
   }
 

@@ -37,7 +37,7 @@ struct ModelComparisonSource: Equatable {
 /// then one card per model's result. Opened from a Timeline entry it starts from that
 /// recording and offers Back.
 struct ModelComparisonView: View {
-  @ObservedObject var vm: DictationViewModel
+  var vm: DictationViewModel
   /// A recording to start from; taken once, then cleared.
   @Binding var source: ModelComparisonSource?
   /// Where Back returns; nil when the page was opened from the More menu.

@@ -10,7 +10,7 @@ Note to agents and contributors: Keep this document up to date with any changes.
 WonderWhisper stores SwiftUI sources under `WonderWhisper/`, with views, view models, and helpers grouped by feature. Shared assets live in `WonderWhisper/Assets.xcassets`, while project settings and entitlements sit beside the sources. Unit tests reside in `WonderWhisperTests/`. Local build artifacts accumulate under `build/`, and Xcode writes derived data to `DerivedData_WW/`.
 
 ### Architecture Overview
-Core components: `DictationViewModel` (orchestrates recording → transcription → OpenRouter → insertion), `MeetingCoordinator` (orchestrates dual-source meeting capture, streaming transcription, notes, and export), `HistoryStore` & `ConversationHistoryStore` (file-based JSON persistence), the `TranscriptionProvider` protocol (`ParakeetTranscriptionProvider`, `QwenASRTranscriptionProvider`, cloud providers), and service layers (`AudioRecorder`, `ScreenContextService`, `InsertionService`, `PromptHotkeyManager`). `HotkeyManager` retains only the Paste Last Carbon shortcut and shared shortcut value types. Storage paths remain under `~/Library/Application Support/HermesWhisper/` for compatibility with existing history, meeting audio, screenshots, and conversation state. The bundle identifier and Keychain service likewise retain their Hermes-era values so the WonderWhisper rebrand does not reset macOS permissions, settings, or credentials. API keys are stored in macOS Keychain via `KeychainService`.
+Core components: `DictationViewModel` (orchestrates recording → transcription → OpenRouter → insertion; the experimental Beeper integration lives in its `BeeperController`), `MeetingCoordinator` (orchestrates dual-source meeting capture, streaming transcription, notes, and export), `HistoryStore` & `ConversationHistoryStore` (file-based JSON persistence), the `TranscriptionProvider` protocol (`ParakeetTranscriptionProvider`, `QwenASRTranscriptionProvider`, cloud providers), and service layers (`AudioRecorder`, `ScreenContextService`, `InsertionService`, `PromptHotkeyManager`). `HotkeyManager` retains only the Paste Last Carbon shortcut and shared shortcut value types. Storage paths remain under `~/Library/Application Support/HermesWhisper/` for compatibility with existing history, meeting audio, screenshots, and conversation state. The bundle identifier and Keychain service likewise retain their Hermes-era values so the WonderWhisper rebrand does not reset macOS permissions, settings, or credentials. API keys are stored in macOS Keychain via `KeychainService`.
 
 ### Dictation Pipeline Timing and Local Dictation
 Each dictation logs one `[Timing]` line (`DictationStageTimings`): physical key-down, hotkey
@@ -542,6 +542,26 @@ Never commit secrets; use local `.xcconfig` files or Keychain values instead. Re
 This repository includes Cursor-specific rules in `.cursor/rules/` covering project structure, Swift style, build/test commands, testing guidelines, security/config, and commit/PR conventions. These rules are automatically applied by Cursor but summarized above for other tools.
 
 ## Changelog
+- 2026-12-12: Performance Tier 3 3C (issue #184). `DictationViewModel`, `MeetingCoordinator`,
+  `MeetingWebhookCenter` and the new `BeeperController` are `@MainActor @Observable`, so SwiftUI
+  re-renders a view only for the properties its body reads (no more coordinator-wide
+  `objectWillChange`). What used to be `@Published` is tracked, plus the few plain properties
+  views read directly or through a method (`importedOrigins`, `recordingRunIDs`,
+  `finalizingSessionIDs` mirroring the untracked `finalizationTasks`,
+  `BeeperController.activeRecordingPromptID`); every other stored property is
+  `@ObservationIgnored`. Views take plain `var` (or `@Bindable var` where they bind `$vm.x`).
+  AppKit controllers follow values through `@ObservationIgnored` lazy `CurrentValueSubject`s sent
+  from each property's `didSet` after the value is stored (`isRecordingPublisher`,
+  `statusPublisher`, `simpleVoiceEnginePublisher`, `activeSessionIDPublisher`,
+  `responseWindowStatesPublisher`...): they replay the current value on subscribe, so the menu
+  bar's `.dropFirst()` still fires only for real changes. Under `@Observable` a `didSet` also runs
+  for assignments in `init` once every property is set; the prompt `didSet`s already return
+  while `isInitializing`. Beeper (settings, response monitor, voice/text replies, response
+  panels, clipboard context) moved out of `DictationViewModel` (−1,261 lines) into
+  `BeeperController` (`vm.beeper`), which reaches back only through `BeeperControllerHost`
+  (notice line, status re-derivation, hotkey re-registration, LLM cleanup). The recording flow
+  (`beginBeeperRecording`/`finishBeeperRecording`, hotkeys) stays in the view model. Off by
+  default, it starts no monitor task and no pasteboard polling.
 - 2026-12-12: Performance Tier 3 3B (issue #182). Meeting storage is split: `manifest.json` holds
   metadata and a `transcriptSummary` (`tokenCount`, `hasText`); the tokens live in a sibling
   `transcript.json`, written atomically before the manifest. `MeetingSessionStore.loadAll()` and

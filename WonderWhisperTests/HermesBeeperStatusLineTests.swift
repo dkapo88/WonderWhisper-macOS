@@ -78,7 +78,7 @@ struct BeeperMuteDurationTests {
     #expect(MenuBarController.muteRemainingText(until: now.addingTimeInterval(72 * 60), now: now) == "1h 12m")
   }
 
-  /// Nothing in the menu bar observes `beeperChats`, so the section has to be rebuilt on every
+  /// Nothing in the menu bar observes `BeeperController.chats`, so the section has to be rebuilt on every
   /// open. This is the whole of check 3: the item appears after a mute that landed while the
   /// menu was closed, the countdown moves between two opens, and a resume removes it.
   @Test @MainActor func muteSectionIsRebuiltOnEveryOpen() {

@@ -5,7 +5,7 @@ import SwiftUI
 /// action. It sits in the title bar area, level with the traffic lights.
 struct MainHeader: View {
   let page: SimpleSidebarItem
-  @ObservedObject var meetings: MeetingCoordinator
+  @Bindable var meetings: MeetingCoordinator
   @Binding var search: String
   @Binding var isSearching: Bool
   /// A meeting or Compare opened from the Timeline covers it: search hides (so ⌘F does

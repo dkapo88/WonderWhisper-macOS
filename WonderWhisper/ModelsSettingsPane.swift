@@ -3,7 +3,7 @@ import SwiftUI
 /// Settings → Models: LLM post-processing, favorite models, gateway keys, and OpenRouter
 /// request options.
 struct ModelsSettingsPane: View {
-  @ObservedObject var vm: DictationViewModel
+  @Bindable var vm: DictationViewModel
   @State private var showModelBrowser = false
   @State private var localURL = AppConfig.defaults.string(forKey: LocalLLMServer.baseURLKey)
     ?? LocalLLMServer.defaultBaseURL

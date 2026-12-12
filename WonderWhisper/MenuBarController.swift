@@ -44,7 +44,7 @@ final class MenuBarController: NSObject {
         refreshStatusAndMenu()
 
         // Dictation start/stop only retints the icon: no menu item depends on it.
-        viewModel.$isRecording
+        viewModel.isRecordingPublisher
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshStatusIcon() }
@@ -53,22 +53,22 @@ final class MenuBarController: NSObject {
         // The Input Device submenu reads the selection (and the device list) when it opens,
         // so a selection change needs no rebuild here.
 
-        viewModel.$simpleVoiceEngine
+        viewModel.simpleVoiceEnginePublisher
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshMenu() }
             .store(in: &cancellables)
 
-        viewModel.$openRouterTranscriptionModel
+        viewModel.openRouterTranscriptionModelPublisher
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshMenu() }
             .store(in: &cancellables)
 
         Publishers.CombineLatest3(
-            meetingCoordinator.$activeSessionID,
-            meetingCoordinator.$isStarting,
-            meetingCoordinator.$isStopping
+            meetingCoordinator.activeSessionIDPublisher,
+            meetingCoordinator.isStartingPublisher,
+            meetingCoordinator.isStoppingPublisher
         )
         .dropFirst()
         .receive(on: DispatchQueue.main)
@@ -77,7 +77,7 @@ final class MenuBarController: NSObject {
         }
         .store(in: &cancellables)
 
-        meetingCoordinator.$isLoadingSessions
+        meetingCoordinator.isLoadingSessionsPublisher
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshMenu() }
@@ -166,8 +166,8 @@ final class MenuBarController: NSObject {
     /// section.
     ///
     /// Rebuilt from `menuNeedsUpdate` on every open, not just when `buildMenu()` runs: nothing
-    /// here observes `beeperChats`, so a mute or unmute would otherwise leave the section
-    /// stale until an unrelated setting changed. Re-reading the deadline at open time also keeps
+    /// here observes `BeeperController.chats`, so a mute or unmute would otherwise leave the
+    /// section stale until an unrelated setting changed. Re-reading the deadline at open time also keeps
     /// the countdown fresh with no timer — the deadline stays the single source of truth.
     ///
     /// The title leads with the verb rather than the design's `Sam — muted 47m`: a menu item
@@ -178,7 +178,7 @@ final class MenuBarController: NSObject {
             to: menu,
             after: anchor,
             replacing: muteItems,
-            chats: vm?.mutedBeeperChats ?? [],
+            chats: vm?.beeper.mutedBeeperChats ?? [],
             now: Date(),
             target: self
         )
@@ -462,7 +462,7 @@ final class MenuBarController: NSObject {
     }
     @objc private func unmuteBeeperChat(_ sender: NSMenuItem) {
         guard let chatID = sender.representedObject as? String else { return }
-        vm?.unmuteBeeperChat(chatID: chatID)
+        vm?.beeper.unmuteBeeperChat(chatID: chatID)
     }
 
     @objc private func quitApp() { NSApp.terminate(nil) }

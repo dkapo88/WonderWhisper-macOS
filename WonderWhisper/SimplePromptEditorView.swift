@@ -3,7 +3,7 @@ import SwiftUI
 /// Dictation / Command: the mode's options as a short form, then one prompt editor with a
 /// Header | Rules | Footer switch instead of three stacked editors.
 struct SimplePromptEditorView: View {
-  @ObservedObject var vm: DictationViewModel
+  var vm: DictationViewModel
   let kind: SimplePromptKind
   @State private var templateDraft: PromptTemplateDraft?
   @State private var pendingTemplateDeletion: SimplePromptTemplate?

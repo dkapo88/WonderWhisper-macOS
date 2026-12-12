@@ -4,7 +4,7 @@ import SwiftUI
 /// opened from, the title and its facts, speakers and attendees, then Notes or Transcript in
 /// the reading column. Opened from a meeting row on the Timeline.
 struct MeetingDetailPage: View {
-  @ObservedObject var coordinator: MeetingCoordinator
+  var coordinator: MeetingCoordinator
   let sessionID: UUID
   /// Where Back returns: "Meetings", or the day the meeting sits under on the Timeline.
   let backTitle: String

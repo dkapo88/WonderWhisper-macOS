@@ -3,7 +3,7 @@ import SwiftUI
 /// Root of the Settings window (Cmd+,): a sidebar of pages beside the selected page, each a
 /// grouped form. The window title follows the selected page.
 struct SettingsRootView: View {
-  @ObservedObject var vm: DictationViewModel
+  var vm: DictationViewModel
   @ObservedObject var router: SettingsRouter = .shared
   @Environment(\.openSettings) private var openSettings
   @Environment(\.openWindow) private var openWindow

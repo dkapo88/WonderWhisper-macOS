@@ -191,22 +191,22 @@ final class MeetingAskController: ObservableObject {
       },
       defaults: AppConfig.defaults
     ))
-    coordinator.$activeSessionID
+    coordinator.activeSessionIDPublisher
       .removeDuplicates()
       .receive(on: DispatchQueue.main)
       .sink { [weak self, weak coordinator] _ in
         self?.load(coordinator?.activeSession)
       }
       .store(in: &cancellables)
-    coordinator.$isStopping
+    coordinator.isStoppingPublisher
       .filter { $0 }
       .sink { [weak self] _ in self?.stop() }
       .store(in: &cancellables)
-    coordinator.$obsidianVaultPath
+    coordinator.obsidianVaultPathPublisher
       .receive(on: DispatchQueue.main)
       .sink { [weak self] path in self?.vaultRootPath = path }
       .store(in: &cancellables)
-    coordinator.$noteModel
+    coordinator.noteModelPublisher
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in self?.refreshProviderStatus() }
       .store(in: &cancellables)

@@ -68,30 +68,77 @@ private final class SuspendedBeeperAPIClient: BeeperAPIClient {
   }
 }
 
+private final class RecordingSendBeeperAPIClient: BeeperAPIClient {
+  private let lock = NSLock()
+  private var sends = 0
+
+  init() {
+    super.init(accessTokenProvider: { "test-token" })
+  }
+
+  var sendCount: Int { lock.withLock { sends } }
+
+  override func send(
+    text: String,
+    replyToMessageID: String? = nil,
+    settings: BeeperSettings
+  ) async throws -> BeeperSendResponse {
+    lock.withLock { sends += 1 }
+    return BeeperSendResponse(chatID: settings.normalizedChatID, pendingMessageID: "pending")
+  }
+
+  override func listMessages(
+    settings: BeeperSettings,
+    cursor: String? = nil,
+    direction: MessageListDirection? = nil
+  ) async throws -> BeeperMessagePage {
+    BeeperMessagePage(items: [], newestCursor: cursor)
+  }
+}
+
+/// Stands in for the view model: its post-processing hook runs while LLM cleanup would be in
+/// flight, and can switch Beeper off at exactly that point.
+@MainActor
+private final class DisablingBeeperHost: BeeperControllerHost {
+  var onPostProcess: (() -> Void)?
+  private(set) var notices: [String?] = []
+
+  func beeperDidPostNotice(_ message: String?) { notices.append(message) }
+  func beeperActivityDidChange() {}
+  func beeperHotkeyDidChange() {}
+  func postProcessBeeperTranscriptIfNeeded(
+    _ rawTranscript: String,
+    turn: DictationController.TranscriptionOnlyResult
+  ) async -> String {
+    onPostProcess?()
+    return rawTranscript
+  }
+}
+
 @MainActor
 @Suite(.serialized)
 struct BeeperResponseFilterTests {
   @Test func emptyKeywordsNeverFilter() {
-    #expect(!DictationViewModel.beeperResponseIsFiltered("running bash", keywords: ""))
-    #expect(!DictationViewModel.beeperResponseIsFiltered("anything", keywords: "  ,  \n "))
+    #expect(!BeeperController.beeperResponseIsFiltered("running bash", keywords: ""))
+    #expect(!BeeperController.beeperResponseIsFiltered("anything", keywords: "  ,  \n "))
   }
 
   @Test func matchesContainedTermCaseInsensitively() {
     let keywords = "running, bash"
-    #expect(DictationViewModel.beeperResponseIsFiltered("Running tool…", keywords: keywords))
-    #expect(DictationViewModel.beeperResponseIsFiltered("about to BASH something", keywords: keywords))
-    #expect(!DictationViewModel.beeperResponseIsFiltered("Here is your final answer.", keywords: keywords))
+    #expect(BeeperController.beeperResponseIsFiltered("Running tool…", keywords: keywords))
+    #expect(BeeperController.beeperResponseIsFiltered("about to BASH something", keywords: keywords))
+    #expect(!BeeperController.beeperResponseIsFiltered("Here is your final answer.", keywords: keywords))
   }
 
   @Test func splitsOnCommasAndNewlines() {
-    let terms = DictationViewModel.beeperResponseFilterTerms("running,\n bash , , Tool ")
+    let terms = BeeperController.beeperResponseFilterTerms("running,\n bash , , Tool ")
     #expect(terms == ["running", "bash", "tool"])
   }
 
   @Test func parsesChatIDsOrderedTrimmedDeduped() {
-    let ids = DictationViewModel.parseBeeperChatIDs(" chat1,\n chat2 , , chat1\nchat3 ")
+    let ids = BeeperController.parseBeeperChatIDs(" chat1,\n chat2 , , chat1\nchat3 ")
     #expect(ids == ["chat1", "chat2", "chat3"])  // order kept, blanks dropped, chat1 deduped
-    #expect(DictationViewModel.parseBeeperChatIDs("  \n , ").isEmpty)
+    #expect(BeeperController.parseBeeperChatIDs("  \n , ").isEmpty)
   }
 
   @Test func htmlDetectionMatchesTagsNotGenericsOrComparisons() {
@@ -191,7 +238,7 @@ struct BeeperResponseFilterTests {
       BeeperChatEntry(chatID: "chat2", alias: "Paused", isEnabled: false),
       BeeperChatEntry(chatID: "chat3", alias: "On", isEnabled: true),
     ]
-    #expect(DictationViewModel.dedupedChatIDs(chats) == ["chat1", "chat3"])  // chat2 paused
+    #expect(BeeperController.dedupedChatIDs(chats) == ["chat1", "chat3"])  // chat2 paused
   }
 
   @Test func mutedChatsAreActiveDedupedAndUseAliasFallback() {
@@ -218,7 +265,7 @@ struct BeeperResponseFilterTests {
         mutedUntil: now
       ),
     ]
-    let muted = DictationViewModel.mutedBeeperChats(from: chats, at: now)
+    let muted = BeeperController.mutedBeeperChats(from: chats, at: now)
     #expect(muted.map(\.chatID) == ["chat1", "chat2"])
     #expect(muted.map(\.displayName) == ["Sam", "chat2"])
   }
@@ -257,41 +304,45 @@ struct BeeperResponseFilterTests {
 
   @Test func threadBodyKeepsSingleMessageRichAndJoinsSeveralAsPlainText() {
     let single = [incoming("a", at: "2026-07-26T09:00:01Z", text: "hello")]
-    let one = DictationViewModel.beeperThreadBody(single)
+    let one = BeeperController.beeperThreadBody(single)
     #expect(one.text == single[0].richDisplayText)
 
     let many = [
       incoming("a", at: "2026-07-26T09:00:01Z", text: "first"),
       incoming("b", at: "2026-07-26T09:00:02Z", text: "second"),
     ]
-    let thread = DictationViewModel.beeperThreadBody(many)
+    let thread = BeeperController.beeperThreadBody(many)
     #expect(thread.text == "first\n\nsecond")
     #expect(!thread.isHTML)
   }
 
   private func viewModel(
-    client: SuspendedBeeperAPIClient
+    client: BeeperAPIClient
   ) -> (viewModel: DictationViewModel, restore: () -> Void) {
     let viewModel = DictationViewModel(beeperClient: client)
-    let originalPostProcessing = viewModel.beeperPostProcessingEnabled
-    let originalClipboard = viewModel.beeperClipboardContextEnabled
-    let originalMonitoring = viewModel.beeperResponseMonitoringEnabled
-    let originalSuppressFrontmost = viewModel.beeperSuppressWhenChatAppFrontmost
-    let originalKeywords = viewModel.beeperResponseFilterKeywords
-    let originalChats = viewModel.beeperChats
-    viewModel.beeperPostProcessingEnabled = false
-    viewModel.beeperClipboardContextEnabled = false
-    viewModel.beeperResponseMonitoringEnabled = false
-    viewModel.beeperSuppressWhenChatAppFrontmost = false
-    viewModel.beeperResponseFilterKeywords = ""
-    viewModel.beeperChats = [BeeperChatEntry(chatID: "chat1", alias: "Sam")]
+    let originalPostProcessing = viewModel.beeper.postProcessingEnabled
+    let originalClipboard = viewModel.beeper.clipboardContextEnabled
+    let originalMonitoring = viewModel.beeper.responseMonitoringEnabled
+    let originalSuppressFrontmost = viewModel.beeper.suppressWhenChatAppFrontmost
+    let originalKeywords = viewModel.beeper.responseFilterKeywords
+    let originalChats = viewModel.beeper.chats
+    let originalEnabled = viewModel.beeper.isEnabled
+    // Voice turns are only sent while Beeper is on (off is the shipped default).
+    viewModel.beeper.isEnabled = true
+    viewModel.beeper.postProcessingEnabled = false
+    viewModel.beeper.clipboardContextEnabled = false
+    viewModel.beeper.responseMonitoringEnabled = false
+    viewModel.beeper.suppressWhenChatAppFrontmost = false
+    viewModel.beeper.responseFilterKeywords = ""
+    viewModel.beeper.chats = [BeeperChatEntry(chatID: "chat1", alias: "Sam")]
     return (viewModel, {
-      viewModel.beeperPostProcessingEnabled = originalPostProcessing
-      viewModel.beeperClipboardContextEnabled = originalClipboard
-      viewModel.beeperResponseMonitoringEnabled = originalMonitoring
-      viewModel.beeperSuppressWhenChatAppFrontmost = originalSuppressFrontmost
-      viewModel.beeperResponseFilterKeywords = originalKeywords
-      viewModel.beeperChats = originalChats
+      viewModel.beeper.postProcessingEnabled = originalPostProcessing
+      viewModel.beeper.clipboardContextEnabled = originalClipboard
+      viewModel.beeper.responseMonitoringEnabled = originalMonitoring
+      viewModel.beeper.suppressWhenChatAppFrontmost = originalSuppressFrontmost
+      viewModel.beeper.responseFilterKeywords = originalKeywords
+      viewModel.beeper.chats = originalChats
+      viewModel.beeper.isEnabled = originalEnabled
     })
   }
 
@@ -311,32 +362,75 @@ struct BeeperResponseFilterTests {
     )
   }
 
+  @Test func disabledBeeperDropsTurnWithoutSending() async {
+    let client = RecordingSendBeeperAPIClient()
+    let (viewModel, restore) = viewModel(client: client)
+    defer { restore() }
+    viewModel.beeper.isEnabled = false
+
+    await viewModel.beeper.submitBeeperTurn(turn(), recordHistory: false)
+
+    #expect(client.sendCount == 0)
+    #expect(viewModel.beeper.connectionSucceeded == false)
+    #expect(viewModel.beeper.isSending == false)
+  }
+
+  @Test func disablingBeeperDuringCleanupPreventsTheSend() async {
+    let client = RecordingSendBeeperAPIClient()
+    let (viewModel, restore) = viewModel(client: client)
+    let host = DisablingBeeperHost()
+    defer {
+      viewModel.beeper.host = viewModel
+      restore()
+    }
+    viewModel.beeper.host = host
+    host.onPostProcess = { viewModel.beeper.isEnabled = false }
+
+    await viewModel.beeper.submitBeeperTurn(turn(), recordHistory: false)
+
+    #expect(client.sendCount == 0)
+    #expect(viewModel.beeper.connectionSucceeded == false)
+    #expect(viewModel.beeper.isSending == false)
+    #expect(host.notices.last == "Beeper is off. The dictation was not sent.")
+  }
+
+  @Test func enabledBeeperStillSendsTheTurn() async {
+    let client = RecordingSendBeeperAPIClient()
+    let (viewModel, restore) = viewModel(client: client)
+    defer { restore() }
+
+    await viewModel.beeper.submitBeeperTurn(turn(), recordHistory: false)
+
+    #expect(client.sendCount == 1)
+    #expect(viewModel.beeper.connectionSucceeded == true)
+  }
+
   @Test func delayedVoiceSendHoldsM2UntilSuccessFreshlyPresentsIt() async throws {
     let client = SuspendedBeeperAPIClient()
     let (viewModel, restore) = viewModel(client: client)
     defer { restore() }
     let m1 = incoming("m1", at: "2026-07-26T09:00:01Z", text: "M1")
     let m2 = incoming("m2", at: "2026-07-26T09:00:02Z", text: "M2")
-    viewModel.showBeeperResponse(m1)
-    let responseWindowID = try #require(viewModel.hermesResponseWindowStates.last?.id)
+    viewModel.beeper.showBeeperResponse(m1)
+    let responseWindowID = try #require(viewModel.beeper.responseWindowStates.last?.id)
 
     let send = Task {
-      await viewModel.submitBeeperTurn(
+      await viewModel.beeper.submitBeeperTurn(
         turn(),
         responseWindowID: responseWindowID,
         recordHistory: false
       )
     }
     await client.waitUntilSendStarts()
-    viewModel.showBeeperResponses([m2], chatID: m2.chatID)
+    viewModel.beeper.showBeeperResponses([m2], chatID: m2.chatID)
 
-    #expect(viewModel.hermesResponseWindowStates.last?.text == m1.richDisplayText)
-    #expect(viewModel.hermesResponseWindowStates.last?.newerCount == 1)
+    #expect(viewModel.beeper.responseWindowStates.last?.text == m1.richDisplayText)
+    #expect(viewModel.beeper.responseWindowStates.last?.newerCount == 1)
 
     client.succeed()
     await send.value
 
-    let presented = try #require(viewModel.hermesResponseWindowStates.last)
+    let presented = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(presented.id != responseWindowID)
     #expect(presented.text == m2.richDisplayText)
     #expect(presented.beeperChatID == m2.chatID)
@@ -348,22 +442,22 @@ struct BeeperResponseFilterTests {
     defer { restore() }
     let m1 = incoming("m1", at: "2026-07-26T09:00:01Z", text: "M1")
     let m2 = incoming("m2", at: "2026-07-26T09:00:02Z", text: "M2")
-    viewModel.showBeeperResponse(m1)
-    let responseWindowID = try #require(viewModel.hermesResponseWindowStates.last?.id)
-    viewModel.hermesResponseWindowStates = HermesResponseWindowLifecycle.replyRecordingStarted(
-      viewModel.hermesResponseWindowStates,
+    viewModel.beeper.showBeeperResponse(m1)
+    let responseWindowID = try #require(viewModel.beeper.responseWindowStates.last?.id)
+    viewModel.beeper.responseWindowStates = HermesResponseWindowLifecycle.replyRecordingStarted(
+      viewModel.beeper.responseWindowStates,
       sessionID: responseWindowID
     )
 
-    viewModel.showBeeperResponses([m2], chatID: m2.chatID)
+    viewModel.beeper.showBeeperResponses([m2], chatID: m2.chatID)
 
-    let recording = try #require(viewModel.hermesResponseWindowStates.last)
+    let recording = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(recording.text == m1.richDisplayText)
     #expect(recording.isRecordingReply)
     #expect(recording.newerCount == 1)
 
     let send = Task {
-      await viewModel.submitBeeperTurn(
+      await viewModel.beeper.submitBeeperTurn(
         turn(),
         responseWindowID: responseWindowID,
         recordHistory: false
@@ -371,7 +465,7 @@ struct BeeperResponseFilterTests {
     }
     await client.waitUntilSendStarts()
 
-    let sending = try #require(viewModel.hermesResponseWindowStates.last)
+    let sending = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(sending.text == m1.richDisplayText)
     #expect(!sending.isRecordingReply)
     #expect(sending.isSendingReply)
@@ -380,7 +474,7 @@ struct BeeperResponseFilterTests {
     client.succeed()
     await send.value
 
-    let presented = try #require(viewModel.hermesResponseWindowStates.last)
+    let presented = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(presented.id != responseWindowID)
     #expect(presented.text == m2.richDisplayText)
   }
@@ -395,30 +489,30 @@ struct BeeperResponseFilterTests {
     defer { restore() }
     let m1 = incoming("m1", at: "2026-07-26T09:00:01Z", text: "M1")
     let m2 = incoming("m2", at: "2026-07-26T09:00:02Z", text: "M2")
-    viewModel.showBeeperResponse(m1)
-    let responseWindowID = try #require(viewModel.hermesResponseWindowStates.last?.id)
-    viewModel.beginBeeperReplyRecordingLock()
-    #expect(viewModel.hermesResponseWindowStates.last?.isRecordingReply == true)
+    viewModel.beeper.showBeeperResponse(m1)
+    let responseWindowID = try #require(viewModel.beeper.responseWindowStates.last?.id)
+    viewModel.beeper.beginBeeperReplyRecordingLock()
+    #expect(viewModel.beeper.responseWindowStates.last?.isRecordingReply == true)
 
-    viewModel.muteBeeperResponse(sessionID: responseWindowID, duration: .oneHour)
+    viewModel.beeper.muteBeeperResponse(sessionID: responseWindowID, duration: .oneHour)
 
-    let afterMute = try #require(viewModel.hermesResponseWindowStates.last)
+    let afterMute = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(afterMute.id == responseWindowID)  // panel Dane is speaking to did not disappear
     #expect(afterMute.isRecordingReply)
-    #expect(viewModel.beeperChats.first?.mutedUntil == nil)  // chat not muted either
+    #expect(viewModel.beeper.chats.first?.mutedUntil == nil)  // chat not muted either
 
-    viewModel.showBeeperResponses([m2], chatID: m2.chatID)
+    viewModel.beeper.showBeeperResponses([m2], chatID: m2.chatID)
 
-    let recording = try #require(viewModel.hermesResponseWindowStates.last)
+    let recording = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(recording.text == m1.richDisplayText)
     #expect(recording.newerCount == 1)
 
     let send = Task {
-      await viewModel.submitBeeperTurn(turn(), recordHistory: false)
+      await viewModel.beeper.submitBeeperTurn(turn(), recordHistory: false)
     }
     await client.waitUntilSendStarts()
 
-    let sending = try #require(viewModel.hermesResponseWindowStates.last)
+    let sending = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(sending.text == m1.richDisplayText)
     #expect(!sending.isRecordingReply)
     #expect(sending.isSendingReply)
@@ -427,7 +521,7 @@ struct BeeperResponseFilterTests {
     client.succeed()
     await send.value
 
-    let presented = try #require(viewModel.hermesResponseWindowStates.last)
+    let presented = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(presented.id != responseWindowID)
     #expect(presented.text == m2.richDisplayText)
     #expect(presented.beeperChatID == m2.chatID)
@@ -444,29 +538,29 @@ struct BeeperResponseFilterTests {
     defer { restore() }
     let m1 = incoming("m1", at: "2026-07-26T09:00:01Z", text: "M1")
     let m2 = incoming("m2", at: "2026-07-26T09:00:02Z", text: "M2")
-    viewModel.showBeeperResponse(m1)
-    let responseWindowID = try #require(viewModel.hermesResponseWindowStates.last?.id)
-    viewModel.beginBeeperReplyRecordingLock()
-    #expect(viewModel.hermesResponseWindowStates.last?.isRecordingReply == true)
+    viewModel.beeper.showBeeperResponse(m1)
+    let responseWindowID = try #require(viewModel.beeper.responseWindowStates.last?.id)
+    viewModel.beeper.beginBeeperReplyRecordingLock()
+    #expect(viewModel.beeper.responseWindowStates.last?.isRecordingReply == true)
 
-    viewModel.dismissHermesResponse(sessionID: responseWindowID)
+    viewModel.beeper.dismissHermesResponse(sessionID: responseWindowID)
 
-    let afterClose = try #require(viewModel.hermesResponseWindowStates.last)
+    let afterClose = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(afterClose.id == responseWindowID)  // panel Dane is speaking to did not disappear
     #expect(afterClose.isRecordingReply)
 
-    viewModel.showBeeperResponses([m2], chatID: m2.chatID)
+    viewModel.beeper.showBeeperResponses([m2], chatID: m2.chatID)
 
-    let recording = try #require(viewModel.hermesResponseWindowStates.last)
+    let recording = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(recording.text == m1.richDisplayText)
     #expect(recording.newerCount == 1)
 
     let send = Task {
-      await viewModel.submitBeeperTurn(turn(), recordHistory: false)
+      await viewModel.beeper.submitBeeperTurn(turn(), recordHistory: false)
     }
     await client.waitUntilSendStarts()
 
-    let sending = try #require(viewModel.hermesResponseWindowStates.last)
+    let sending = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(sending.text == m1.richDisplayText)
     #expect(!sending.isRecordingReply)
     #expect(sending.isSendingReply)
@@ -475,7 +569,7 @@ struct BeeperResponseFilterTests {
     client.succeed()
     await send.value
 
-    let presented = try #require(viewModel.hermesResponseWindowStates.last)
+    let presented = try #require(viewModel.beeper.responseWindowStates.last)
     #expect(presented.id != responseWindowID)
     #expect(presented.text == m2.richDisplayText)
     #expect(presented.beeperChatID == m2.chatID)
@@ -493,13 +587,13 @@ struct BeeperResponseFilterTests {
     defer { restore() }
     let m1 = incoming("m1", at: "2026-07-26T09:00:01Z", text: "M1")
     let m2 = incoming("m2", at: "2026-07-26T09:00:02Z", text: "M2")
-    viewModel.showBeeperResponse(m1)
-    let responseWindowID = try #require(viewModel.hermesResponseWindowStates.last?.id)
-    let beforeArrival = viewModel.hermesResponseWindowStates
+    viewModel.beeper.showBeeperResponse(m1)
+    let responseWindowID = try #require(viewModel.beeper.responseWindowStates.last?.id)
+    let beforeArrival = viewModel.beeper.responseWindowStates
 
-    viewModel.showBeeperResponses([m2], chatID: m2.chatID)
+    viewModel.beeper.showBeeperResponses([m2], chatID: m2.chatID)
 
-    let afterArrival = viewModel.hermesResponseWindowStates
+    let afterArrival = viewModel.beeper.responseWindowStates
     #expect(afterArrival.count == 1)  // no second panel for the same chat
     let folded = try #require(afterArrival.last)
     #expect(folded.id == responseWindowID)  // the same session, restored rather than replaced
@@ -516,9 +610,9 @@ struct BeeperResponseFilterTests {
     // Production order: the arrival lands first, Dane hits Voice Reply on the restored panel
     // second. The lock is what `submitBeeperTurn` resolves its target from, so it has to be taken
     // here rather than passing `responseWindowID` — that is the whole point of the assertion.
-    viewModel.beginBeeperReplyRecordingLock()
+    viewModel.beeper.beginBeeperReplyRecordingLock()
     let send = Task {
-      await viewModel.submitBeeperTurn(turn(), recordHistory: false)
+      await viewModel.beeper.submitBeeperTurn(turn(), recordHistory: false)
     }
     await client.waitUntilSendStarts()
     #expect(client.capturedReplyToMessageID() == m2.id)
@@ -533,29 +627,29 @@ struct BeeperResponseFilterTests {
     defer { restore() }
     let m1 = incoming("m1", at: "2026-07-26T09:00:01Z", text: "M1")
     let m2 = incoming("m2", at: "2026-07-26T09:00:02Z", text: "M2")
-    viewModel.showBeeperResponse(m1)
-    let responseWindowID = try #require(viewModel.hermesResponseWindowStates.last?.id)
+    viewModel.beeper.showBeeperResponse(m1)
+    let responseWindowID = try #require(viewModel.beeper.responseWindowStates.last?.id)
 
     let send = Task {
-      await viewModel.submitBeeperTurn(
+      await viewModel.beeper.submitBeeperTurn(
         turn(),
         responseWindowID: responseWindowID,
         recordHistory: false
       )
     }
     await client.waitUntilSendStarts()
-    viewModel.muteBeeperResponse(
+    viewModel.beeper.muteBeeperResponse(
       sessionID: responseWindowID,
       duration: .oneHour
     )
-    viewModel.showBeeperResponses([m2], chatID: m2.chatID)
+    viewModel.beeper.showBeeperResponses([m2], chatID: m2.chatID)
     client.succeed()
     await send.value
 
-    #expect(viewModel.hermesResponseWindowStates.isEmpty)
+    #expect(viewModel.beeper.responseWindowStates.isEmpty)
     // Mute is a drop, not a hold: unmuting brings nothing back.
-    viewModel.unmuteBeeperChat(chatID: m2.chatID)
-    #expect(viewModel.hermesResponseWindowStates.isEmpty)
+    viewModel.beeper.unmuteBeeperChat(chatID: m2.chatID)
+    #expect(viewModel.beeper.responseWindowStates.isEmpty)
   }
 
   @Test func responseWindowSourceIsExplicitAndCarriesChatID() {
@@ -577,7 +671,7 @@ struct BeeperResponseFilterTests {
       incoming("c", at: "2026-07-26T09:00:09Z"),
       incoming("a", at: "2026-07-26T09:00:01Z"),
     ]
-    let candidates = DictationViewModel.beeperPollCandidates(
+    let candidates = BeeperController.beeperPollCandidates(
       page: page,
       seenMessageIDs: [],
       baselineDate: .distantPast,
@@ -593,15 +687,15 @@ struct BeeperResponseFilterTests {
       incoming("b", at: "2026-07-26T09:00:05Z", text: "see you then"),
       incoming("c", at: "2026-07-26T09:00:09Z", text: "ok"),  // newest, filtered
     ]
-    let surviving = DictationViewModel.unfilteredBeeperCandidates(burst, keywords: "ok")
+    let surviving = BeeperController.unfilteredBeeperCandidates(burst, keywords: "ok")
     #expect(surviving.last?.id == "b")  // newest survivor, not nothing at all
     // The drop log counts survivors, so a filtered message is never reported as pending.
     #expect(surviving.count - 1 == 1)
 
     // Every candidate filtered still suppresses, as the filter intends.
-    #expect(DictationViewModel.unfilteredBeeperCandidates(burst, keywords: "moved, see, ok").isEmpty)
+    #expect(BeeperController.unfilteredBeeperCandidates(burst, keywords: "moved, see, ok").isEmpty)
     // No filter set: unchanged, the newest wins and the whole burst is pending.
-    let unfiltered = DictationViewModel.unfilteredBeeperCandidates(burst, keywords: "")
+    let unfiltered = BeeperController.unfilteredBeeperCandidates(burst, keywords: "")
     #expect(unfiltered.last?.id == "c")
     #expect(unfiltered.count - 1 == 2)
   }
@@ -615,7 +709,7 @@ struct BeeperResponseFilterTests {
       BeeperMessage(id: "mine", chatID: "chat1", timestampString: "2026-07-26T09:00:07Z",
                     text: "sent by me", type: "TEXT", isSender: true),
     ]
-    let candidates = DictationViewModel.beeperPollCandidates(
+    let candidates = BeeperController.beeperPollCandidates(
       page: page,
       seenMessageIDs: ["seen"],
       baselineDate: baseline,
@@ -632,6 +726,6 @@ struct BeeperResponseFilterTests {
       BeeperChatEntry(chatID: "chat1", alias: "dup"),
     ]
     // Gates monitor spawning: order kept, blanks dropped, chat1 deduped.
-    #expect(DictationViewModel.dedupedChatIDs(chats) == ["chat1", "chat2"])
+    #expect(BeeperController.dedupedChatIDs(chats) == ["chat1", "chat2"])
   }
 }

@@ -3,92 +3,28 @@ import Combine
 import Carbon.HIToolbox
 import AppKit
 import ApplicationServices
+import Observation
 
-/// A monitored Beeper chat: the opaque chat ID plus a human-readable alias so the
-/// user can tell which chat each ID maps to in settings, and whether it's actively
-/// monitored.
-struct BeeperChatEntry: Codable, Identifiable, Equatable {
-    var id = UUID()
-    var chatID: String = ""
-    var alias: String = ""
-    var isEnabled: Bool = true
-    var mutedUntil: Date?
-
-    init(id: UUID = UUID(),
-         chatID: String = "",
-         alias: String = "",
-         isEnabled: Bool = true,
-         mutedUntil: Date? = nil) {
-        self.id = id
-        self.chatID = chatID
-        self.alias = alias
-        self.isEnabled = isEnabled
-        self.mutedUntil = mutedUntil
-    }
-
-    // Decode defensively so chats persisted before a field existed still load
-    // (e.g. entries saved without `isEnabled` default to enabled).
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        chatID = try container.decodeIfPresent(String.self, forKey: .chatID) ?? ""
-        alias = try container.decodeIfPresent(String.self, forKey: .alias) ?? ""
-        isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
-        mutedUntil = try container.decodeIfPresent(Date.self, forKey: .mutedUntil)
-    }
-}
-
-enum BeeperMuteDuration: Equatable {
-    case fifteenMinutes
-    case oneHour
-    case untilMorning
-
-    func deadline(from now: Date, calendar: Calendar = .current) -> Date {
-        switch self {
-        case .fifteenMinutes:
-            return now.addingTimeInterval(15 * 60)
-        case .oneHour:
-            return now.addingTimeInterval(60 * 60)
-        case .untilMorning:
-            let todayMorning = calendar.date(
-                bySettingHour: 7,
-                minute: 0,
-                second: 0,
-                of: now
-            ) ?? now
-            guard todayMorning > now else {
-                return calendar.date(byAdding: .day, value: 1, to: todayMorning) ?? now
-            }
-            return todayMorning
-        }
-    }
-}
-
-struct BeeperResponseAccumulator: Equatable {
-    private(set) var messages: [BeeperMessage]
-
-    var count: Int { messages.count }
-    // Invariant: never empty — `init?` rejects an empty array and `append` only grows it.
-    var latest: BeeperMessage { messages[messages.count - 1] }
-
-    init?(messages: [BeeperMessage]) {
-        guard !messages.isEmpty else { return nil }
-        self.messages = messages
-    }
-
-    mutating func append(_ messages: [BeeperMessage]) {
-        self.messages.append(contentsOf: messages)
-    }
-}
-
+/// SwiftUI views read this through Observation, so each re-renders only for the properties it
+/// reads. AppKit controllers (menu bar, recording bar, live preview, response panels) cannot, so
+/// the few values they follow are mirrored into Combine subjects (`isRecordingPublisher` and the
+/// like), each sent from the property's `didSet` after the new value is stored.
 @MainActor
-final class DictationViewModel: ObservableObject {
+@Observable
+final class DictationViewModel {
     let meetingCoordinator = MeetingCoordinator()
+    /// The experimental Beeper integration: its settings, response monitor and reply panels.
+    let beeper: BeeperController
 
-    @Published var status: String = "Idle"
-    @Published var settingsNotice: String?
-    @Published var isRecording: Bool = false {
+    var status: String = "Idle" {
+        didSet { statusSubject.send(status) }
+    }
+    @ObservationIgnored private lazy var statusSubject = CurrentValueSubject<String, Never>(status)
+    var statusPublisher: AnyPublisher<String, Never> { statusSubject.eraseToAnyPublisher() }
+    var settingsNotice: String?
+    var isRecording: Bool = false {
         didSet {
+            isRecordingSubject.send(isRecording)
             refreshEscapeMonitor()
             // Chimes for recording start/stop. The start chime waits until the mic is really
             // delivering audio (`AudioRecorder.onFirstAudio`); recording itself never waits.
@@ -107,9 +43,12 @@ final class DictationViewModel: ObservableObject {
             }
         }
     }
-    private var startChimePending = false
+    @ObservationIgnored private lazy var isRecordingSubject =
+        CurrentValueSubject<Bool, Never>(isRecording)
+    var isRecordingPublisher: AnyPublisher<Bool, Never> { isRecordingSubject.eraseToAnyPublisher() }
+    @ObservationIgnored private var startChimePending = false
     /// The dictation recorder; its first-audio state belongs to the capture in progress.
-    private var dictationRecorder: AudioRecorder?
+    @ObservationIgnored private var dictationRecorder: AudioRecorder?
 
     /// The recorder heard real audio: play the start chime if this recording is waiting for it.
     /// When the state catches up later, `isRecording` reads the recorder instead; audio arriving
@@ -130,16 +69,16 @@ final class DictationViewModel: ObservableObject {
         guard !toggleInFlight else { captureLostDuringToggle = true; return }
         toggle()
     }
-    private var captureLostDuringToggle = false
-    /// Live input level (~30 Hz while recording). Deliberately not `@Published`: a published
-    /// level fired `objectWillChange` 30 times a second and re-rendered every view observing the
-    /// view model. The recording bar subscribes to `audioLevelPublisher` instead.
+    @ObservationIgnored private var captureLostDuringToggle = false
+    /// Live input level (~30 Hz while recording). Deliberately not observed: an observed level
+    /// would invalidate every view reading it 30 times a second. The recording bar subscribes to
+    /// `audioLevelPublisher` instead.
     private let audioLevelSubject = CurrentValueSubject<Float, Never>(0)
     var audioLevel: Float { audioLevelSubject.value }
     var audioLevelPublisher: AnyPublisher<Float, Never> { audioLevelSubject.eraseToAnyPublisher() }
     func setAudioLevel(_ level: Float) { audioLevelSubject.send(level) }
     /// Live transcript preview for streaming engines (Soniox, xAI, Parakeet Live). Not
-    /// `@Published` for the same reason as `audioLevel`; `StreamingTranscriptOverlay` subscribes
+    /// observed, for the same reason as `audioLevel`; `StreamingTranscriptOverlay` subscribes
     /// to `sonioxPreviewTextPublisher` itself, so it updates with the main window closed.
     private let sonioxPreviewTextSubject = CurrentValueSubject<String, Never>("")
     var sonioxPreviewText: String { sonioxPreviewTextSubject.value }
@@ -148,16 +87,30 @@ final class DictationViewModel: ObservableObject {
     }
     func setSonioxPreviewText(_ text: String) { sonioxPreviewTextSubject.send(text) }
     /// Whether the current dictation captured a Parakeet Unified Live session (controller's capture).
-    @Published var parakeetLiveActive = false
+    var parakeetLiveActive = false {
+        didSet { parakeetLiveActiveSubject.send(parakeetLiveActive) }
+    }
+    @ObservationIgnored private lazy var parakeetLiveActiveSubject =
+        CurrentValueSubject<Bool, Never>(parakeetLiveActive)
+    var parakeetLiveActivePublisher: AnyPublisher<Bool, Never> {
+        parakeetLiveActiveSubject.eraseToAnyPublisher()
+    }
     /// Last user-facing dictation failure. The live preview overlay hides on stop, so without
     /// this a dead stream or failed recovery would be indistinguishable from silence.
-    @Published var dictationError: String?
+    var dictationError: String? {
+        didSet { dictationErrorSubject.send(dictationError) }
+    }
+    @ObservationIgnored private lazy var dictationErrorSubject =
+        CurrentValueSubject<String?, Never>(dictationError)
+    var dictationErrorPublisher: AnyPublisher<String?, Never> {
+        dictationErrorSubject.eraseToAnyPublisher()
+    }
     /// Fires when a recording is cancelled (the bar's Cancel button or Escape), so the
     /// recording bar can show the cancel rather than a finished dictation.
     let dictationCancelled = PassthroughSubject<Void, Never>()
     /// Fires when a dictation's text was pasted, so the recording bar can show its tick.
     let dictationInserted = PassthroughSubject<Void, Never>()
-    @Published var audioInputSelection: AudioInputSelection = AudioInputSelection.load() {
+    var audioInputSelection: AudioInputSelection = AudioInputSelection.load() {
         didSet {
             guard audioInputSelection != oldValue else { return }
             audioInputSelection.persist()
@@ -165,7 +118,7 @@ final class DictationViewModel: ObservableObject {
     }
 
     // Prompts
-    @Published var prompts: [PromptConfiguration] = [] {
+    var prompts: [PromptConfiguration] = [] {
         didSet {
             if isInitializing { return }
             Task { @MainActor [weak self] in
@@ -174,7 +127,7 @@ final class DictationViewModel: ObservableObject {
             }
         }
     }
-    @Published var selectedPromptID: UUID? {
+    var selectedPromptID: UUID? {
         didSet {
             if isInitializing { return }
             Task { @MainActor [weak self] in
@@ -182,7 +135,7 @@ final class DictationViewModel: ObservableObject {
             }
         }
     }
-    @Published var systemPrompt: String = "" {
+    var systemPrompt: String = "" {
         didSet {
             if isInitializing { return }
             Task { @MainActor [weak self] in
@@ -191,7 +144,7 @@ final class DictationViewModel: ObservableObject {
             }
         }
     }
-    @Published var userPrompt: String = "" {
+    var userPrompt: String = "" {
         didSet {
             if isInitializing { return }
             Task { @MainActor [weak self] in
@@ -202,7 +155,7 @@ final class DictationViewModel: ObservableObject {
     }
 
 
-    @Published private var simpleDictationSettings: SimplePromptSettings = DictationViewModel.loadSimpleSettings(for: .dictation) {
+    private var simpleDictationSettings: SimplePromptSettings = DictationViewModel.loadSimpleSettings(for: .dictation) {
         didSet {
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -210,7 +163,7 @@ final class DictationViewModel: ObservableObject {
             }
         }
     }
-    @Published private var simpleCommandSettings: SimplePromptSettings = DictationViewModel.loadSimpleSettings(for: .command) {
+    private var simpleCommandSettings: SimplePromptSettings = DictationViewModel.loadSimpleSettings(for: .command) {
         didSet {
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -218,7 +171,7 @@ final class DictationViewModel: ObservableObject {
             }
         }
     }
-    @Published var simpleSelectedModel: String = DictationViewModel.loadSimpleSelectedModel() {
+    var simpleSelectedModel: String = DictationViewModel.loadSimpleSelectedModel() {
         didSet {
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -226,22 +179,22 @@ final class DictationViewModel: ObservableObject {
             }
         }
     }
-    @Published var simpleCustomModels: [String] = DictationViewModel.loadSimpleCustomModels() {
+    var simpleCustomModels: [String] = DictationViewModel.loadSimpleCustomModels() {
         didSet {
             Task { @MainActor [weak self] in
                 self?.persistSimpleCustomModels()
             }
         }
     }
-    @Published var customDictationPromptTemplates: [SimplePromptTemplate] = DictationViewModel.loadCustomDictationPromptTemplates() {
+    var customDictationPromptTemplates: [SimplePromptTemplate] = DictationViewModel.loadCustomDictationPromptTemplates() {
         didSet {
             Task { @MainActor [weak self] in
                 self?.persistCustomDictationPromptTemplates()
             }
         }
     }
-    @Published var selectedDictationPromptTemplateID: UUID?
-    @Published var simpleLLMEnabled: Bool = DictationViewModel.loadSimpleLLMEnabled() {
+    var selectedDictationPromptTemplateID: UUID?
+    var simpleLLMEnabled: Bool = DictationViewModel.loadSimpleLLMEnabled() {
         didSet {
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -249,15 +202,21 @@ final class DictationViewModel: ObservableObject {
             }
         }
     }
-    @Published var simpleVoiceEngine: SimpleVoiceEngine = DictationViewModel.loadSimpleVoiceEngine() {
+    var simpleVoiceEngine: SimpleVoiceEngine = DictationViewModel.loadSimpleVoiceEngine() {
         didSet {
+            simpleVoiceEngineSubject.send(simpleVoiceEngine)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.simpleVoiceEngineDidChange(oldValue: oldValue)
             }
         }
     }
-    @Published var simpleSidebarSelection: SimpleSidebarItem = DictationViewModel.loadSimpleSidebarSelection() {
+    @ObservationIgnored private lazy var simpleVoiceEngineSubject =
+        CurrentValueSubject<SimpleVoiceEngine, Never>(simpleVoiceEngine)
+    var simpleVoiceEnginePublisher: AnyPublisher<SimpleVoiceEngine, Never> {
+        simpleVoiceEngineSubject.eraseToAnyPublisher()
+    }
+    var simpleSidebarSelection: SimpleSidebarItem = DictationViewModel.loadSimpleSidebarSelection() {
         didSet {
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -273,18 +232,19 @@ final class DictationViewModel: ObservableObject {
     }
 
     // Transcription + LLM preferences
-    @Published var transcriptionModel: String = AppConfig.defaults.string(forKey: "transcription.model") ?? AppConfig.defaultTranscriptionModel {
+    var transcriptionModel: String = AppConfig.defaults.string(forKey: "transcription.model") ?? AppConfig.defaultTranscriptionModel {
         didSet { persistAndUpdate(transcriptionModel, forKey: "transcription.model") }
     }
     // Groq Whisper options
-    @Published var transcriptionLanguage: String = AppConfig.defaults.string(forKey: "transcription.language") ?? "en" {
+    var transcriptionLanguage: String = AppConfig.defaults.string(forKey: "transcription.language") ?? "en" {
         didSet {
             AppConfig.defaults.set(transcriptionLanguage, forKey: "transcription.language")
             updateProviders()
         }
     }
-    @Published var openRouterTranscriptionModel: String = DictationViewModel.loadOpenRouterTranscriptionModel() {
+    var openRouterTranscriptionModel: String = DictationViewModel.loadOpenRouterTranscriptionModel() {
         didSet {
+            openRouterTranscriptionModelSubject.send(openRouterTranscriptionModel)
             let final = OpenRouterVoiceModel.upgraded(openRouterTranscriptionModel)
             if final != openRouterTranscriptionModel {
                 openRouterTranscriptionModel = final
@@ -299,14 +259,19 @@ final class DictationViewModel: ObservableObject {
             transcriptionProviderCache.removeValue(forKey: final)
         }
     }
+    @ObservationIgnored private lazy var openRouterTranscriptionModelSubject =
+        CurrentValueSubject<String, Never>(openRouterTranscriptionModel)
+    var openRouterTranscriptionModelPublisher: AnyPublisher<String, Never> {
+        openRouterTranscriptionModelSubject.eraseToAnyPublisher()
+    }
 
-    @Published var llmEnabled: Bool = AppConfig.defaults.object(forKey: "llm.enabled") as? Bool ?? true {
+    var llmEnabled: Bool = AppConfig.defaults.object(forKey: "llm.enabled") as? Bool ?? true {
         didSet { persistAndUpdate(llmEnabled, forKey: "llm.enabled") }
     }
-    @Published var screenContextEnabled: Bool = AppConfig.defaults.object(forKey: "screenContext.enabled") as? Bool ?? true {
+    var screenContextEnabled: Bool = AppConfig.defaults.object(forKey: "screenContext.enabled") as? Bool ?? true {
         didSet { persistAndUpdate(screenContextEnabled, forKey: "screenContext.enabled") }
     }
-    @Published var screenContextCaptureMode: ScreenContextCaptureMode = {
+    var screenContextCaptureMode: ScreenContextCaptureMode = {
         if let raw = AppConfig.defaults.string(forKey: "screenContext.captureMode"),
            let mode = ScreenContextCaptureMode(rawValue: raw) {
             return mode
@@ -315,191 +280,42 @@ final class DictationViewModel: ObservableObject {
     }() {
         didSet { persistAndUpdate(screenContextCaptureMode.rawValue, forKey: "screenContext.captureMode") }
     }
-    @Published var clipboardContextEnabled: Bool = AppConfig.defaults.object(forKey: "clipboardContext.enabled") as? Bool ?? true {
+    var clipboardContextEnabled: Bool = AppConfig.defaults.object(forKey: "clipboardContext.enabled") as? Bool ?? true {
         didSet { persistAndUpdate(clipboardContextEnabled, forKey: "clipboardContext.enabled") }
     }
 
-    @Published var llmModel: String = DictationViewModel.loadLLMModel() {
+    var llmModel: String = DictationViewModel.loadLLMModel() {
         didSet { persistAndUpdate(llmModel, forKey: "llm.model") }
     }
     // OpenRouter routing preference: "auto", "latency" or "throughput". "auto" is nothing
     // chosen: dictation cleanup then sorts by speed (`OpenRouterLLMProvider.dictationRouting`).
-    @Published var openrouterRouting: String = AppConfig.defaults.string(forKey: "llm.openrouter.routing") ?? "auto" {
+    var openrouterRouting: String = AppConfig.defaults.string(forKey: "llm.openrouter.routing") ?? "auto" {
         didSet { persistAndUpdate(openrouterRouting, forKey: "llm.openrouter.routing") }
     }
-    @Published var openrouterReasoning: OpenRouterReasoningMode = {
+    var openrouterReasoning: OpenRouterReasoningMode = {
         let raw = AppConfig.defaults.string(forKey: "llm.openrouter.reasoning") ?? OpenRouterReasoningMode.omit.rawValue
         return OpenRouterReasoningMode(rawValue: raw) ?? .omit
     }() {
         didSet { persistAndUpdate(openrouterReasoning.rawValue, forKey: "llm.openrouter.reasoning") }
     }
-    @Published var llmTemperature: Double = AppConfig.defaults.object(forKey: "llm.temperature") as? Double ?? 0.2 {
+    var llmTemperature: Double = AppConfig.defaults.object(forKey: "llm.temperature") as? Double ?? 0.2 {
         didSet {
             AppConfig.defaults.set(llmTemperature, forKey: "llm.temperature")
             updateProviders()
         }
     }
-    @Published var favoriteOpenRouterModels: [FavoriteOpenRouterModel] = DictationViewModel.loadFavoriteOpenRouterModels() {
+    var favoriteOpenRouterModels: [FavoriteOpenRouterModel] = DictationViewModel.loadFavoriteOpenRouterModels() {
         didSet { persistFavoriteOpenRouterModels() }
     }
 
-    @Published var hermesResponseWindowStates: [HermesResponseWindowState] = []
-    @Published var beeperEnabled: Bool = AppConfig.defaults.object(forKey: "beeper.enabled") as? Bool ?? false {
-        didSet {
-            AppConfig.defaults.set(beeperEnabled, forKey: "beeper.enabled")
-            refreshPromptHotkeys()
-            updateClipboardMonitorEnabled()
-            refreshBeeperResponseMonitor()
-        }
-    }
-    @Published var beeperBaseURLString: String = AppConfig.defaults.string(forKey: "beeper.api.baseURL") ?? AppConfig.defaultBeeperBaseURLString {
-        didSet {
-            AppConfig.defaults.set(beeperBaseURLString, forKey: "beeper.api.baseURL")
-            refreshBeeperResponseMonitor()
-        }
-    }
-    @Published var beeperChats: [BeeperChatEntry] = DictationViewModel.loadBeeperChats() {
-        didSet {
-            DictationViewModel.saveBeeperChats(beeperChats)
-            // Only disrupt live monitors when the actual chat IDs change, not when
-            // the user is just editing an alias label.
-            if Self.dedupedChatIDs(beeperChats) != Self.dedupedChatIDs(oldValue) {
-                refreshBeeperResponseMonitor()
-            }
-        }
-    }
-    /// Base font size (pt) for response-window content. Drives the markdown and
-    /// HTML renderers via `HermesMarkdownContent.baseFontSize`.
-    @Published var responseWindowFontSize: Double =
-        (AppConfig.defaults.object(forKey: AppConfig.responseWindowFontSizeKey) as? Double)
-        ?? Double(NSFont.systemFontSize) {
-        didSet {
-            AppConfig.defaults.set(responseWindowFontSize, forKey: AppConfig.responseWindowFontSizeKey)
-            // The renderer reads this on each render; new/reopened windows pick it up.
-            HermesMarkdownContent.baseFontSize = CGFloat(responseWindowFontSize)
-        }
-    }
-    /// Comma/newline-separated terms; an incoming Beeper reply containing any of them
-    /// (e.g. tool-call indicators like "running" or "bash") is suppressed instead of
-    /// popping a response window, so only the final message surfaces.
-    @Published var beeperResponseFilterKeywords: String =
-        AppConfig.defaults.string(forKey: "beeper.response.filterKeywords") ?? "" {
-        didSet {
-            AppConfig.defaults.set(beeperResponseFilterKeywords, forKey: "beeper.response.filterKeywords")
-        }
-    }
-    @Published var beeperSelection: HotkeyManager.Selection? = DictationViewModel.loadBeeperSelection() {
-        didSet {
-            persistBeeperSelection()
-            refreshPromptHotkeys()
-        }
-    }
-    @Published var beeperPostProcessingEnabled: Bool = {
-        let key = SimpleDefaultsKey.beeperPostProcessingEnabled
-        return AppConfig.defaults.object(forKey: key) as? Bool ?? true
-    }() {
-        didSet {
-            AppConfig.defaults.set(
-                beeperPostProcessingEnabled,
-                forKey: SimpleDefaultsKey.beeperPostProcessingEnabled
-            )
-        }
-    }
-    @Published var beeperClipboardContextEnabled: Bool = {
-        let key = SimpleDefaultsKey.beeperClipboardContextEnabled
-        return AppConfig.defaults.object(forKey: key) as? Bool ?? true
-    }() {
-        didSet {
-            AppConfig.defaults.set(
-                beeperClipboardContextEnabled,
-                forKey: SimpleDefaultsKey.beeperClipboardContextEnabled
-            )
-            updateClipboardMonitorEnabled()
-        }
-    }
-    @Published var beeperClipboardTimeoutSeconds: Double = {
-        let key = SimpleDefaultsKey.beeperClipboardTimeoutSeconds
-        let value = AppConfig.defaults.object(forKey: key) as? Double
-            ?? HermesClipboardContextPolicy.defaultRetentionWindow
-        return HermesClipboardContextPolicy.clampedRetentionWindow(value)
-    }() {
-        didSet {
-            let clamped = HermesClipboardContextPolicy.clampedRetentionWindow(
-                beeperClipboardTimeoutSeconds
-            )
-            if clamped != beeperClipboardTimeoutSeconds {
-                beeperClipboardTimeoutSeconds = clamped
-                return
-            }
-            AppConfig.defaults.set(clamped, forKey: SimpleDefaultsKey.beeperClipboardTimeoutSeconds)
-        }
-    }
-    @Published var beeperResponseMonitoringEnabled: Bool = {
-        let key = SimpleDefaultsKey.beeperResponseMonitoringEnabled
-        return AppConfig.defaults.object(forKey: key) as? Bool ?? true
-    }() {
-        didSet {
-            AppConfig.defaults.set(
-                beeperResponseMonitoringEnabled,
-                forKey: SimpleDefaultsKey.beeperResponseMonitoringEnabled
-            )
-            refreshBeeperResponseMonitor()
-        }
-    }
-    /// When on, suppress the Beeper response window if Telegram or Beeper is the
-    /// frontmost app (you're likely already reading the reply in that chat app).
-    @Published var beeperSuppressWhenChatAppFrontmost: Bool = {
-        let key = SimpleDefaultsKey.beeperSuppressWhenChatAppFrontmost
-        return AppConfig.defaults.object(forKey: key) as? Bool ?? false
-    }() {
-        didSet {
-            AppConfig.defaults.set(
-                beeperSuppressWhenChatAppFrontmost,
-                forKey: SimpleDefaultsKey.beeperSuppressWhenChatAppFrontmost
-            )
-        }
-    }
-    @Published var beeperResponsePollingIntervalSeconds: Double = {
-        let key = SimpleDefaultsKey.beeperResponsePollingIntervalSeconds
-        let stored = AppConfig.defaults.object(forKey: key) as? Double ?? 10
-        return DictationViewModel.clampedBeeperPollingInterval(stored)
-    }() {
-        didSet {
-            let clamped = Self.clampedBeeperPollingInterval(
-                beeperResponsePollingIntervalSeconds
-            )
-            if clamped != beeperResponsePollingIntervalSeconds {
-                beeperResponsePollingIntervalSeconds = clamped
-                return
-            }
-            AppConfig.defaults.set(
-                clamped,
-                forKey: SimpleDefaultsKey.beeperResponsePollingIntervalSeconds
-            )
-            refreshBeeperResponseMonitor()
-        }
-    }
-    @Published var beeperConnectionStatus: String?
-    @Published var beeperConnectionSucceeded: Bool?
-    @Published var beeperIsSending: Bool = false {
-        didSet { if beeperIsSending != oldValue { applyControllerStatus(controllerStatus) } }
-    }
-    @Published var beeperIsAwaitingResponse: Bool = false {
-        didSet {
-            if beeperIsAwaitingResponse != oldValue { applyControllerStatus(controllerStatus) }
-        }
-    }
-    @Published var beeperLastSentText: String = ""
-    @Published var beeperLastResponseText: String = ""
-    @Published var beeperLastResponseSender: String = ""
 
     // Networking
-    @Published var transcriptionTimeoutSeconds: Double = {
+    var transcriptionTimeoutSeconds: Double = {
         let v = AppConfig.defaults.object(forKey: "transcription.timeout") as? Double ?? 10
         return max(5, min(120, v))
     }() { didSet { AppConfig.defaults.set(transcriptionTimeoutSeconds, forKey: "transcription.timeout"); updateProviders() } }
     // Audio
-    @Published var chimeVolume: Double = Double(SoundFeedback.currentVolumeScale()) {
+    var chimeVolume: Double = Double(SoundFeedback.currentVolumeScale()) {
         didSet {
             // Ensure value is in valid range and update SoundFeedback immediately
             let clamped = max(0.0, min(1.0, chimeVolume))
@@ -512,46 +328,46 @@ final class DictationViewModel: ObservableObject {
             }
         }
     }
-    @Published var autoMuteEnabled: Bool = AppConfig.defaults.object(forKey: "recording.autoMute.enabled") as? Bool ?? false {
+    var autoMuteEnabled: Bool = AppConfig.defaults.object(forKey: "recording.autoMute.enabled") as? Bool ?? false {
         didSet {
             AppConfig.defaults.set(autoMuteEnabled, forKey: "recording.autoMute.enabled")
         }
     }
 
     // Vocabulary
-    @Published var vocabCustom: String = AppConfig.defaults.string(forKey: "vocab.custom") ?? "" {
+    var vocabCustom: String = AppConfig.defaults.string(forKey: "vocab.custom") ?? "" {
         didSet { persistAndUpdate(vocabCustom, forKey: "vocab.custom") }
     }
-    @Published var vocabSpelling: String = AppConfig.defaults.string(forKey: "vocab.spelling") ?? "" {
+    var vocabSpelling: String = AppConfig.defaults.string(forKey: "vocab.spelling") ?? "" {
         didSet { persistAndUpdate(vocabSpelling, forKey: "vocab.spelling") }
     }
 
     /// True until the end of `init`: property side effects (defaults writes, provider rebuilds,
     /// deferred prompt hops) are skipped and done once when it ends.
-    private(set) var isInitializing: Bool = true
-    private var isApplyingSimplePrompts: Bool = false
-    private var isApplyingSyncedSettings: Bool = false
-    private var isUpdatingSimpleSidebar: Bool = false
-    private var suppressSimpleSidebarSync: Bool = false
+    @ObservationIgnored private(set) var isInitializing: Bool = true
+    @ObservationIgnored private var isApplyingSimplePrompts: Bool = false
+    @ObservationIgnored private var isApplyingSyncedSettings: Bool = false
+    @ObservationIgnored private var isUpdatingSimpleSidebar: Bool = false
+    @ObservationIgnored private var suppressSimpleSidebarSync: Bool = false
     /// When the optimistic recording UI started; a non-recording controller state within
     /// `recordingStartGraceInterval` of it does not clear `isRecording` yet.
-    private var recordingStartTimestamp: Date? = nil {
+    @ObservationIgnored private var recordingStartTimestamp: Date? = nil {
         didSet { if recordingStartTimestamp == nil { cancelStatusGraceRecheck() } }
     }
-    private var recordingStartInProgress: Bool = false {
+    @ObservationIgnored private var recordingStartInProgress: Bool = false {
         // A status held back while starting is applied as soon as startup ends.
         didSet { if oldValue, !recordingStartInProgress { scheduleControllerStatusRecheck() } }
     }
-    private var recordingStopInProgress: Bool = false
+    @ObservationIgnored private var recordingStopInProgress: Bool = false
     /// Grace after an optimistic start during which a non-recording controller state is held.
-    var recordingStartGraceInterval: TimeInterval = 1.5
+    @ObservationIgnored var recordingStartGraceInterval: TimeInterval = 1.5
     /// One-shot re-apply of the controller status once the start grace window ends.
-    private var statusGraceRecheckTask: Task<Void, Never>?
+    @ObservationIgnored private var statusGraceRecheckTask: Task<Void, Never>?
     /// Follows the controller's state changes and pastes as they happen.
-    private var controllerEvents: Task<Void, Never>?
+    @ObservationIgnored private var controllerEvents: Task<Void, Never>?
     /// The controller state last pushed, as the status text the UI shows.
-    private var controllerStatus = "Idle"
-    let history = HistoryStore()
+    @ObservationIgnored private var controllerStatus = "Idle"
+    let history: HistoryStore
     /// iCloud sync of history and meetings (opt-in; inert unless turned on in Settings › General).
     /// Built on first use: at launch only when sync is on, otherwise when Settings shows it.
     var recordSync: RecordSyncService {
@@ -560,7 +376,7 @@ final class DictationViewModel: ObservableObject {
         recordSyncStorage = service
         return service
     }
-    private var recordSyncStorage: RecordSyncService?
+    @ObservationIgnored private var recordSyncStorage: RecordSyncService?
     /// Whether `recordSync` has been built yet.
     var hasBuiltRecordSync: Bool { recordSyncStorage != nil }
 
@@ -572,71 +388,48 @@ final class DictationViewModel: ObservableObject {
         recordSync.start()
     }
     private let promptHotkeyManager = PromptHotkeyManager()
-    private var controller: DictationController!
-    private var isApplyingPromptFromSelection = false
-    private var providerUpdateTask: Task<Void, Never>?
-    private let beeperClient: BeeperAPIClient
-    private var activeBeeperPromptID: UUID?
-    private var beeperResponseMonitorTasks: [Task<Void, Never>] = []
-    private var focusedHermesResponseSessionID: UUID?
-    private var beeperClipboardTask: Task<String?, Never>?
-    private struct BeeperReplyTarget {
-        let chatID: String
-        let messageID: String
-    }
-    /// Per-window reply target: which chat + message a Beeper response window
-    /// replies to (and threads onto) when you reply from it.
-    private var beeperResponseWindowTargets: [UUID: BeeperReplyTarget] = [:]
-    /// Panels whose text composer currently holds a non-empty draft, pushed over from
-    /// `HermesResponseWindowController`. See `hasResponseWindowDraft(sessionID:)`.
-    private var responseWindowDraftSessionIDs: Set<UUID> = []
-    // ponytail: in-memory only; persist messages only if Beeper stops being the canonical inbox.
-    private var beeperResponseAccumulators: [String: BeeperResponseAccumulator] = [:]
-    private var beeperResponseWindowIDForActiveRecording: UUID?
-    private let hermesClipboardMonitor = ClipboardContextMonitor(
-        maximumRetentionWindow: HermesClipboardContextPolicy.maximumRetentionWindow,
-        // Turned on in `init` only when an enabled integration takes clipboard context.
-        startsEnabled: false
-    )
+    @ObservationIgnored private var controller: DictationController!
+    @ObservationIgnored private var isApplyingPromptFromSelection = false
+    @ObservationIgnored private var providerUpdateTask: Task<Void, Never>?
 
     // Debouncing for provider updates
-    private var providerUpdateTimer: Timer?
+    @ObservationIgnored private var providerUpdateTimer: Timer?
     private let providerUpdateDebounceInterval: TimeInterval = 0.5 // 500ms debounce
 
     // Provider cache to avoid unnecessary recreation
-    private var transcriptionProviderCache: [String: TranscriptionProvider] = [:]
+    @ObservationIgnored private var transcriptionProviderCache: [String: TranscriptionProvider] = [:]
     /// The one Parakeet instance dictation uses (every Parakeet model id maps to it): resident
     /// while selected, with padded input.
-    private var dictationParakeet: ParakeetTranscriptionProvider?
-    private var parakeetResidencySelected: Bool?
-    private var parakeetResidencyKind: ParakeetModelKind?
+    @ObservationIgnored private var dictationParakeet: ParakeetTranscriptionProvider?
+    @ObservationIgnored private var parakeetResidencySelected: Bool?
+    @ObservationIgnored private var parakeetResidencyKind: ParakeetModelKind?
     /// The selected Parakeet model the controller's configuration was last built from (nil when
     /// it used another engine or a prompt's explicit model), so a model-only change, here or
     /// from another Mac, refreshes it.
-    private var configuredParakeetKind: ParakeetModelKind?
+    @ObservationIgnored private var configuredParakeetKind: ParakeetModelKind?
     /// The engine whose side effects (`simpleVoiceEngineDidChange`) last ran, so the deferred
     /// `didSet` hop after `selectTranscriptionChoice` handled it synchronously is a no-op.
-    private var handledVoiceEngine: SimpleVoiceEngine?
+    @ObservationIgnored private var handledVoiceEngine: SimpleVoiceEngine?
     /// Download, load and readiness state for the on-device models (Settings → Transcription).
     let modelStatus = TranscriptionModelStatusCenter()
-    private var parakeetResidencyTask: Task<Void, Never>?
-    private var memoryPressureSource: DispatchSourceMemoryPressure?
-    private var parakeetDefaultsObserver: NSObjectProtocol?
+    @ObservationIgnored private var parakeetResidencyTask: Task<Void, Never>?
+    @ObservationIgnored private var memoryPressureSource: DispatchSourceMemoryPressure?
+    @ObservationIgnored private var parakeetDefaultsObserver: NSObjectProtocol?
     /// Main dictation sessions (dictation and command prompt hotkeys, toggle, finish).
-    private var dictationSessions = DictationSessionMachine()
+    @ObservationIgnored private var dictationSessions = DictationSessionMachine()
     /// Keeps the Escape monitor alive after release until the release tail has ended.
-    private var escapeArmedForStop = false
-    private var integrationStopInProgress = false
+    @ObservationIgnored private var escapeArmedForStop = false
+    @ObservationIgnored private var integrationStopInProgress = false
 
     // Global Escape key monitor (enabled only while recording)
-    private var escapeEventMonitor: Any?
+    @ObservationIgnored private var escapeEventMonitor: Any?
     // Global Escape key interceptor using CGEventTap (can suppress the key)
-    private var escapeKeyInterceptor: EscapeKeyInterceptor?
+    @ObservationIgnored private var escapeKeyInterceptor: EscapeKeyInterceptor?
 
     // Hotkey
     private let hotkeys = HotkeyManager()
     // Paste-last shortcut (default: Control + Command + V)
-    @Published var pasteShortcut: HotkeyManager.Shortcut = {
+    var pasteShortcut: HotkeyManager.Shortcut = {
         let defaults = AppConfig.defaults
         if defaults.object(forKey: "pasteShortcut.keyCode") != nil,
            defaults.object(forKey: "pasteShortcut.modifiers") != nil {
@@ -648,17 +441,15 @@ final class DictationViewModel: ObservableObject {
     }() { didSet { updatePasteShortcut() } }
 
     // Insertion
-    @Published var useAXInsertion: Bool = AppConfig.defaults.object(forKey: "insertion.useAX") as? Bool ?? false { didSet { updateInsertion() } }
-    @Published var pasteFormatted: Bool = AppConfig.defaults.object(forKey: "insertion.pasteFormatted") as? Bool ?? false {
+    var useAXInsertion: Bool = AppConfig.defaults.object(forKey: "insertion.useAX") as? Bool ?? false { didSet { updateInsertion() } }
+    var pasteFormatted: Bool = AppConfig.defaults.object(forKey: "insertion.pasteFormatted") as? Bool ?? false {
         didSet { AppConfig.defaults.set(pasteFormatted, forKey: "insertion.pasteFormatted") }
     }
 
     init(beeperClient: BeeperAPIClient? = nil) {
-        self.beeperClient = beeperClient ?? BeeperAPIClient(
-            accessTokenProvider: {
-                KeychainService().getSecret(forKey: AppConfig.beeperAccessTokenAlias)
-            }
-        )
+        let history = HistoryStore()
+        self.history = history
+        beeper = BeeperController(client: beeperClient, history: history)
         // Capture persisted settings locally to avoid referencing self before all properties are initialized
         let persistedVocabCustom = AppConfig.defaults.string(forKey: "vocab.custom") ?? ""
         let persistedVocabSpelling = AppConfig.defaults.string(forKey: "vocab.spelling") ?? ""
@@ -839,7 +630,6 @@ final class DictationViewModel: ObservableObject {
             Task { @MainActor in self?.recorderLostCapture() }
         }
         Task {
-            await hermesClipboardMonitor.setMonitoringEnabled(integrationClipboardContextNeeded)
             await controller.updateLLMEnabled(activeLLMEnabled)
             await controller.updateScreenContextEnabled(activeScreenContextEnabled)
             await controller.updateScreenContextCaptureMode(screenContextCaptureMode)
@@ -876,8 +666,8 @@ final class DictationViewModel: ObservableObject {
             let trigger = DictationTriggerTimes(keyEvent: eventTime)
             Task { await self?.handlePromptHotkey(id: id, phase: phase, trigger: trigger) }
         }
+        beeper.host = self
         refreshPromptHotkeys()
-        refreshBeeperResponseMonitor()
 
         configureSimpleModeState()
 
@@ -951,11 +741,11 @@ final class DictationViewModel: ObservableObject {
 
     /// Reflects a controller state in `status` and `isRecording`.
     private func applyControllerStatus(_ s: String) {
-        if beeperIsSending, s != "Recording", s != "Transcribing" {
+        if beeper.isSending, s != "Recording", s != "Transcribing" {
             if status != "Sending to Beeper" { status = "Sending to Beeper" }
             return
         }
-        if beeperIsAwaitingResponse, s != "Recording", s != "Transcribing" {
+        if beeper.isAwaitingResponse, s != "Recording", s != "Transcribing" {
             if status != "Waiting for Beeper response" {
                 status = "Waiting for Beeper response"
             }
@@ -1012,10 +802,6 @@ final class DictationViewModel: ObservableObject {
         providerUpdateTask = nil
         providerUpdateTimer?.invalidate()  // Clean up debounce timer
         providerUpdateTimer = nil
-        beeperResponseMonitorTasks.forEach { $0.cancel() }
-        beeperResponseMonitorTasks = []
-        beeperClipboardTask?.cancel()
-        beeperClipboardTask = nil
         // Provider cache will be cleaned up automatically when object is deallocated
     }
 
@@ -1030,7 +816,7 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    private var toggleInFlight = false
+    @ObservationIgnored private var toggleInFlight = false
 
     func toggle() {
         let trigger = DictationTriggerTimes()
@@ -1057,7 +843,7 @@ final class DictationViewModel: ObservableObject {
 
             let currentState = await controller.currentState()
             if case .recording = currentState,
-               let beeperPromptID = activeBeeperPromptID {
+               let beeperPromptID = beeper.activeRecordingPromptID {
                 await finishBeeperRecording(promptID: beeperPromptID, trigger: trigger)
                 return
             }
@@ -1087,11 +873,11 @@ final class DictationViewModel: ObservableObject {
         persistPromptLibrary()
         let trigger = DictationTriggerTimes()
         Task {
-            if dictationSessions.isActive, activeBeeperPromptID == nil {
+            if dictationSessions.isActive, beeper.activeRecordingPromptID == nil {
                 await stopDictationSession(trigger: trigger)
                 return
             }
-            if let beeperPromptID = activeBeeperPromptID {
+            if let beeperPromptID = beeper.activeRecordingPromptID {
                 await finishBeeperRecording(promptID: beeperPromptID)
                 return
             }
@@ -1114,7 +900,7 @@ final class DictationViewModel: ObservableObject {
             // Optimistically update UI immediately for snappy visual feedback
             await MainActor.run {
                 self.beginOptimisticStop()
-                self.clearActiveBeeperRecording(cancelContext: true)
+                self.beeper.clearActiveRecording(cancelContext: true)
             }
             await controller.cancel()
             disarmEscapeAfterTail()
@@ -1382,7 +1168,7 @@ final class DictationViewModel: ObservableObject {
     /// Loads the selected Parakeet backend in the background (and keeps it) while Parakeet is
     /// selected; unloads it when another engine is chosen. Re-runs on a Parakeet model switch.
     /// The Parakeet model and selection last seen by the defaults observer.
-    private var observedParakeetDefaults: (kind: ParakeetModelKind, selected: Bool)?
+    @ObservationIgnored private var observedParakeetDefaults: (kind: ParakeetModelKind, selected: Bool)?
 
     /// The app's defaults changed: refreshes Parakeet residency and configuration only when the
     /// selected Parakeet model or whether Parakeet is selected actually changed. Returns whether
@@ -1902,8 +1688,8 @@ final class DictationViewModel: ObservableObject {
             if openrouterReasoning != reasoning { openrouterReasoning = reasoning }
         }
         if keys.contains(SimpleDefaultsKey.beeperSelection) {
-            let selection = Self.loadBeeperSelection()
-            if beeperSelection != selection { beeperSelection = selection }
+            let selection = BeeperController.loadSelection()
+            if beeper.selection != selection { beeper.selection = selection }
         }
     }
 
@@ -2314,71 +2100,24 @@ final class DictationViewModel: ObservableObject {
         promptHotkeyManager.unregisterAll()
         for prompt in prompts {
             if let selection = prompt.selection {
-                guard !(beeperEnabled && beeperSelection == selection) else { continue }
+                guard !(beeper.isEnabled && beeper.selection == selection) else { continue }
                 promptHotkeyManager.register(selection: selection, for: prompt.id)
             } else if let shortcut = prompt.shortcut {
                 promptHotkeyManager.register(shortcut: shortcut, for: prompt.id)
             }
         }
-        if beeperEnabled, let beeperSelection {
+        if beeper.isEnabled, let beeperSelection = beeper.selection {
             promptHotkeyManager.register(selection: beeperSelection, for: BeeperHotkey.promptID)
         }
     }
 
-    private var promptPressTimes: [UUID: Date] = [:]
+    @ObservationIgnored private var promptPressTimes: [UUID: Date] = [:]
     private let promptPressThreshold: TimeInterval = 0.8
-
-    func sendResponseWindowTextReply(_ text: String, sessionID: UUID) {
-        // ponytail: a response-window state and its Beeper reply target are created and destroyed
-        // together, and that pairing is the only reason branching on the target alone is safe.
-        // Branch on the target and guard the snapshot *inside* — never fold both into one
-        // condition. The snapshot is display context; the target is the address. Losing the
-        // former is not a reason to drop the reply silently.
-        guard let target = beeperResponseWindowTargets[sessionID] else { return }
-        guard let snapshot = hermesResponseWindowStates.first(where: { $0.id == sessionID }) else {
-            // Log first: the assertion traps the process in debug, so a line after it never
-            // runs there, and it is compiled out of release — leaving the drop untraceable.
-            AppLog.dictation.error("Beeper target with no response-window state — reply dropped")
-            assertionFailure("Beeper target with no response-window state — pairing invariant broken")
-            return
-        }
-        Task {
-            await submitBeeperTextReply(
-                text,
-                responseWindowID: sessionID,
-                target: target,
-                snapshot: snapshot
-            )
-        }
-    }
-
-    func activateHermesSession(_ sessionID: UUID) {
-        focusedHermesResponseSessionID = sessionID
-    }
-
-    func dismissHermesResponse(sessionID: UUID) {
-        // Every explicit dismissal — header Close, ⌘W, Escape's dismiss branch, `windowWillClose`
-        // — funnels here, so this is where the invariant belongs: while a voice reply is
-        // recording, only cancelling that recording may release the panel. Teardown deletes
-        // `beeperResponseWindowTargets[sessionID]` and the active-recording window ID, and the
-        // transcription arriving a moment later resolves both as nil — sending with no
-        // `replyToMessageID`, and with several chats configured possibly to the wrong chat.
-        // Escape still cancels the recording first (`HermesEscapeResolver`), which is the exit.
-        guard !isRecordingReplyPanel(sessionID: sessionID) else { return }
-        if let target = beeperResponseWindowTargets[sessionID] {
-            _ = takeBeeperResponses(chatID: target.chatID)
-        }
-        removeHermesResponseWindow(for: sessionID)
-    }
-
-    var isBeeperRecording: Bool {
-        activeBeeperPromptID != nil
-    }
 
     func startBeeperRecording() {
         Task {
             let state = await controller.currentState()
-            if case .recording = state, let beeperPromptID = activeBeeperPromptID {
+            if case .recording = state, let beeperPromptID = beeper.activeRecordingPromptID {
                 await finishBeeperRecording(promptID: beeperPromptID)
                 return
             }
@@ -2387,314 +2126,22 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    func saveBeeperAccessToken(_ value: String) {
-        let kc = KeychainService()
-        do {
-            try kc.setSecret(value, forKey: AppConfig.beeperAccessTokenAlias)
-            beeperConnectionStatus = "Beeper access token saved."
-            beeperConnectionSucceeded = nil
-            settingsNotice = "Beeper access token saved."
-        } catch {
-            let message = "Could not save Beeper access token: \(error.localizedDescription)"
-            beeperConnectionStatus = message
-            beeperConnectionSucceeded = false
-            settingsNotice = message
-        }
-    }
-
-    func testBeeperConnection() async {
-        beeperConnectionStatus = "Testing Beeper connection..."
-        beeperConnectionSucceeded = nil
-        do {
-            try await beeperClient.checkConnection(settings: currentBeeperSettings())
-            beeperConnectionStatus = "Beeper Desktop API reachable and token accepted."
-            beeperConnectionSucceeded = true
-            settingsNotice = beeperConnectionStatus
-        } catch {
-            beeperConnectionStatus = "Beeper connection failed: \(error.localizedDescription)"
-            beeperConnectionSucceeded = false
-            settingsNotice = beeperConnectionStatus
-        }
-    }
-
     func setBeeperSelection(_ selection: HotkeyManager.Selection?) {
         if let selection,
            selection == simpleDictationSettings.selection
             || selection == simpleCommandSettings.selection {
-            beeperConnectionStatus = "That shortcut is already assigned to another voice flow."
-            beeperConnectionSucceeded = false
+            beeper.connectionStatus = "That shortcut is already assigned to another voice flow."
+            beeper.connectionSucceeded = false
             return
         }
-        guard beeperSelection != selection else { return }
-        beeperSelection = selection
+        guard beeper.selection != selection else { return }
+        beeper.selection = selection
     }
 
     private func isIdleOrError(_ state: DictationController.State) -> Bool {
         if state == .idle { return true }
         if case .error = state { return true }
         return false
-    }
-
-    private func currentBeeperSettings(chatID: String? = nil) -> BeeperSettings {
-        BeeperSettings(
-            baseURLString: beeperBaseURLString,
-            chatID: chatID ?? defaultBeeperChatID,
-            timeout: 20
-        )
-    }
-
-    /// Ordered, de-duplicated, non-empty chat IDs from the configured chats.
-    /// The first entry is the default target for new voice messages.
-    var beeperChatIDList: [String] { Self.dedupedChatIDs(beeperChats) }
-
-    static func dedupedChatIDs(_ chats: [BeeperChatEntry]) -> [String] {
-        var seen = Set<String>()
-        return chats
-            .filter { $0.isEnabled }
-            .map { $0.chatID.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .filter { seen.insert($0).inserted }
-    }
-
-    var defaultBeeperChatID: String { beeperChatIDList.first ?? "" }
-
-    var mutedBeeperChats: [(chatID: String, displayName: String, mutedUntil: Date)] {
-        Self.mutedBeeperChats(from: beeperChats, at: Date())
-    }
-
-    static func mutedBeeperChats(
-        from chats: [BeeperChatEntry],
-        at now: Date
-    ) -> [(chatID: String, displayName: String, mutedUntil: Date)] {
-        var seen = Set<String>()
-        return chats.compactMap { chat in
-            let chatID = chat.chatID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !chatID.isEmpty,
-                  seen.insert(chatID).inserted,
-                  let mutedUntil = chat.mutedUntil,
-                  mutedUntil > now else { return nil }
-            let alias = chat.alias.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (chatID, alias.isEmpty ? chatID : alias, mutedUntil)
-        }
-    }
-
-    func muteBeeperChat(
-        chatID rawChatID: String,
-        duration: BeeperMuteDuration,
-        now: Date = Date()
-    ) {
-        let chatID = rawChatID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !chatID.isEmpty else { return }
-        // Mute drops, never defers: anything held for this chat goes with it.
-        beeperResponseAccumulators[chatID] = nil
-        setBeeperMutedUntil(
-            duration.deadline(from: now),
-            chatID: chatID
-        )
-    }
-
-    func muteBeeperResponse(
-        sessionID: UUID,
-        duration: BeeperMuteDuration,
-        now: Date = Date()
-    ) {
-        guard let target = beeperResponseWindowTargets[sessionID] else { return }
-        // Second boundary guard for the same invariant the disabled control enforces: the target
-        // map is torn down with the window, so a mute that lands mid-recording would strand the
-        // in-flight transcription with no reply target. The invariant must not rest on one
-        // SwiftUI modifier.
-        guard !isRecordingReplyPanel(sessionID: sessionID) else { return }
-        muteBeeperChat(chatID: target.chatID, duration: duration, now: now)
-        dismissBeeperResponseWindow(sessionID)
-    }
-
-    func unmuteBeeperChat(chatID rawChatID: String) {
-        let chatID = rawChatID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !chatID.isEmpty else { return }
-        setBeeperMutedUntil(nil, chatID: chatID)
-    }
-
-    private func setBeeperMutedUntil(_ deadline: Date?, chatID: String) {
-        var chats = beeperChats
-        var changed = false
-        for index in chats.indices where
-            chats[index].chatID.trimmingCharacters(in: .whitespacesAndNewlines) == chatID {
-            guard chats[index].mutedUntil != deadline else { continue }
-            // ponytail: deadline-only edits must not restart monitors; the didSet guard compares IDs.
-            chats[index].mutedUntil = deadline
-            changed = true
-        }
-        if changed {
-            beeperChats = chats
-        }
-    }
-
-    private func appendBeeperResponses(_ messages: [BeeperMessage], chatID: String) {
-        guard !messages.isEmpty else { return }
-        if var accumulator = beeperResponseAccumulators[chatID] {
-            accumulator.append(messages)
-            beeperResponseAccumulators[chatID] = accumulator
-        } else {
-            beeperResponseAccumulators[chatID] = BeeperResponseAccumulator(messages: messages)
-        }
-    }
-
-    private func takeBeeperResponses(chatID: String) -> BeeperResponseAccumulator? {
-        beeperResponseAccumulators.removeValue(forKey: chatID)
-    }
-
-    private func completeSuccessfulBeeperReply(
-        responseWindowID: UUID?,
-        chatID: String?
-    ) {
-        dismissBeeperResponseWindow(responseWindowID)
-        guard let chatID,
-              beeperMutedUntil(chatID: chatID).map({ $0 > Date() }) != true,
-              let pendingResponses = takeBeeperResponses(chatID: chatID) else { return }
-        presentBeeperThread(pendingResponses.messages)
-    }
-
-    private func beeperMutedUntil(chatID: String) -> Date? {
-        beeperChats.first {
-            $0.chatID.trimmingCharacters(in: .whitespacesAndNewlines) == chatID
-        }?.mutedUntil
-    }
-
-    private func flushBeeperResponses(chatID: String) {
-        guard let accumulator = beeperResponseAccumulators[chatID] else { return }
-        if let sessionID = newestAttendingBeeperResponseWindowID(chatID: chatID),
-           let state = hermesResponseWindowStates.first(where: { $0.id == sessionID }) {
-            let isHoldingBody = hasResponseWindowDraft(sessionID: sessionID)
-                || state.isRecordingReply
-                || state.isSendingReply
-            if isHoldingBody {
-                hermesResponseWindowStates = HermesResponseWindowLifecycle.burstCoalesced(
-                    hermesResponseWindowStates,
-                    sessionID: sessionID,
-                    newerCount: accumulator.count
-                )
-                return
-            }
-
-            _ = takeBeeperResponses(chatID: chatID)
-            coalesceBeeperResponse(
-                accumulator.messages,
-                into: sessionID
-            )
-            return
-        }
-
-        _ = takeBeeperResponses(chatID: chatID)
-        AppLog.dictation.log(
-            "Beeper response accumulator flushed chat=\(chatID, privacy: .public) count=\(accumulator.count, privacy: .public)"
-        )
-        presentBeeperThread(accumulator.messages)
-    }
-
-    /// The displayed body for a window holding one or more messages of the same chat.
-    /// A single message keeps its rich HTML rendering; a thread of several renders each
-    /// message's plain text separated by blank lines.
-    // ponytail: multi-message threads flatten HTML to plain text; per-message rendering only if missed.
-    static func beeperThreadBody(_ messages: [BeeperMessage]) -> (text: String, isHTML: Bool) {
-        if messages.count == 1, let only = messages.first {
-            return (only.richDisplayText, only.hasHTMLBody)
-        }
-        return (messages.map(\.displayText).joined(separator: "\n\n"), false)
-    }
-
-    private func newestAttendingBeeperResponseWindowID(chatID: String) -> UUID? {
-        hermesResponseWindowStates.reversed().first {
-            beeperResponseWindowTargets[$0.id]?.chatID == chatID && isAttending(sessionID: $0.id)
-        }?.id
-    }
-
-    /// Appends a burst into the panel already showing this chat: the displayed body keeps the
-    /// message Dane was reading and the new ones join below it, and the reply target moves to
-    /// the newest message.
-    private func coalesceBeeperResponse(
-        _ messages: [BeeperMessage],
-        into sessionID: UUID
-    ) {
-        guard let latest = messages.last,
-              let state = hermesResponseWindowStates.first(where: { $0.id == sessionID })
-        else { return }
-        let sender = latest.displaySender
-        beeperResponseWindowTargets[sessionID] = BeeperReplyTarget(
-            chatID: latest.chatID,
-            messageID: latest.id
-        )
-        // Appending plain text into an HTML body would corrupt it, so an HTML body is
-        // flattened to plain text the moment the window becomes a thread.
-        let existing = state.isHTML
-            ? BeeperMessageTextFormatter.displayText(from: state.text)
-            : state.text
-        let appended = messages.map(\.displayText).joined(separator: "\n\n")
-        hermesResponseWindowStates = HermesResponseWindowLifecycle.burstCoalesced(
-            hermesResponseWindowStates,
-            sessionID: sessionID,
-            title: sender == "Beeper" ? "Beeper" : "Beeper - \(sender)",
-            text: existing.isEmpty ? appended : existing + "\n\n" + appended,
-            isHTML: false,
-            newerCount: 0
-        )
-        beeperLastResponseText = latest.displayText
-        beeperLastResponseSender = sender
-        beeperIsAwaitingResponse = false
-        beeperConnectionStatus = "Beeper response received."
-        beeperConnectionSucceeded = true
-        settingsNotice = beeperConnectionStatus
-        AppLog.dictation.log(
-            "Beeper response coalesced chat=\(latest.chatID, privacy: .public) id=\(latest.id, privacy: .public)"
-        )
-    }
-
-    /// `Open Beeper` on the status line. Plain app launch — a chat deep link is not worth
-    /// hunting for, and the panel already carries the message that matters.
-    func openBeeperApp() {
-        guard let url = NSWorkspace.shared.urlForApplication(
-            withBundleIdentifier: Self.beeperBundleIdentifier
-        ) else {
-            AppLog.dictation.warning("Open Beeper failed: app not installed")
-            return
-        }
-        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-    }
-
-    private static let beeperBundleIdentifier = "com.automattic.beeper.desktop"
-
-    private static let beeperChatsKey = "beeper.chats"
-
-    static func loadBeeperChats() -> [BeeperChatEntry] {
-        let defaults = AppConfig.defaults
-        if let data = defaults.data(forKey: beeperChatsKey),
-           let entries = try? JSONDecoder().decode([BeeperChatEntry].self, from: data) {
-            return entries
-        }
-        // Migrate legacy newline/comma-separated chat IDs (no aliases yet).
-        let legacy = defaults.string(forKey: "beeper.chat.id") ?? ""
-        return parseBeeperChatIDs(legacy).map { BeeperChatEntry(chatID: $0) }
-    }
-
-    static func saveBeeperChats(_ chats: [BeeperChatEntry]) {
-        guard let data = try? JSONEncoder().encode(chats) else { return }
-        AppConfig.defaults.set(data, forKey: beeperChatsKey)
-    }
-
-    static func parseBeeperChatIDs(_ raw: String) -> [String] {
-        var seen = Set<String>()
-        return raw
-            .split(whereSeparator: { $0 == "\n" || $0 == "," })
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .filter { seen.insert($0).inserted }
-    }
-
-    /// The focused response window, but only when it's a Beeper window; else nil.
-    /// Drives "reply to whatever window is on top" for the voice hotkey.
-    private func focusedBeeperResponseWindowID() -> UUID? {
-        guard let id = focusedHermesResponseSessionID,
-              beeperResponseWindowTargets[id] != nil else { return nil }
-        return id
     }
 
     private func handleBeeperPromptHotkey(id: UUID,
@@ -2704,7 +2151,7 @@ final class DictationViewModel: ObservableObject {
         switch phase {
         case .down:
             promptPressTimes[id] = Date()
-            if let beeperPromptID = activeBeeperPromptID {
+            if let beeperPromptID = beeper.activeRecordingPromptID {
                 AppLog.dictation.log("Beeper hotkey down finishing active recording")
                 await finishBeeperRecording(promptID: beeperPromptID, trigger: trigger)
                 return
@@ -2723,41 +2170,18 @@ final class DictationViewModel: ObservableObject {
             let duration = Date().timeIntervalSince(start)
             guard duration >= promptPressThreshold else { return }
             let state = await controller.currentState()
-            if case .recording = state, activeBeeperPromptID != nil {
-                await finishBeeperRecording(promptID: activeBeeperPromptID ?? id, trigger: trigger)
+            if case .recording = state, beeper.activeRecordingPromptID != nil {
+                await finishBeeperRecording(promptID: beeper.activeRecordingPromptID ?? id, trigger: trigger)
             }
         }
     }
 
-    /// Claims the focused Beeper panel as the reply target for the recording that is starting, and
-    /// marks it recording so the burst hold and Mute both see it.
-    ///
-    /// Split out of `beginBeeperRecording` unchanged so the regression can drive the real
-    /// resolution — `focusedBeeperResponseWindowID` and this field — without audio hardware. The
-    /// stranded-target bug lived in the seam between this and `submitBeeperTurn`, so a test that
-    /// sets the state by hand cannot see it.
-    func beginBeeperReplyRecordingLock() {
-        beeperResponseWindowIDForActiveRecording = focusedBeeperResponseWindowID()
-        guard let responseWindowID = beeperResponseWindowIDForActiveRecording else { return }
-        hermesResponseWindowStates = HermesResponseWindowLifecycle.replyRecordingStarted(
-            hermesResponseWindowStates,
-            sessionID: responseWindowID
-        )
-    }
-
     private func beginBeeperRecording(promptID: UUID, trigger: DictationTriggerTimes? = nil) async {
-        guard beeperEnabled else { return }
-        beeperIsAwaitingResponse = false
-        beginBeeperReplyRecordingLock()
-        AppLog.dictation.log(
-            "Beeper recording begin prompt=\(promptID.uuidString, privacy: .public) replyWindow=\(self.beeperResponseWindowIDForActiveRecording?.uuidString ?? "none", privacy: .public)"
-        )
-        prepareBeeperContextCapture()
+        guard beeper.isEnabled else { return }
+        beeper.prepareRecording(promptID: promptID)
         await MainActor.run {
             self.beginOptimisticRecording()
-            self.activeBeeperPromptID = promptID
-            self.beeperConnectionStatus = "Recording Beeper message..."
-            self.beeperConnectionSucceeded = nil
+            self.beeper.recordingStarted(promptID: promptID)
         }
 
         await MainActor.run {
@@ -2784,7 +2208,7 @@ final class DictationViewModel: ObservableObject {
             self.endOptimisticRecordingStartup()
             if case .error = state {
                 AppLog.dictation.error("Beeper recording start ended in controller error")
-                self.clearActiveBeeperRecording(cancelContext: true)
+                self.beeper.clearActiveRecording(cancelContext: true)
                 self.isRecording = false
             }
         }
@@ -2792,15 +2216,15 @@ final class DictationViewModel: ObservableObject {
 
     private func finishBeeperRecording(promptID: UUID, trigger: DictationTriggerTimes? = nil) async {
         AppLog.dictation.log(
-            "Beeper recording finish prompt=\(promptID.uuidString, privacy: .public) replyWindow=\(self.beeperResponseWindowIDForActiveRecording?.uuidString ?? "none", privacy: .public)"
+            "Beeper recording finish prompt=\(promptID.uuidString, privacy: .public) replyWindow=\(self.beeper.responseWindowIDForActiveRecording?.uuidString ?? "none", privacy: .public)"
         )
         guard beginIntegrationStop() else { return }
         await MainActor.run {
             self.beginOptimisticStop()
             // Escape keeps cancelling through the release tail.
             self.escapeArmedForStop = true
-            self.beeperConnectionStatus = "Transcribing Beeper message..."
-            self.beeperConnectionSucceeded = nil
+            self.beeper.connectionStatus = "Transcribing Beeper message..."
+            self.beeper.connectionSucceeded = nil
         }
 
         let activePrompt = await MainActor.run { self.prompts.first(where: { $0.id == promptID }) }
@@ -2811,495 +2235,23 @@ final class DictationViewModel: ObservableObject {
             ) else {
                 AppLog.dictation.warning("Beeper finish produced no transcription result")
                 await MainActor.run {
-                    self.clearActiveBeeperRecording(cancelContext: true)
+                    self.beeper.clearActiveRecording(cancelContext: true)
                 }
                 return
             }
             await MainActor.run {
-                self.activeBeeperPromptID = nil
+                self.beeper.recordingEnded()
             }
-            await submitBeeperTurn(result)
+            await beeper.submitBeeperTurn(result)
         } catch {
             AppLog.dictation.error("Beeper finish failed: \(error.localizedDescription, privacy: .public)")
             await MainActor.run {
-                self.clearActiveBeeperRecording(cancelContext: true)
-                self.beeperConnectionStatus = "Beeper send failed: \(error.localizedDescription)"
-                self.beeperConnectionSucceeded = false
-                self.settingsNotice = self.beeperConnectionStatus
+                self.beeper.clearActiveRecording(cancelContext: true)
+                self.beeper.connectionStatus = "Beeper send failed: \(error.localizedDescription)"
+                self.beeper.connectionSucceeded = false
+                self.settingsNotice = self.beeper.connectionStatus
             }
         }
-    }
-
-    func submitBeeperTurn(
-        _ turn: DictationController.TranscriptionOnlyResult,
-        responseWindowID: UUID? = nil,
-        recordHistory: Bool = true
-    ) async {
-        let rawTranscript = turn.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawTranscript.isEmpty else {
-            clearActiveBeeperRecording(cancelContext: true)
-            beeperConnectionStatus = BeeperClientError.emptyInput.localizedDescription
-            beeperConnectionSucceeded = false
-            settingsNotice = beeperConnectionStatus
-            return
-        }
-
-        let responseWindowIDToDismiss = responseWindowID
-            ?? beeperResponseWindowIDForActiveRecording
-        let replyTarget = responseWindowIDToDismiss.flatMap { beeperResponseWindowTargets[$0] }
-        if let responseWindowIDToDismiss {
-            hermesResponseWindowStates = HermesResponseWindowLifecycle.replySendStarted(
-                hermesResponseWindowStates,
-                sessionID: responseWindowIDToDismiss
-            )
-            hermesResponseWindowStates = HermesResponseWindowLifecycle.replyRecordingCancelled(
-                hermesResponseWindowStates,
-                sessionID: responseWindowIDToDismiss
-            )
-        }
-
-        beeperIsSending = true
-        beeperConnectionStatus = "Sending to Beeper..."
-        beeperConnectionSucceeded = nil
-        defer {
-            beeperIsSending = false
-            if let responseWindowIDToDismiss {
-                hermesResponseWindowStates = HermesResponseWindowLifecycle.replySendFinished(
-                    hermesResponseWindowStates,
-                    sessionID: responseWindowIDToDismiss
-                )
-            }
-        }
-
-        do {
-            let clipboardText = await consumeBeeperClipboardContext()
-            let transcript = await postProcessBeeperTranscriptIfNeeded(rawTranscript, turn: turn)
-            let outboundText = HermesClipboardContextPolicy.enrichedInputText(
-                input: transcript,
-                clipboardText: clipboardText
-            )
-            let settings = currentBeeperSettings(chatID: replyTarget?.chatID)
-            if beeperResponseMonitoringEnabled {
-                ensureBeeperResponseMonitorRunning()
-            }
-            let start = Date()
-            AppLog.dictation.log(
-                "Beeper send starting chars=\(outboundText.count, privacy: .public) chat=\(settings.normalizedChatID, privacy: .public) dismissWindow=\(responseWindowIDToDismiss?.uuidString ?? "none", privacy: .public)"
-            )
-            let response = try await beeperClient.send(
-                text: outboundText,
-                replyToMessageID: replyTarget?.messageID,
-                settings: settings
-            )
-            let sendSeconds = Date().timeIntervalSince(start)
-
-            completeSuccessfulBeeperReply(
-                responseWindowID: responseWindowIDToDismiss,
-                chatID: replyTarget?.chatID
-            )
-            beeperResponseWindowIDForActiveRecording = nil
-            beeperLastSentText = outboundText
-            AppLog.dictation.log(
-                "Beeper send succeeded pending=\(response.pendingMessageID, privacy: .public)"
-            )
-            beeperConnectionStatus = beeperResponseMonitoringEnabled
-                ? "Sent to Beeper. Watching for response..."
-                : "Sent to Beeper."
-            beeperConnectionSucceeded = true
-            settingsNotice = beeperConnectionStatus
-
-            if recordHistory {
-                await history.append(
-                    fileURL: turn.fileURL,
-                    appName: turn.appName,
-                    bundleID: turn.bundleID,
-                    transcript: transcript,
-                    output: "",
-                    screenContext: nil,
-                    screenContextMethod: nil,
-                    screenImage: nil,
-                    selectedText: turn.selectedText,
-                    activeTextField: turn.activeTextField,
-                    llmSystemMessage: nil,
-                    llmUserMessage: outboundText,
-                    transcriptionModel: turn.transcriptionModel,
-                    llmModel: "Beeper Desktop API",
-                    transcriptionSeconds: turn.transcriptionSeconds,
-                    llmSeconds: sendSeconds,
-                    totalSeconds: turn.totalSeconds + sendSeconds
-                )
-            }
-        } catch {
-            AppLog.dictation.error("Beeper send failed: \(error.localizedDescription, privacy: .public)")
-            beeperResponseWindowIDForActiveRecording = nil
-            beeperConnectionStatus = "Beeper send failed: \(error.localizedDescription)"
-            beeperConnectionSucceeded = false
-            settingsNotice = beeperConnectionStatus
-        }
-    }
-
-    private func submitBeeperTextReply(_ text: String,
-                                       responseWindowID: UUID,
-                                       target: BeeperReplyTarget,
-                                       snapshot: HermesResponseWindowState) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        guard beeperEnabled else {
-            beeperConnectionStatus = "Enable Beeper before sending a text reply."
-            beeperConnectionSucceeded = false
-            settingsNotice = beeperConnectionStatus
-            reportBeeperReplyFailure(
-                HermesReplyFailureCopy.beeperDisabled,
-                responseWindowID: responseWindowID,
-                target: target,
-                snapshot: snapshot,
-                preservedText: trimmed
-            )
-            return
-        }
-        // Request guard. Read and set in the same synchronous run before the first `await`: both
-        // this and the caller are @MainActor, so two queued Tasks cannot interleave and the second
-        // sees `true`. Not `beeperIsSending` — that one is app-global, so with two concurrent sends
-        // the first `defer` clears it while the second is still in flight.
-        guard hermesResponseWindowStates.first(where: { $0.id == responseWindowID })?
-            .isSendingReply != true else { return }
-        hermesResponseWindowStates = HermesResponseWindowLifecycle.replySendStarted(
-            hermesResponseWindowStates,
-            sessionID: responseWindowID
-        )
-
-        beeperIsSending = true
-        beeperConnectionStatus = "Sending to Beeper..."
-        beeperConnectionSucceeded = nil
-        defer {
-            beeperIsSending = false
-            hermesResponseWindowStates = HermesResponseWindowLifecycle.replySendFinished(
-                hermesResponseWindowStates,
-                sessionID: responseWindowID
-            )
-        }
-
-        do {
-            let settings = currentBeeperSettings(chatID: target.chatID)
-            if beeperResponseMonitoringEnabled {
-                ensureBeeperResponseMonitorRunning()
-            }
-
-            _ = try await beeperClient.send(
-                text: trimmed,
-                replyToMessageID: target.messageID,
-                settings: settings
-            )
-
-            completeSuccessfulBeeperReply(
-                responseWindowID: responseWindowID,
-                chatID: target.chatID
-            )
-            beeperLastSentText = trimmed
-            beeperConnectionStatus = beeperResponseMonitoringEnabled
-                ? "Sent to Beeper. Watching for response..."
-                : "Sent to Beeper."
-            beeperConnectionSucceeded = true
-            settingsNotice = beeperConnectionStatus
-
-            await history.append(
-                fileURL: nil,
-                appName: "Beeper",
-                bundleID: nil,
-                transcript: trimmed,
-                output: "",
-                screenContext: nil,
-                screenContextMethod: nil,
-                screenImage: nil,
-                selectedText: nil,
-                activeTextField: nil,
-                llmSystemMessage: nil,
-                llmUserMessage: trimmed,
-                transcriptionModel: nil,
-                llmModel: "Beeper Desktop API",
-                transcriptionSeconds: nil,
-                llmSeconds: nil,
-                totalSeconds: nil
-            )
-        } catch {
-            beeperConnectionStatus = "Beeper text reply failed: \(error.localizedDescription)"
-            beeperConnectionSucceeded = false
-            settingsNotice = beeperConnectionStatus
-            reportBeeperReplyFailure(
-                HermesReplyFailureCopy.beeperSendFailed,
-                responseWindowID: responseWindowID,
-                target: target,
-                snapshot: snapshot,
-                preservedText: trimmed
-            )
-        }
-    }
-
-    /// Two paths, one write. The panel usually survives the send, so the common path mutates in
-    /// place. If Dane dismissed it mid-flight the state is gone, and the snapshot is the only thing
-    /// that can rebuild it — `BeeperReplyTarget` is two IDs, with no title, body or `isHTML`.
-    ///
-    /// Restoring the target is not bookkeeping. Without it, Retry finds no Beeper target and the
-    /// reply is dropped, triggered by the recovery gesture. Same operation as the append, always.
-    ///
-    /// `isSendingReply` goes false explicitly on both paths: a snapshot taken after the flag was
-    /// set would re-present a panel with its editor, Send and Cancel disabled forever.
-    private func reportBeeperReplyFailure(_ copy: String,
-                                          responseWindowID: UUID,
-                                          target: BeeperReplyTarget,
-                                          snapshot: HermesResponseWindowState,
-                                          preservedText: String) {
-        if hermesResponseWindowStates.contains(where: { $0.id == responseWindowID }) {
-            hermesResponseWindowStates = HermesResponseWindowLifecycle.replySendFailed(
-                hermesResponseWindowStates,
-                sessionID: responseWindowID,
-                failure: copy
-            )
-            return
-        }
-        beeperResponseWindowTargets[responseWindowID] = target
-        hermesResponseWindowStates.append(
-            HermesResponseWindowLifecycle.replyRepresented(
-                snapshot,
-                failure: copy,
-                preservedText: preservedText
-            )
-        )
-    }
-
-    /// Cancel discards the draft, so the line describing it goes too. Hide Text does not call this.
-    func clearResponseWindowReplyFailure(sessionID: UUID) {
-        hermesResponseWindowStates = HermesResponseWindowLifecycle.replyFailureCleared(
-            hermesResponseWindowStates,
-            sessionID: sessionID
-        )
-    }
-
-    private func refreshBeeperResponseMonitor() {
-        beeperResponseMonitorTasks.forEach { $0.cancel() }
-        beeperResponseMonitorTasks = []
-        beeperIsAwaitingResponse = false
-        let chatIDs = beeperChatIDList
-        let monitoredChatIDs = Set(chatIDs)
-        beeperResponseAccumulators = beeperResponseAccumulators.filter {
-            monitoredChatIDs.contains($0.key)
-        }
-        guard beeperEnabled, beeperResponseMonitoringEnabled else { return }
-        guard !chatIDs.isEmpty else { return }
-
-        // Long-lived: started without iCloud-sync remote-apply provenance, so its own later
-        // writes (e.g. clearing an expired mute) count as this Mac's edits.
-        beeperResponseMonitorTasks = SettingsSyncProvenance.withoutRemoteApply {
-            chatIDs.map { chatID in
-                let settings = currentBeeperSettings(chatID: chatID)
-                return Task { [weak self] in
-                    guard let self else { return }
-                    await self.monitorConfiguredBeeperChat(settings: settings)
-                }
-            }
-        }
-    }
-
-    private func ensureBeeperResponseMonitorRunning() {
-        guard beeperResponseMonitorTasks.isEmpty else { return }
-        refreshBeeperResponseMonitor()
-    }
-
-    private func monitorConfiguredBeeperChat(settings: BeeperSettings) async {
-        let interval = Self.clampedBeeperPollingInterval(beeperResponsePollingIntervalSeconds)
-        let baselineDate = Date()
-        var cursor: String?
-        var seenMessageIDs = Set<String>()
-
-        do {
-            let page = try await beeperClient.listMessages(settings: settings)
-            cursor = page.newestCursor
-            page.items.forEach { seenMessageIDs.insert($0.id) }
-            AppLog.dictation.log(
-                "Beeper ambient monitor started chat=\(settings.normalizedChatID, privacy: .public)"
-            )
-        } catch {
-            AppLog.dictation.error(
-                "Beeper ambient monitor baseline failed: \(error.localizedDescription, privacy: .public)"
-            )
-        }
-
-        while !Task.isCancelled {
-            let cycleStartedAt = Date()
-            let pollResult = await pollConfiguredBeeperChatOnce(
-                settings: settings,
-                baselineDate: baselineDate,
-                cursor: cursor,
-                seenMessageIDs: seenMessageIDs
-            )
-            cursor = pollResult.cursor
-            seenMessageIDs = pollResult.seenMessageIDs
-            let remainingInterval = interval - Date().timeIntervalSince(cycleStartedAt)
-            if remainingInterval > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(remainingInterval * 1_000_000_000))
-            }
-        }
-    }
-
-    private func pollConfiguredBeeperChatOnce(settings: BeeperSettings,
-                                              baselineDate: Date,
-                                              cursor: String?,
-                                              seenMessageIDs: Set<String>)
-        async -> (cursor: String?, seenMessageIDs: Set<String>) {
-        var nextCursor = cursor
-        var nextSeenMessageIDs = seenMessageIDs
-        let hadCursor = cursor != nil
-        do {
-            let page = try await beeperClient.listMessages(
-                settings: settings,
-                cursor: nextCursor,
-                direction: cursor == nil ? nil : .after
-            )
-            if let newestCursor = page.newestCursor {
-                nextCursor = newestCursor
-            }
-
-            let candidates = Self.beeperPollCandidates(
-                page: page.items,
-                seenMessageIDs: nextSeenMessageIDs,
-                baselineDate: baselineDate,
-                hadCursor: hadCursor
-            )
-
-            page.items.forEach { nextSeenMessageIDs.insert($0.id) }
-
-            showBeeperResponses(candidates, chatID: settings.normalizedChatID)
-        } catch {
-            AppLog.dictation.error(
-                "Beeper ambient poll failed: \(error.localizedDescription, privacy: .public)"
-            )
-        }
-        return (nextCursor, nextSeenMessageIDs)
-    }
-
-    /// The unseen incoming messages on a polled page, oldest first. Pure over the page
-    /// so burst ordering is testable without a live Beeper.
-    /// Before a cursor exists the baseline drops backfill from the first page; after that
-    /// the cursor already scopes the page to new messages.
-    static func beeperPollCandidates(page: [BeeperMessage],
-                                     seenMessageIDs: Set<String>,
-                                     baselineDate: Date,
-                                     hadCursor: Bool) -> [BeeperMessage] {
-        page
-            .filter { !seenMessageIDs.contains($0.id) }
-            .filter { message in
-                if hadCursor { return true }
-                guard let timestamp = message.timestamp else { return false }
-                return timestamp.isOnOrAfter(baselineDate)
-            }
-            .filter(\.isIncomingText)
-            .sorted(by: sortBeeperMessagesAscending)
-    }
-
-    /// The candidates the keyword filter would let through, oldest first. Both the pick and
-    /// the burst count come off this one array: skipping past filtered messages stops one
-    /// filtered word at the end of a burst suppressing the whole page, and counting only
-    /// survivors keeps a deliberately filtered message out of the "pending" number.
-    /// `showBeeperResponse` re-checks the winner — it stays the authoritative gate.
-    static func unfilteredBeeperCandidates(_ candidates: [BeeperMessage],
-                                           keywords: String) -> [BeeperMessage] {
-        candidates.filter { !beeperResponseIsFiltered($0.displayText, keywords: keywords) }
-    }
-
-    /// Splits the user's filter setting into normalized, lowercased terms.
-    static func beeperResponseFilterTerms(_ raw: String) -> [String] {
-        raw.split(whereSeparator: { $0 == "," || $0 == "\n" })
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .filter { !$0.isEmpty }
-    }
-
-    /// True when an incoming reply matches any filter term (case-insensitive substring),
-    /// meaning it's an intermediate tool-call notice that should not open a window.
-    static func beeperResponseIsFiltered(_ text: String, keywords raw: String) -> Bool {
-        let terms = beeperResponseFilterTerms(raw)
-        guard !terms.isEmpty else { return false }
-        let haystack = text.lowercased()
-        return terms.contains { haystack.contains($0) }
-    }
-
-    /// True when the frontmost app is a chat client (Telegram or Beeper), matched
-    /// loosely by bundle id or name so the various Telegram/Beeper builds all count.
-    static func isChatAppFrontmost() -> Bool {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
-        let id = (app.bundleIdentifier ?? "").lowercased()
-        let name = (app.localizedName ?? "").lowercased()
-        return ["telegram", "beeper"].contains { id.contains($0) || name.contains($0) }
-    }
-
-    /// Presentation entry point for one poll's worth of new messages.
-    func showBeeperResponses(_ candidates: [BeeperMessage], chatID: String) {
-        let surviving = Self.unfilteredBeeperCandidates(
-            candidates,
-            keywords: beeperResponseFilterKeywords
-        )
-        guard !surviving.isEmpty else { return }
-        // Mute is a drop, not a hold: nothing is accumulated and nothing resurfaces later.
-        if let deadline = beeperMutedUntil(chatID: chatID), deadline > Date() {
-            AppLog.dictation.log(
-                "Beeper responses dropped by mute chat=\(chatID, privacy: .public) count=\(surviving.count, privacy: .public)"
-            )
-            return
-        }
-        appendBeeperResponses(surviving, chatID: chatID)
-        AppLog.dictation.log(
-            "Beeper ambient monitor received chat=\(chatID, privacy: .public) count=\(surviving.count, privacy: .public)"
-        )
-        flushBeeperResponses(chatID: chatID)
-    }
-
-    func showBeeperResponse(_ message: BeeperMessage) {
-        presentBeeperThread([message])
-    }
-
-    /// Opens a fresh response window carrying one or more messages of the same chat, replying
-    /// to the newest.
-    private func presentBeeperThread(_ messages: [BeeperMessage]) {
-        guard let message = messages.last else { return }
-        let text = message.displayText
-        guard !Self.beeperResponseIsFiltered(text, keywords: beeperResponseFilterKeywords) else {
-            AppLog.dictation.log(
-                "Beeper response suppressed by keyword filter id=\(message.id, privacy: .public)"
-            )
-            return
-        }
-        let sender = message.displaySender
-        if beeperSuppressWhenChatAppFrontmost, Self.isChatAppFrontmost() {
-            beeperLastResponseText = text
-            beeperLastResponseSender = sender
-            beeperIsAwaitingResponse = false
-            AppLog.dictation.log(
-                "Beeper response window suppressed (chat app frontmost) id=\(message.id, privacy: .public)"
-            )
-            return
-        }
-        let responseWindowID = UUID()
-        beeperLastResponseText = text
-        beeperLastResponseSender = sender
-        beeperIsAwaitingResponse = false
-        beeperConnectionStatus = "Beeper response received."
-        beeperConnectionSucceeded = true
-        settingsNotice = beeperConnectionStatus
-        beeperResponseWindowTargets[responseWindowID] = BeeperReplyTarget(
-            chatID: message.chatID,
-            messageID: message.id
-        )
-        let body = Self.beeperThreadBody(messages)
-        upsertHermesResponseWindow(
-            sessionID: responseWindowID,
-            source: .beeper,
-            title: sender == "Beeper" ? "Beeper" : "Beeper - \(sender)",
-            text: body.text,
-            isHTML: body.isHTML,
-            isError: false,
-            supportsReply: false,
-            supportsTextReply: true,
-            beeperChatID: message.chatID
-        )
     }
 
     func postProcessBeeperTranscriptIfNeeded(
@@ -3307,7 +2259,7 @@ final class DictationViewModel: ObservableObject {
         turn: DictationController.TranscriptionOnlyResult
     ) async -> String {
         let trimmed = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard beeperPostProcessingEnabled, simpleLLMEnabled else {
+        guard beeper.postProcessingEnabled, simpleLLMEnabled else {
             return trimmed
         }
 
@@ -3361,204 +2313,6 @@ final class DictationViewModel: ObservableObject {
         }
     }
 
-    private func upsertHermesResponseWindow(sessionID: UUID,
-                                            source: HermesResponseSource,
-                                            title: String,
-                                            text: String,
-                                            isHTML: Bool = false,
-                                            isError: Bool,
-                                            supportsReply: Bool = true,
-                                            supportsTextReply: Bool? = nil,
-                                            beeperChatID: String? = nil) {
-        let state = HermesResponseWindowState(
-            id: sessionID,
-            source: source,
-            title: title,
-            text: text,
-            isHTML: isHTML,
-            isError: isError,
-            supportsReply: supportsReply,
-            supportsTextReply: supportsTextReply,
-            beeperChatID: beeperChatID
-        )
-        if let index = hermesResponseWindowStates.firstIndex(where: { $0.id == sessionID }) {
-            hermesResponseWindowStates[index] = state
-        } else {
-            hermesResponseWindowStates.append(state)
-        }
-        focusedHermesResponseSessionID = sessionID
-    }
-
-    /// True when `sessionID` still has a panel on screen, so a burst can be folded into it
-    /// instead of opening a second one. `hermesResponseWindowStates` is the record of that: the
-    /// controller creates a panel for every state it publishes and every teardown path
-    /// (Close, Escape, `windowWillClose`) removes the state before the panel goes.
-    // A minimized panel counts as attending, so a burst folds into it rather than opening a second
-    // panel for the same chat — one panel, one reply target. It does not stay hidden: the fold
-    // bumps `burstArrivals`, and the controller restores and fronts that panel on the change
-    // (`HermesResponseWindowLifecycle.burstRestoreSessionIDs`). The bubble carries no count, so
-    // absorbing without restoring would mutate the body and the reply target behind an unchanged
-    // bubble — the mis-target class this contract exists to prevent.
-    func isAttending(sessionID: UUID) -> Bool {
-        hermesResponseWindowStates.contains { $0.id == sessionID }
-    }
-
-    /// True while this panel holds a voice reply that is still recording. The one reader for the
-    /// two guards that protect the locked reply target — Mute and dismissal — so they cannot
-    /// drift apart. Deliberately not `isSendingReply`: by send time the target is committed, and
-    /// muting or closing during send is required behaviour.
-    private func isRecordingReplyPanel(sessionID: UUID) -> Bool {
-        hermesResponseWindowStates.first { $0.id == sessionID }?.isRecordingReply ?? false
-    }
-
-    /// True while this panel's text composer holds something Dane typed. The draft itself lives in
-    /// `HermesResponseWindowController`; only this bit crosses over, pushed on the
-    /// empty↔non-empty transition. Read it before overwriting a displayed body — replacing the
-    /// message someone is halfway through answering is the one burst update that is never safe.
-    func hasResponseWindowDraft(sessionID: UUID) -> Bool {
-        responseWindowDraftSessionIDs.contains(sessionID)
-    }
-
-    /// Controller → view model. Not `@Published`: nothing renders off this, and republishing on a
-    /// composer edit would re-render every open panel.
-    func setResponseWindowHasDraft(sessionID: UUID, hasDraft: Bool) {
-        let hadDraft = responseWindowDraftSessionIDs.contains(sessionID)
-        if hasDraft {
-            responseWindowDraftSessionIDs.insert(sessionID)
-        } else {
-            responseWindowDraftSessionIDs.remove(sessionID)
-        }
-        if hadDraft,
-           !hasDraft,
-           let chatID = beeperResponseWindowTargets[sessionID]?.chatID {
-            flushBeeperResponses(chatID: chatID)
-        }
-    }
-
-    private func removeHermesResponseWindow(for sessionID: UUID) {
-        hermesResponseWindowStates.removeAll { $0.id == sessionID }
-        beeperResponseWindowTargets[sessionID] = nil
-        responseWindowDraftSessionIDs.remove(sessionID)
-        if beeperResponseWindowIDForActiveRecording == sessionID {
-            beeperResponseWindowIDForActiveRecording = nil
-        }
-        if focusedHermesResponseSessionID == sessionID {
-            focusedHermesResponseSessionID = hermesResponseWindowStates.last?.id
-        }
-    }
-
-    private func dismissBeeperResponseWindow(_ windowID: UUID?) {
-        guard let windowID else {
-            AppLog.dictation.log("Beeper response window dismiss skipped: no window id")
-            return
-        }
-        AppLog.dictation.log(
-            "Beeper response window dismiss id=\(windowID.uuidString, privacy: .public)"
-        )
-        removeHermesResponseWindow(for: windowID)
-    }
-
-    /// Beeper takes clipboard context when enabled, so the pasteboard is watched; otherwise
-    /// nothing polls it.
-    private var integrationClipboardContextNeeded: Bool {
-        beeperEnabled && beeperClipboardContextEnabled
-    }
-
-    private func updateClipboardMonitorEnabled() {
-        let enabled = integrationClipboardContextNeeded
-        Task { await hermesClipboardMonitor.setMonitoringEnabled(enabled) }
-    }
-
-    private func prepareBeeperContextCapture() {
-        cancelBeeperContextCapture()
-        guard beeperClipboardContextEnabled else { return }
-        let recordingStartedAt = Date()
-        let clipboardMonitor = hermesClipboardMonitor
-        let pasteboardChangeCount = Self.currentPasteboardChangeCount()
-        let retentionWindow = HermesClipboardContextPolicy.clampedRetentionWindow(
-            beeperClipboardTimeoutSeconds
-        )
-        beeperClipboardTask = Task.detached(priority: .userInitiated) {
-            await DictationViewModel.captureHermesClipboardContext(
-                recordingStartedAt: recordingStartedAt,
-                pasteboardChangeCount: pasteboardChangeCount,
-                retentionWindow: retentionWindow,
-                clipboardMonitor: clipboardMonitor
-            )
-        }
-    }
-
-    private func consumeBeeperClipboardContext() async -> String? {
-        let task = beeperClipboardTask
-        beeperClipboardTask = nil
-        return await task?.value
-    }
-
-    private func cancelBeeperContextCapture() {
-        beeperClipboardTask?.cancel()
-        beeperClipboardTask = nil
-    }
-
-    private func clearActiveBeeperRecording(cancelContext: Bool = false) {
-        activeBeeperPromptID = nil
-        let responseWindowID = beeperResponseWindowIDForActiveRecording
-        let chatID = responseWindowID.flatMap { beeperResponseWindowTargets[$0]?.chatID }
-        beeperResponseWindowIDForActiveRecording = nil
-        if let responseWindowID {
-            hermesResponseWindowStates = HermesResponseWindowLifecycle.replyRecordingCancelled(
-                hermesResponseWindowStates,
-                sessionID: responseWindowID
-            )
-        }
-        if cancelContext {
-            cancelBeeperContextCapture()
-        }
-        if let chatID,
-           beeperMutedUntil(chatID: chatID).map({ $0 > Date() }) != true {
-            flushBeeperResponses(chatID: chatID)
-        }
-    }
-
-    private nonisolated static func captureHermesClipboardContext(
-        recordingStartedAt: Date,
-        pasteboardChangeCount: Int,
-        retentionWindow: TimeInterval,
-        clipboardMonitor: ClipboardContextMonitor
-    ) async -> String? {
-        await clipboardMonitor.refreshSnapshot(
-            capturedAt: recordingStartedAt,
-            matchingChangeCount: pasteboardChangeCount
-        )
-        let snapshot = await clipboardMonitor.peekClipboardSnapshotIfRecent(
-            referenceDate: recordingStartedAt,
-            window: retentionWindow
-        )
-        let normalized = HermesClipboardContextPolicy.contextText(
-            snapshot?.text,
-            copiedAt: snapshot?.copiedAt ?? recordingStartedAt,
-            recordingStartedAt: recordingStartedAt,
-            retentionWindow: retentionWindow
-        )
-        if normalized != nil {
-            AppLog.dictation.log("Beeper clipboard context captured")
-        } else {
-            AppLog.dictation.log("Beeper clipboard context skipped because copied text was stale or unavailable")
-        }
-        return normalized
-    }
-
-    private static func currentPasteboardChangeCount() -> Int {
-        do {
-            let result = try ObjCExceptionHandler.catchException {
-                NSPasteboard.general.changeCount as NSNumber
-            }
-            return (result as? NSNumber)?.intValue ?? -1
-        } catch {
-            AppLog.dictation.warning("Beeper clipboard change count unavailable")
-            return -1
-        }
-    }
-
     private func handlePromptHotkey(
         id: UUID,
         phase: PromptHotkeyManager.TriggerPhase,
@@ -3566,7 +2320,7 @@ final class DictationViewModel: ObservableObject {
     ) async {
         let state = await controller.currentState()
         if id == BeeperHotkey.promptID {
-            guard beeperEnabled else { return }
+            guard beeper.isEnabled else { return }
             await handleBeeperPromptHotkey(
                 id: SimplePromptKind.dictation.promptID,
                 phase: phase,
@@ -3575,7 +2329,7 @@ final class DictationViewModel: ObservableObject {
             )
             return
         }
-        if activeBeeperPromptID != nil {
+        if beeper.activeRecordingPromptID != nil {
             return
         }
 
@@ -3920,20 +2674,6 @@ enum SimpleDefaultsKey {
 }
 
 private extension DictationViewModel {
-    static func clampedBeeperPollingInterval(_ value: Double) -> Double {
-        max(2, min(60, value))
-    }
-
-    static func sortBeeperMessagesAscending(_ lhs: BeeperMessage, _ rhs: BeeperMessage) -> Bool {
-        if let leftDate = lhs.timestamp, let rightDate = rhs.timestamp, leftDate != rightDate {
-            return leftDate < rightDate
-        }
-        if let leftSort = lhs.sortKey, let rightSort = rhs.sortKey, leftSort != rightSort {
-            return leftSort < rightSort
-        }
-        return lhs.id < rhs.id
-    }
-
     static func runModelComparison(request: ModelComparisonRequest,
                                    userMessage: String,
                                    userPrompt: String,
@@ -4054,21 +2794,6 @@ private extension DictationViewModel {
         // A new install opens on the Timeline; a saved page is kept.
         let raw = AppConfig.defaults.string(forKey: SimpleDefaultsKey.sidebar) ?? SimpleSidebarItem.history.rawValue
         return SimpleSidebarItem(rawValue: raw) ?? .history
-    }
-
-    static func loadBeeperSelection() -> HotkeyManager.Selection? {
-        guard let raw = AppConfig.defaults.string(forKey: SimpleDefaultsKey.beeperSelection) else {
-            return nil
-        }
-        return HotkeyManager.Selection(rawValue: raw)
-    }
-
-    func persistBeeperSelection() {
-        if let beeperSelection {
-            AppConfig.defaults.set(beeperSelection.rawValue, forKey: SimpleDefaultsKey.beeperSelection)
-        } else {
-            AppConfig.defaults.removeObject(forKey: SimpleDefaultsKey.beeperSelection)
-        }
     }
 }
 
@@ -4252,5 +2977,19 @@ extension DictationViewModel {
     static func loadLLMModel(defaults: UserDefaults = AppConfig.defaults) -> String {
         let stored = defaults.string(forKey: "llm.model") ?? AppConfig.defaultLLMModel
         return SimpleModeDefaults.replacingRetiredDefaultModel(stored)
+    }
+}
+
+extension DictationViewModel: BeeperControllerHost {
+    func beeperDidPostNotice(_ message: String?) {
+        settingsNotice = message
+    }
+
+    func beeperActivityDidChange() {
+        applyControllerStatus(controllerStatus)
+    }
+
+    func beeperHotkeyDidChange() {
+        refreshPromptHotkeys()
     }
 }

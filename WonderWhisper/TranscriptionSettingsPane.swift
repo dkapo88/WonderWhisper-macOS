@@ -6,7 +6,7 @@ import FluidAudio
 
 /// Settings → Transcription: dictation engine, language, cloud keys, and on-device models.
 struct TranscriptionSettingsPane: View {
-  @ObservedObject var vm: DictationViewModel
+  @Bindable var vm: DictationViewModel
   @State private var openRouterVoiceModels: [OpenRouterModel] = []
   @State private var isLoadingOpenRouterVoiceModels = false
   @State private var openRouterVoiceModelError: String?
