@@ -68,6 +68,53 @@ private final class SuspendedBeeperAPIClient: BeeperAPIClient {
   }
 }
 
+private final class RecordingSendBeeperAPIClient: BeeperAPIClient {
+  private let lock = NSLock()
+  private var sends = 0
+
+  init() {
+    super.init(accessTokenProvider: { "test-token" })
+  }
+
+  var sendCount: Int { lock.withLock { sends } }
+
+  override func send(
+    text: String,
+    replyToMessageID: String? = nil,
+    settings: BeeperSettings
+  ) async throws -> BeeperSendResponse {
+    lock.withLock { sends += 1 }
+    return BeeperSendResponse(chatID: settings.normalizedChatID, pendingMessageID: "pending")
+  }
+
+  override func listMessages(
+    settings: BeeperSettings,
+    cursor: String? = nil,
+    direction: MessageListDirection? = nil
+  ) async throws -> BeeperMessagePage {
+    BeeperMessagePage(items: [], newestCursor: cursor)
+  }
+}
+
+/// Stands in for the view model: its post-processing hook runs while LLM cleanup would be in
+/// flight, and can switch Beeper off at exactly that point.
+@MainActor
+private final class DisablingBeeperHost: BeeperControllerHost {
+  var onPostProcess: (() -> Void)?
+  private(set) var notices: [String?] = []
+
+  func beeperDidPostNotice(_ message: String?) { notices.append(message) }
+  func beeperActivityDidChange() {}
+  func beeperHotkeyDidChange() {}
+  func postProcessBeeperTranscriptIfNeeded(
+    _ rawTranscript: String,
+    turn: DictationController.TranscriptionOnlyResult
+  ) async -> String {
+    onPostProcess?()
+    return rawTranscript
+  }
+}
+
 @MainActor
 @Suite(.serialized)
 struct BeeperResponseFilterTests {
@@ -270,7 +317,7 @@ struct BeeperResponseFilterTests {
   }
 
   private func viewModel(
-    client: SuspendedBeeperAPIClient
+    client: BeeperAPIClient
   ) -> (viewModel: DictationViewModel, restore: () -> Void) {
     let viewModel = DictationViewModel(beeperClient: client)
     let originalPostProcessing = viewModel.beeper.postProcessingEnabled
@@ -279,6 +326,9 @@ struct BeeperResponseFilterTests {
     let originalSuppressFrontmost = viewModel.beeper.suppressWhenChatAppFrontmost
     let originalKeywords = viewModel.beeper.responseFilterKeywords
     let originalChats = viewModel.beeper.chats
+    let originalEnabled = viewModel.beeper.isEnabled
+    // Voice turns are only sent while Beeper is on (off is the shipped default).
+    viewModel.beeper.isEnabled = true
     viewModel.beeper.postProcessingEnabled = false
     viewModel.beeper.clipboardContextEnabled = false
     viewModel.beeper.responseMonitoringEnabled = false
@@ -292,6 +342,7 @@ struct BeeperResponseFilterTests {
       viewModel.beeper.suppressWhenChatAppFrontmost = originalSuppressFrontmost
       viewModel.beeper.responseFilterKeywords = originalKeywords
       viewModel.beeper.chats = originalChats
+      viewModel.beeper.isEnabled = originalEnabled
     })
   }
 
@@ -309,6 +360,49 @@ struct BeeperResponseFilterTests {
       transcriptionSeconds: 0,
       totalSeconds: 0
     )
+  }
+
+  @Test func disabledBeeperDropsTurnWithoutSending() async {
+    let client = RecordingSendBeeperAPIClient()
+    let (viewModel, restore) = viewModel(client: client)
+    defer { restore() }
+    viewModel.beeper.isEnabled = false
+
+    await viewModel.beeper.submitBeeperTurn(turn(), recordHistory: false)
+
+    #expect(client.sendCount == 0)
+    #expect(viewModel.beeper.connectionSucceeded == false)
+    #expect(viewModel.beeper.isSending == false)
+  }
+
+  @Test func disablingBeeperDuringCleanupPreventsTheSend() async {
+    let client = RecordingSendBeeperAPIClient()
+    let (viewModel, restore) = viewModel(client: client)
+    let host = DisablingBeeperHost()
+    defer {
+      viewModel.beeper.host = viewModel
+      restore()
+    }
+    viewModel.beeper.host = host
+    host.onPostProcess = { viewModel.beeper.isEnabled = false }
+
+    await viewModel.beeper.submitBeeperTurn(turn(), recordHistory: false)
+
+    #expect(client.sendCount == 0)
+    #expect(viewModel.beeper.connectionSucceeded == false)
+    #expect(viewModel.beeper.isSending == false)
+    #expect(host.notices.last == "Beeper is off. The dictation was not sent.")
+  }
+
+  @Test func enabledBeeperStillSendsTheTurn() async {
+    let client = RecordingSendBeeperAPIClient()
+    let (viewModel, restore) = viewModel(client: client)
+    defer { restore() }
+
+    await viewModel.beeper.submitBeeperTurn(turn(), recordHistory: false)
+
+    #expect(client.sendCount == 1)
+    #expect(viewModel.beeper.connectionSucceeded == true)
   }
 
   @Test func delayedVoiceSendHoldsM2UntilSuccessFreshlyPresentsIt() async throws {

@@ -301,7 +301,10 @@ final class BeeperController {
     )
     self.history = history
     // Off (the default), neither starts anything: no monitor task and no pasteboard polling.
-    updateClipboardMonitorEnabled()
+    // The clipboard monitor actor starts disabled, so only an enabled config needs the hop.
+    if clipboardContextNeeded {
+      updateClipboardMonitorEnabled()
+    }
     refreshBeeperResponseMonitor()
   }
 
@@ -563,7 +566,7 @@ final class BeeperController {
   }
 
   /// Appends a burst into the panel already showing this chat: the displayed body keeps the
-  /// message Dane was reading and the new ones join below it, and the reply target moves to
+  /// message the user was reading and the new ones join below it, and the reply target moves to
   /// the newest message.
   private func coalesceBeeperResponse(
     _ messages: [BeeperMessage],
@@ -703,6 +706,12 @@ final class BeeperController {
       host?.beeperDidPostNotice(connectionStatus)
       return
     }
+    // Beeper can be switched off while ASR runs; the turn is dropped, never sent.
+    guard isEnabled else {
+      clearActiveRecording(cancelContext: true)
+      reportBeeperTurnDroppedWhileDisabled()
+      return
+    }
 
     let responseWindowIDToDismiss = responseWindowID
       ?? responseWindowIDForActiveRecording
@@ -739,6 +748,12 @@ final class BeeperController {
         input: transcript,
         clipboardText: clipboardText
       )
+      // Clipboard and LLM cleanup above can take seconds; Beeper may have been turned off since.
+      guard isEnabled else {
+        responseWindowIDForActiveRecording = nil
+        reportBeeperTurnDroppedWhileDisabled()
+        return
+      }
       let settings = currentBeeperSettings(chatID: replyTarget?.chatID)
       if responseMonitoringEnabled {
         ensureBeeperResponseMonitorRunning()
@@ -797,6 +812,13 @@ final class BeeperController {
       connectionSucceeded = false
       host?.beeperDidPostNotice(connectionStatus)
     }
+  }
+
+  private func reportBeeperTurnDroppedWhileDisabled() {
+    AppLog.dictation.log("Beeper turn dropped: Beeper was disabled before send")
+    connectionStatus = "Beeper is off. The dictation was not sent."
+    connectionSucceeded = false
+    host?.beeperDidPostNotice(connectionStatus)
   }
 
   private func submitBeeperTextReply(_ text: String,
@@ -897,7 +919,7 @@ final class BeeperController {
   }
 
   /// Two paths, one write. The panel usually survives the send, so the common path mutates in
-  /// place. If Dane dismissed it mid-flight the state is gone, and the snapshot is the only thing
+  /// place. If the user dismissed it mid-flight the state is gone, and the snapshot is the only thing
   /// that can rebuild it — `BeeperReplyTarget` is two IDs, with no title, body or `isHTML`.
   ///
   /// Restoring the target is not bookkeeping. Without it, Retry finds no Beeper target and the
@@ -954,8 +976,7 @@ final class BeeperController {
       chatIDs.map { chatID in
         let settings = currentBeeperSettings(chatID: chatID)
         return Task { [weak self] in
-          guard let self else { return }
-          await self.monitorConfiguredBeeperChat(settings: settings)
+          await Self.monitorConfiguredBeeperChat(settings: settings) { self }
         }
       }
     }
@@ -966,7 +987,35 @@ final class BeeperController {
     refreshBeeperResponseMonitor()
   }
 
-  private func monitorConfiguredBeeperChat(settings: BeeperSettings) async {
+  /// Ambient poll loop. Holds the controller only through `owner()` for one call at a time and
+  /// never across `Task.sleep`, so dropping the last owner lets `deinit` run and cancel the task.
+  private static func monitorConfiguredBeeperChat(
+    settings: BeeperSettings,
+    owner: () -> BeeperController?
+  ) async {
+    guard let start = await owner()?.startAmbientMonitor(settings: settings) else { return }
+    var cursor = start.cursor
+    var seenMessageIDs = start.seenMessageIDs
+
+    while !Task.isCancelled {
+      let cycleStartedAt = Date()
+      guard let pollResult = await owner()?.pollConfiguredBeeperChatOnce(
+        settings: settings,
+        baselineDate: start.baselineDate,
+        cursor: cursor,
+        seenMessageIDs: seenMessageIDs
+      ) else { return }
+      cursor = pollResult.cursor
+      seenMessageIDs = pollResult.seenMessageIDs
+      let remainingInterval = start.interval - Date().timeIntervalSince(cycleStartedAt)
+      if remainingInterval > 0 {
+        try? await Task.sleep(nanoseconds: UInt64(remainingInterval * 1_000_000_000))
+      }
+    }
+  }
+
+  private func startAmbientMonitor(settings: BeeperSettings) async
+    -> (interval: Double, baselineDate: Date, cursor: String?, seenMessageIDs: Set<String>) {
     let interval = Self.clampedBeeperPollingInterval(responsePollingIntervalSeconds)
     let baselineDate = Date()
     var cursor: String?
@@ -984,22 +1033,7 @@ final class BeeperController {
         "Beeper ambient monitor baseline failed: \(error.localizedDescription, privacy: .public)"
       )
     }
-
-    while !Task.isCancelled {
-      let cycleStartedAt = Date()
-      let pollResult = await pollConfiguredBeeperChatOnce(
-        settings: settings,
-        baselineDate: baselineDate,
-        cursor: cursor,
-        seenMessageIDs: seenMessageIDs
-      )
-      cursor = pollResult.cursor
-      seenMessageIDs = pollResult.seenMessageIDs
-      let remainingInterval = interval - Date().timeIntervalSince(cycleStartedAt)
-      if remainingInterval > 0 {
-        try? await Task.sleep(nanoseconds: UInt64(remainingInterval * 1_000_000_000))
-      }
-    }
+    return (interval, baselineDate, cursor, seenMessageIDs)
   }
 
   private func pollConfiguredBeeperChatOnce(settings: BeeperSettings,
@@ -1213,7 +1247,7 @@ final class BeeperController {
     responseWindowStates.first { $0.id == sessionID }?.isRecordingReply ?? false
   }
 
-  /// True while this panel's text composer holds something Dane typed. The draft itself lives in
+  /// True while this panel's text composer holds something the user typed. The draft itself lives in
   /// `HermesResponseWindowController`; only this bit crosses over, pushed on the
   /// empty↔non-empty transition. Read it before overwriting a displayed body — replacing the
   /// message someone is halfway through answering is the one burst update that is never safe.
