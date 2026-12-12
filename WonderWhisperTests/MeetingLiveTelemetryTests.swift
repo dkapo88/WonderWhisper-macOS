@@ -85,4 +85,30 @@ struct MeetingLiveTelemetryTests {
     coordinator.restoreMeetingOverlayForCurrentSession()
     #expect(!overlay.hasAllocatedPanels)
   }
+
+  /// Regression: a new NSPanel already has a plain content view, which must not be taken for
+  /// mounted SwiftUI content. Nothing here orders a window on screen.
+  @Test func panelsMountTheirSwiftUIContentOnFirstUseAndUnmountWhenHidden() async {
+    let (coordinator, root) = await makeCoordinator()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let overlay = MeetingOverlayWindowController(coordinator: coordinator)
+
+    overlay.mountCompanionContent()
+    #expect(overlay.hasAllocatedPanels)
+    #expect(overlay.companionContentIsMounted)
+    #expect(!overlay.bubbleContentIsMounted)
+
+    // Minimising: the companion is unmounted and the bubble mounted.
+    overlay.hidePanel()
+    overlay.mountBubbleContent()
+    #expect(!overlay.companionContentIsMounted)
+    #expect(overlay.bubbleContentIsMounted)
+
+    // Restoring mounts the companion again; ending the meeting unmounts both.
+    overlay.hideBubble()
+    overlay.mountCompanionContent()
+    #expect(overlay.companionContentIsMounted && !overlay.bubbleContentIsMounted)
+    overlay.hidePanel()
+    #expect(!overlay.hasMountedContent)
+  }
 }

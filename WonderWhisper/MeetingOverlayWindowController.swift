@@ -46,6 +46,10 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
   /// The companion's tab, kept here so it survives the content being unmounted while the
   /// meeting is minimised to the bubble.
   private var selectedTab: MeetingOverlayTab = .transcript
+  /// The SwiftUI hosts while mounted. Tracked here rather than read from `contentView`: a new
+  /// panel already has a plain AppKit content view, and an unmounted one gets an empty view.
+  private var panelHost: NSView?
+  private var bubbleHost: NSView?
   private var autoStartPanel: NSPanel?
   private var autoStartTask: Task<Void, Never>?
   private var autoStartSessionID: UUID?
@@ -55,8 +59,12 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
 
   /// Whether the companion and bubble panels exist yet (tests).
   var hasAllocatedPanels: Bool { panel != nil || bubblePanel != nil }
+  /// Whether the companion's window currently shows its SwiftUI content (tests).
+  var companionContentIsMounted: Bool { panelHost.map { panel?.contentView === $0 } ?? false }
+  /// Whether the bubble's window currently shows its SwiftUI content (tests).
+  var bubbleContentIsMounted: Bool { bubbleHost.map { bubblePanel?.contentView === $0 } ?? false }
   /// Whether either panel currently hosts SwiftUI content (tests).
-  var hasMountedContent: Bool { panel?.contentView != nil || bubblePanel?.contentView != nil }
+  var hasMountedContent: Bool { companionContentIsMounted || bubbleContentIsMounted }
 
   init(coordinator: MeetingCoordinator) {
     self.coordinator = coordinator
@@ -169,10 +177,11 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
     return bubblePanel
   }
 
-  /// The companion's content, mounted when it is shown.
-  private func mountPanelContent(in panel: MeetingOverlayPanel) {
-    guard panel.contentView == nil else { return }
-    panel.contentView = NSHostingView(
+  /// Creates the companion if needed and mounts its SwiftUI content; shown by `show()`.
+  func mountCompanionContent() {
+    let panel = companionPanel()
+    guard panelHost == nil else { return }
+    let host = NSHostingView(
       rootView: MeetingOverlayView(
         coordinator: coordinator,
         askController: askController,
@@ -181,30 +190,48 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
         onDiscard: { [weak self] in self?.confirmDiscard() }
       )
     )
+    panel.contentView = host
+    panelHost = host
+  }
+
+  /// Creates the bubble if needed and mounts its SwiftUI content; shown by `showBubble()`.
+  func mountBubbleContent() {
+    let bubblePanel = meetingBubblePanel()
+    guard bubbleHost == nil else { return }
+    let host = NSHostingView(rootView: MeetingOverlayBubbleContainerView(coordinator: coordinator))
+    bubblePanel.contentView = host
+    bubbleHost = host
   }
 
   /// Hides the companion and unmounts its content, so a hidden companion renders nothing.
   /// A sheet still attached (the discard alert) keeps it mounted until the sheet ends.
-  private func hidePanel() {
+  func hidePanel() {
     guard let panel else { return }
     panel.orderOut(nil)
-    if panel.attachedSheet == nil { panel.contentView = nil }
+    if panel.attachedSheet == nil { unmountPanelContent() }
   }
 
   private func unmountPanelContentIfHidden() {
     guard let panel, !panel.isVisible, panel.attachedSheet == nil else { return }
-    panel.contentView = nil
+    unmountPanelContent()
   }
 
-  private func hideBubble() {
-    guard let bubblePanel else { return }
+  private func unmountPanelContent() {
+    guard let panel, panelHost != nil else { return }
+    panel.contentView = NSView()
+    panelHost = nil
+  }
+
+  func hideBubble() {
+    guard let bubblePanel, bubbleHost != nil else { return }
     bubblePanel.orderOut(nil)
-    bubblePanel.contentView = nil
+    bubblePanel.contentView = NSView()
+    bubbleHost = nil
   }
 
   private func show() {
+    mountCompanionContent()
     let panel = companionPanel()
-    mountPanelContent(in: panel)
     if !hasPositionedPanel {
       positionPanel()
       hasPositionedPanel = true
@@ -268,13 +295,8 @@ final class MeetingOverlayWindowController: NSObject, NSWindowDelegate {
       positionBubble()
     }
     hidePanel()
-    let bubblePanel = meetingBubblePanel()
-    if bubblePanel.contentView == nil {
-      bubblePanel.contentView = NSHostingView(
-        rootView: MeetingOverlayBubbleContainerView(coordinator: coordinator)
-      )
-    }
-    bubblePanel.orderFrontRegardless()
+    mountBubbleContent()
+    meetingBubblePanel().orderFrontRegardless()
   }
 
   private var bubbleIsVisibleOnScreen: Bool {
