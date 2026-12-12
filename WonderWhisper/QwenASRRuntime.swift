@@ -108,6 +108,7 @@ actor QwenASRRuntime {
       scheduleIdleUnloadIfIdle()
     }
     let ranges = QwenASRManager.transcriptionChunkRanges(sampleCount: samples.count)
+    let loader = self.loader
     var retriedRetired = false
     while true {
       let box = try await readyEngine(respectCooldown: true)
@@ -115,6 +116,8 @@ actor QwenASRRuntime {
       do {
         outcome = try await inference.run { () throws -> ChunkedDecode in
           guard !box.retired else { throw InternalError.retired }
+          // Return the decode's pooled Metal buffers now rather than at the idle unload.
+          defer { loader.releaseDecodeBuffers() }
           return Self.decodeChunks(
             samples: samples,
             ranges: ranges,
@@ -325,6 +328,19 @@ actor QwenASRRuntime {
       box.engine.unload()
       loader.clearCache()
     }
+  }
+
+  /// macOS reported memory pressure: unload the engine (weights and MLX cache) unless a
+  /// decode or load is running, in which case it finishes and clears its own buffers. Returns
+  /// whether an engine was unloaded. The next dictation reloads and re-verifies the model.
+  @discardableResult
+  func handleMemoryPressure() async -> Bool {
+    guard inFlight == 0, loadTask == nil, let box = engine else { return false }
+    cancelIdleUnload()
+    engine = nil
+    record("memory pressure — unloading load#\(box.generation)")
+    await retire(box)
+    return true
   }
 
   private func cancelIdleUnload() {

@@ -119,21 +119,29 @@ final class KeychainService {
 
     func getSecret(forKey key: String) -> String? {
         if let value = Self.qaLaunchSecret(forKey: key) { return value }
+        // A missing key is cached as missing too; a failed read is not cached.
         return Self.cache.value(forKey: key) { loadSecret(forKey: key) }
     }
 
-    private func loadSecret(forKey key: String) -> String? {
-        if let store = Self.testSecrets { return store.value(forKey: key) }
-        if let value = getSecret(forKey: key, service: Self.service) {
-            return value
+    /// The current service first, then the original one (migrating a value found there). As
+    /// before, an unreadable current item still falls back to the original service; the result
+    /// is "not found" only when neither service has the item.
+    private func loadSecret(forKey key: String) -> KeychainReadResult {
+        if let store = Self.testSecrets {
+            return store.value(forKey: key).map(KeychainReadResult.found) ?? .notFound
         }
-
-        if let value = getSecret(forKey: key, service: Self.originalService) {
+        let current = readSecret(forKey: key, service: Self.service)
+        if case .found = current { return current }
+        let original = readSecret(forKey: key, service: Self.originalService)
+        switch original {
+        case .found(let value):
             try? setSecret(value, forKey: key)
-            return value
+            return original
+        case .notFound:
+            return current
+        case .failed:
+            return current == .notFound ? original : current
         }
-
-        return nil
     }
 
     /// Like `getSecret(forKey:)`, but reports a read failure (locked Keychain, denied access)
@@ -171,23 +179,6 @@ final class KeychainService {
             return .failed(errSecDecode)
         }
         return .found(Self.normalizedSecret(value))
-    }
-
-    private func getSecret(forKey key: String, service: String) -> String? {
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: key,
-            kSecAttrService as String: service,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecUseAuthenticationContext as String: context
-        ]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8).map(Self.normalizedSecret)
     }
 }
 

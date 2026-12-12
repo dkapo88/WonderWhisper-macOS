@@ -4,10 +4,19 @@ import OSLog
 
 @MainActor
 final class HistoryStore: ObservableObject {
-    @Published private(set) var entries: [HistoryEntry] = []
+    @Published private(set) var entries: [HistoryEntry] = [] {
+        didSet { cachedDisplayEntries = nil }
+    }
     /// Other Macs' entries from iCloud sync, kept apart: never saved here and never counted by
     /// retention. The history limit is this Mac's own; every imported entry is shown.
-    @Published private(set) var importedEntries: [HistoryEntry] = []
+    @Published private(set) var importedEntries: [HistoryEntry] = [] {
+        didSet { cachedDisplayEntries = nil }
+    }
+    /// `displayEntries`, built once per change of `entries` or `importedEntries` rather than on
+    /// every read (the sidebar counts and the Timeline both read it on each render).
+    private var cachedDisplayEntries: [HistoryEntry]?
+    /// How many times `displayEntries` was rebuilt; lets tests see the cache hold.
+    private(set) var displayEntriesBuildCount = 0
     private(set) var importedOrigins: [UUID: String] = [:]
     /// Called before a user's delete removes anything; false means it couldn't be recorded
     /// for sync and must not happen yet.
@@ -26,7 +35,6 @@ final class HistoryStore: ObservableObject {
     private let entriesDir: URL
     private let audioDir: URL
     private let imageDir: URL
-    private let decoder = JSONDecoder()
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
@@ -68,15 +76,21 @@ final class HistoryStore: ObservableObject {
         // Cancel any pending initial load work
         initialLoadWorkItem?.cancel()
         
-        // Create new work item
+        // List the files and decode the kept entries in one background pass, then publish them
+        // in a single update. Loading them 20 at a time published once per page, and every
+        // update re-rendered the views observing the store.
+        let limit = maxEntries
         let workItem = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.loadEntryFiles()
-            
+            let endIndex = min(limit, self.allEntryFiles.count)
+            let files = Array(self.allEntryFiles[0..<endIndex])
+            let loaded = self.decodeEntries(files)
+
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.isLoadingInitial = false
-                self.loadNextPage()
+                self.finishPage(loaded, endIndex: endIndex, readAny: !files.isEmpty)
             }
         }
         
@@ -130,15 +144,8 @@ final class HistoryStore: ObservableObject {
             
             let endIndex = min(self.currentIndex + pageSize, self.allEntryFiles.count)
             let filesToLoad = Array(self.allEntryFiles[self.currentIndex..<endIndex])
-            
-            var newEntries: [HistoryEntry] = []
-            for f in filesToLoad {
-                if let data = try? Data(contentsOf: f, options: .mappedIfSafe),
-                   let entry = try? self.decoder.decode(HistoryEntry.self, from: data) {
-                    newEntries.append(entry)
-                }
-            }
-            
+            let newEntries = self.decodeEntries(filesToLoad)
+
             DispatchQueue.main.async {
                 self.finishPage(newEntries, endIndex: endIndex, readAny: !filesToLoad.isEmpty)
             }
@@ -149,10 +156,13 @@ final class HistoryStore: ObservableObject {
     /// read can leave less room than the read was given, so only what fits is shown and the
     /// rest stays on disk. Retention on disk runs only on the write path.
     func finishPage(_ newEntries: [HistoryEntry], endIndex: Int, readAny: Bool) {
-        entries.append(contentsOf: newEntries.prefix(max(0, maxEntries - entries.count)))
+        let fitting = newEntries.prefix(max(0, maxEntries - entries.count))
+        if !fitting.isEmpty { entries.append(contentsOf: fitting) }
         currentIndex = endIndex
-        hasMoreEntries = endIndex < allEntryFiles.count
-        isLoadingMore = false
+        // Assign published flags only on change: each assignment notifies every observer.
+        let hasMore = endIndex < allEntryFiles.count
+        if hasMoreEntries != hasMore { hasMoreEntries = hasMore }
+        if isLoadingMore { isLoadingMore = false }
         // The list merges in other Macs' entries by date, so it needs all of this
         // Mac's kept entries, not just the first page.
         if hasMoreEntries, readAny, entries.count < maxEntries {
@@ -341,9 +351,13 @@ final class HistoryStore: ObservableObject {
 
     /// This Mac's entries and other Macs' entries, newest first.
     var displayEntries: [HistoryEntry] {
+        if let cachedDisplayEntries { return cachedDisplayEntries }
         let own = Set(entries.map(\.id))
-        return (entries + importedEntries.filter { !own.contains($0.id) })
+        let merged = (entries + importedEntries.filter { !own.contains($0.id) })
             .sorted { $0.date > $1.date }
+        cachedDisplayEntries = merged
+        displayEntriesBuildCount += 1
+        return merged
     }
 
     var historyDirectory: URL { baseDir }
@@ -393,6 +407,15 @@ final class HistoryStore: ObservableObject {
 // MARK: - Private helpers
 private extension HistoryStore {
     static let defaultsMaxKey = "history.maxEntries"
+
+    /// Decodes entry files, skipping any that are unreadable. Runs on `backgroundQueue`.
+    nonisolated func decodeEntries(_ files: [URL]) -> [HistoryEntry] {
+        let decoder = JSONDecoder()
+        return files.compactMap { file in
+            guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
+            return try? decoder.decode(HistoryEntry.self, from: data)
+        }
+    }
 
     func enforceMaxEntries() {
         guard entries.count > maxEntries else { return }

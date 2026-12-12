@@ -18,9 +18,16 @@ protocol QwenASREngineLoader {
   func load(directory: URL, log: (String) -> Void) throws -> QwenASREngine
   /// Drops MLX's buffer cache between a failed attempt and the retry.
   func clearCache()
+  /// Frees the buffers a finished decode left in MLX's cache, keeping the evaluated weights
+  /// resident. Runs on the inference queue after every decode.
+  func releaseDecodeBuffers()
 }
 
 extension QwenASREngineLoader {
+  /// MLX keeps a finished decode's intermediate Metal buffers (often hundreds of MiB of unified
+  /// memory) pooled for reuse; clearing the cache returns them without touching the weights.
+  func releaseDecodeBuffers() { clearCache() }
+
   func verifyFiles(directory: URL) throws -> String {
     let shards = try QwenWeightIntegrity.verify(directory: directory)
     return shards

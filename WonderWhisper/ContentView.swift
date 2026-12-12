@@ -27,7 +27,7 @@ struct ContentView: View {
 
   var body: some View {
     NavigationSplitView {
-      MainSidebar(vm: vm, history: vm.history, meetings: vm.meetingCoordinator, selection: selectionBinding)
+      MainSidebar(history: vm.history, meetings: vm.meetingCoordinator, selection: selectionBinding)
         .navigationSplitViewColumnWidth(min: 180, ideal: Layout.sidebar, max: 260)
         .safeAreaInset(edge: .bottom, spacing: 0) {
           MainSidebarFooter(updates: UpdaterController.shared.availability)
@@ -192,7 +192,6 @@ private struct HeaderBar<Header: View>: ViewModifier {
 
 /// The sidebar with live counts beside the Timeline filters.
 private struct MainSidebar: View {
-  @ObservedObject var vm: DictationViewModel
   @ObservedObject var history: HistoryStore
   @ObservedObject var meetings: MeetingCoordinator
   @Binding var selection: SimpleSidebarItem?

@@ -83,12 +83,43 @@ extension ParakeetVocabularyBoosting {
   }
 }
 
+/// A lazily loaded model that can be evicted. A load that started before an eviction still
+/// hands its result to the caller that awaited it, but is not kept: otherwise a load finishing
+/// just after a memory-pressure unload would pin the model again.
+struct EvictableModelCache<Model> {
+  private(set) var model: Model?
+  private var generation = 0
+
+  /// Token for a load starting now; pass it back to `keep`.
+  func beginLoad() -> Int { generation }
+
+  /// Keeps a finished load unless the cache was evicted since it began. Returns whether it kept it.
+  @discardableResult
+  mutating func keep(_ loaded: Model, loadedAt token: Int) -> Bool {
+    guard token == generation else { return false }
+    model = loaded
+    return true
+  }
+
+  /// Drops the model and orphans any load in flight. Returns whether a model was held.
+  @discardableResult
+  mutating func evict() -> Bool {
+    generation += 1
+    defer { model = nil }
+    return model != nil
+  }
+}
+
 /// Shares one loaded copy of the CTC model between dictation and meetings.
 actor ParakeetCtcModelStore {
   static let shared = ParakeetCtcModelStore()
 
   private let log = Logger(subsystem: AppConfig.bundleIdentifier, category: "ParakeetVocab")
-  private var models: CtcModels?
+  /// ~100–200 MiB of CoreML. Released with the dictation Parakeet model and on memory pressure;
+  /// meetings keep their own reference for the meeting's length, so unloading never pulls it
+  /// from under a live session.
+  private var cache = EvictableModelCache<CtcModels>()
+  private var models: CtcModels? { cache.model }
   private var loadTask: Task<CtcModels, Error>?
   private var downloadTask: Task<Void, Error>?
 
@@ -114,6 +145,7 @@ actor ParakeetCtcModelStore {
       startBackgroundDownload()
       return nil
     }
+    let token = cache.beginLoad()
     let task: Task<CtcModels, Error>
     if let loadTask {
       task = loadTask
@@ -129,7 +161,7 @@ actor ParakeetCtcModelStore {
     defer { loadTask = nil }
     do {
       let loaded = try await task.value
-      models = loaded
+      cache.keep(loaded, loadedAt: token)
       return loaded
     } catch {
       let message = error.localizedDescription
@@ -137,6 +169,15 @@ actor ParakeetCtcModelStore {
       AppLog.dictation.error("[ParakeetVocab] CTC load failed: \(message)")
       return nil
     }
+  }
+
+  /// Releases the loaded CTC model; the next boosted dictation loads it again in the background.
+  /// A load in flight finishes for its caller but is not kept.
+  func unload(reason: String) {
+    loadTask = nil
+    guard cache.evict() else { return }
+    log.notice("[ParakeetVocab] CTC model unloaded: \(reason, privacy: .public)")
+    AppLog.dictation.log("[ParakeetVocab] CTC model unloaded: \(reason, privacy: .public)")
   }
 
   /// Download the CTC model (Settings button). Coalesces with any background

@@ -50,7 +50,7 @@ final class StreamingTranscriptOverlay {
       isRecording: viewModel.$isRecording,
       engine: viewModel.$simpleVoiceEngine,
       parakeetLive: viewModel.$parakeetLiveActive,
-      previewText: viewModel.$sonioxPreviewText,
+      previewText: viewModel.sonioxPreviewTextPublisher,
       dictationError: viewModel.$dictationError,
       visibility: { [weak self] shouldShow in
         guard let self else { return }
