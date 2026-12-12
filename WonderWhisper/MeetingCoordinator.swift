@@ -575,7 +575,11 @@ final class MeetingCoordinator: ObservableObject {
   }
 
   func resumeMeeting(_ session: MeetingSession) async {
-    guard var currentSession = self.session(withID: session.id),
+    guard let summary = self.session(withID: session.id), canResumeMeeting(summary) else { return }
+    // Resume appends to the transcript and offsets the timeline by its end: load it first.
+    guard await loadTranscript(for: session.id) != nil,
+          var currentSession = self.session(withID: session.id),
+          currentSession.isTranscriptLoaded,
           canResumeMeeting(currentSession) else { return }
     let retainedAudioFiles = await store.audioFiles(for: currentSession.id)
     // A delete from another Mac may have moved it to the Bin meanwhile.
@@ -1264,8 +1268,15 @@ final class MeetingCoordinator: ObservableObject {
   }
 
   func exportToObsidian(_ session: MeetingSession) async {
+    guard await loadTranscriptIfEligible(session.id, { $0.isIdleForContent($1) }) else {
+      if self.session(withID: session.id).map(isIdleForContent) != true {
+        lastError = "Wait for the meeting transcript to finish saving before exporting it."
+      }
+      return
+    }
     guard canUseMeetingContent(session.id),
           let currentSession = self.session(withID: session.id),
+          currentSession.isTranscriptLoaded,
           currentSession.status.isTerminal,
           finalizationTasks[session.id] == nil,
           !noteGenerationSessionIDs.contains(session.id) else {
@@ -1292,8 +1303,12 @@ final class MeetingCoordinator: ObservableObject {
   }
 
   func regenerateNotes(for session: MeetingSession) async {
+    guard await loadTranscriptIfEligible(session.id, { $0.isIdleForContent($1) }) else {
+      return
+    }
     guard canUseMeetingContent(session.id),
           let currentSession = self.session(withID: session.id),
+          currentSession.isTranscriptLoaded,
           currentSession.status.isTerminal,
           finalizationTasks[session.id] == nil,
           noteGenerationSessionIDs.insert(session.id).inserted else {
@@ -1415,6 +1430,10 @@ final class MeetingCoordinator: ObservableObject {
       lastError = "Wait for the meeting note to finish before sending it to a webhook."
       return
     }
+    guard current.isTranscriptLoaded else {
+      afterLoadingTranscript(of: session.id) { $0.sendToWebhooks(session, endpointID: endpointID) }
+      return
+    }
     let targets = endpointID.map { [$0] }
     let started = webhooks.send(current, event: .noteResent, endpointIDs: targets)
     statusMessage = started == 0 ? "No webhook to send to" : "Sending to webhook"
@@ -1472,6 +1491,12 @@ final class MeetingCoordinator: ObservableObject {
       lastError = "Wait for the meeting note to finish before sending it to a webhook."
       return
     }
+    guard current.isTranscriptLoaded else {
+      afterLoadingTranscript(of: session.id) {
+        $0.resendWebhookParts(session, endpointID: endpointID, selection: selection)
+      }
+      return
+    }
     switch webhooks.resendParts(current, endpointID: endpointID, selection: selection) {
     case let .started(parts):
       let list = parts.map(String.init).joined(separator: ", ")
@@ -1490,6 +1515,10 @@ final class MeetingCoordinator: ObservableObject {
     guard canUseMeetingContent(session.id),
           !noteGenerationSessionIDs.contains(session.id),
           let currentSession = self.session(withID: session.id) else { return }
+    guard currentSession.isTranscriptLoaded else {
+      afterLoadingTranscript(of: session.id) { $0.copyMarkdown(session) }
+      return
+    }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(
       MeetingObsidianExporter.document(for: currentSession),
@@ -1610,6 +1639,9 @@ final class MeetingCoordinator: ObservableObject {
 
   /// Asks the summary model for names for the meeting's unnamed speakers.
   func requestSpeakerNameSuggestions(for sessionID: UUID) async {
+    guard await loadTranscriptIfEligible(sessionID, { coordinator, session in
+      coordinator.canUseMeetingContent(session.id) && session.status.isTerminal
+    }) else { return }
     guard canUseMeetingContent(sessionID),
           let session = session(withID: sessionID), session.status.isTerminal else { return }
     let model = noteModel.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
@@ -1623,7 +1655,9 @@ final class MeetingCoordinator: ObservableObject {
   }
 
   private func editSpeakers(in sessionID: UUID, _ edit: (inout MeetingSession) -> Void) {
-    guard canUseMeetingContent(sessionID), var session = session(withID: sessionID) else { return }
+    // Who the speakers are comes from the transcript; the page loads it before showing them.
+    guard canUseMeetingContent(sessionID), var session = session(withID: sessionID),
+          session.isTranscriptLoaded else { return }
     let before = session
     edit(&session)
     guard session != before else { return }
@@ -1634,6 +1668,7 @@ final class MeetingCoordinator: ObservableObject {
   /// Labels the call's voices with the on-Mac diarizer when the live engine didn't.
   private func runSpeakerPass(for sessionID: UUID) async {
     guard let session = session(withID: sessionID),
+          session.isTranscriptLoaded,
           !session.audioFiles.isEmpty,
           MeetingSpeakerPassService.needsPass(session.transcriptTokens) else { return }
     if activeSessionID == nil, !isStarting {
@@ -1674,6 +1709,7 @@ final class MeetingCoordinator: ObservableObject {
   private func suggestSpeakerNames(for sessionID: UUID, model: String) async {
     guard canUseMeetingContent(sessionID),
           let session = session(withID: sessionID),
+          session.isTranscriptLoaded,
           !MeetingSpeakerNameSuggester.candidates(in: session.speakerDirectory).isEmpty,
           speakerSuggestionSessionIDs.insert(sessionID).inserted else { return }
     defer { speakerSuggestionSessionIDs.remove(sessionID) }
@@ -1887,6 +1923,11 @@ final class MeetingCoordinator: ObservableObject {
       }
       lastError = missingKey.error
       statusMessage = missingKey.status
+      return
+    }
+    if let resumedSession, !resumedSession.isTranscriptLoaded {
+      // Never resume over a transcript that is still on disk only.
+      lastError = "Meeting could not be resumed safely: its transcript is not loaded."
       return
     }
     isStarting = true
@@ -2719,6 +2760,60 @@ final class MeetingCoordinator: ObservableObject {
     sessions.first(where: { $0.id == id })
   }
 
+  /// Loads a meeting's transcript into `sessions` when only its summary is there (as after
+  /// launch), for its page, an export, a resume or a model pass. Returns the meeting with its
+  /// transcript, or nil when it is gone or the transcript can't be read; a meeting from
+  /// another Mac always has its transcript.
+  @discardableResult
+  func loadTranscript(for id: UUID) async -> MeetingSession? {
+    guard let current = session(withID: id) else {
+      return importedSessions.first { $0.id == id }
+    }
+    if current.isTranscriptLoaded { return current }
+    do {
+      let tokens = try await store.loadTranscript(for: id)
+      guard var latest = session(withID: id) else { return nil }
+      if !latest.isTranscriptLoaded {
+        latest.attachTranscript(tokens)
+        replace(latest)
+      }
+      return latest
+    } catch {
+      guard session(withID: id) != nil else { return nil }
+      lastError = "The meeting transcript could not be read: \(error.localizedDescription)"
+      return nil
+    }
+  }
+
+  /// Loads the transcript only for a meeting `isEligible` accepts, so an action refused now is
+  /// never started by a load that finishes after its state changed. False when refused or the
+  /// transcript can't be read; the caller re-checks its guards afterwards.
+  private func loadTranscriptIfEligible(
+    _ id: UUID, _ isEligible: (MeetingCoordinator, MeetingSession) -> Bool
+  ) async -> Bool {
+    guard let current = session(withID: id), isEligible(self, current) else { return false }
+    if current.isTranscriptLoaded { return true }
+    return await loadTranscript(for: id) != nil
+  }
+
+  /// Finished and not being finalized, summarized or discarded: export and regenerate wait.
+  private func isIdleForContent(_ session: MeetingSession) -> Bool {
+    canUseMeetingContent(session.id) && session.status.isTerminal
+      && finalizationTasks[session.id] == nil && !noteGenerationSessionIDs.contains(session.id)
+  }
+
+  /// Runs a synchronous action again once the meeting's transcript is loaded.
+  private func afterLoadingTranscript(
+    of id: UUID, _ action: @escaping @MainActor (MeetingCoordinator) -> Void
+  ) {
+    Task { [weak self] in
+      guard let self, await self.loadTranscript(for: id)?.isTranscriptLoaded == true else {
+        return
+      }
+      action(self)
+    }
+  }
+
   private func pollMeetingDetector() async {
     guard !isLoadingSessions,
           automaticDetectionEnabled,
@@ -3017,21 +3112,41 @@ extension MeetingCoordinator {
   }
 
   /// A finished, idle meeting without its audio list and export path; nil while it is
-  /// recording, processing, discarding or has unsaved notes.
-  func syncableSession(_ id: UUID) -> MeetingSession? {
-    guard !isStarting, !isStopping, var session = session(withID: id), session.status.isTerminal,
+  /// recording, processing, discarding or has unsaved notes. Its transcript is the one in
+  /// memory, else `storedTranscript` (read from disk just before); a record always carries
+  /// the whole transcript, so a meeting with neither is not syncable this pass.
+  func syncableSession(
+    _ id: UUID, storedTranscript: [MeetingTranscriptToken]?
+  ) -> MeetingSession? {
+    guard var session = idleSession(id) else { return nil }
+    if !session.isTranscriptLoaded {
+      guard let storedTranscript else { return nil }
+      session.attachTranscript(storedTranscript)
+    }
+    session.audioFiles = []
+    session.exportedMarkdownPath = nil
+    return session
+  }
+
+  /// The transcript on disk of a meeting whose transcript is not in memory, for sync, without
+  /// keeping it in memory; nil when it is in memory already or can't be read.
+  func storedTranscriptForSync(_ id: UUID) async -> [MeetingTranscriptToken]? {
+    guard let session = idleSession(id), !session.isTranscriptLoaded else { return nil }
+    return try? await store.loadTranscript(for: id)
+  }
+
+  private func idleSession(_ id: UUID) -> MeetingSession? {
+    guard !isStarting, !isStopping, let session = session(withID: id), session.status.isTerminal,
           session.pendingDiscard == nil, id != activeSessionID, discardingSessionID != id,
           finalizationTasks[id] == nil, !noteGenerationSessionIDs.contains(id),
           manualNotesDrafts[id] == nil else { return nil }
-    session.audioFiles = []
-    session.exportedMarkdownPath = nil
     return session
   }
 
   /// A delete made on another Mac: the meeting goes to the Bin, once it is idle.
   /// It leaves the list before the move, so a resume can't pick it up while it goes.
   func trashSyncedSession(_ id: UUID, if allowed: @escaping @Sendable () -> Bool) async -> Bool {
-    guard syncableSession(id) != nil,
+    guard idleSession(id) != nil,
           let index = sessions.firstIndex(where: { $0.id == id }) else { return false }
     let session = sessions.remove(at: index)
     if selectedSessionID == id { selectedSessionID = sessions.first?.id }

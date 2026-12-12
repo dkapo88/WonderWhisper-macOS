@@ -18,10 +18,14 @@ struct MeetingSyncLocal: RecordSyncLocal {
   }
 
   /// The meeting and its date are taken in one main-actor turn, so no edit through the
-  /// coordinator lands between them.
+  /// coordinator lands between them. A record always carries the whole transcript: when only
+  /// the meeting's summary is in memory, `transcript.json` is read first (and not kept), and
+  /// a transcript loaded meanwhile wins over it.
   func read(_ id: UUID) async -> (record: MeetingSession, modifiedAt: Date)? {
-    await MainActor.run { () -> (record: MeetingSession, modifiedAt: Date)? in
-      guard let session = coordinator()?.syncableSession(id),
+    guard let coordinator = await MainActor.run(body: { coordinator() }) else { return nil }
+    let storedTranscript = await coordinator.storedTranscriptForSync(id)
+    return await MainActor.run { () -> (record: MeetingSession, modifiedAt: Date)? in
+      guard let session = coordinator.syncableSession(id, storedTranscript: storedTranscript),
             let date = modificationDate(id) else { return nil }
       return (session, date)
     }
@@ -34,7 +38,7 @@ struct MeetingSyncLocal: RecordSyncLocal {
       try? directory.appendingPathComponent(name)
         .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
-    guard let manifest = date("manifest.json") else { return nil }
+    guard let manifest = date(MeetingSessionStore.manifestFilename) else { return nil }
     return max(manifest, date("manual-notes.md") ?? manifest)
   }
 

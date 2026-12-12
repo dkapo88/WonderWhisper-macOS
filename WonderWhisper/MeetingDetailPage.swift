@@ -35,6 +35,13 @@ struct MeetingDetailPage: View {
       }
     }
     .onAppear { coordinator.selectedSessionID = sessionID }
+    // After launch meetings hold only their summary; the transcript loads when one is opened
+    // (again if it was ever dropped from memory).
+    .task(id: TranscriptLoad(sessionID: sessionID, loaded: session?.isTranscriptLoaded ?? true)) {
+      if session?.isTranscriptLoaded == false {
+        await coordinator.loadTranscript(for: sessionID)
+      }
+    }
     .onChange(of: coordinator.lastError) { _, error in
       if let error { actionError = error }
     }
@@ -72,6 +79,11 @@ struct MeetingDetailPage: View {
     } message: {
       Text(actionError ?? "")
     }
+  }
+
+  private struct TranscriptLoad: Equatable {
+    let sessionID: UUID
+    let loaded: Bool
   }
 
   private var backButton: some View {
@@ -288,7 +300,9 @@ private struct MeetingDetailView: View {
                 !(livePreviews[$0] ?? "").isEmpty
               }
               if blocks.isEmpty, previewSources.isEmpty {
-                Text(isActive ? "Listening…" : "No transcript was captured.")
+                Text(isActive ? "Listening…"
+                  : session.isTranscriptLoaded ? "No transcript was captured."
+                  : "Loading transcript…")
                   .foregroundStyle(.secondary)
               } else {
                 ForEach(blocks) { block in

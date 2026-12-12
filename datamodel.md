@@ -202,6 +202,24 @@ erDiagram
 
 **MeetingSession**: One manually or automatically captured meeting. The manifest is saved
 throughout recording so an app restart can recover an unfinished session as `interrupted`.
+
+Storage is one folder per meeting, `Meetings/<uuid>/`: `manifest.json` (every field below except
+`transcriptTokens`, plus `transcriptSummary` `{tokenCount, hasText}`), `transcript.json`
+(`{sessionID, tokens}`), `manual-notes.md`, the CAF segments and, during a resume,
+`.resume-checkpoint.json` (which also keeps the earlier `transcript.json` bytes so a discarded
+resume restores them). A save writes `transcript.json` atomically before `manifest.json`, so a
+crash never leaves a manifest without its transcript. Launch (`MeetingSessionStore.loadAll()`)
+and MCP listings read manifests only; the app keeps each meeting as a summary
+(`isTranscriptLoaded` false, `transcriptTokens` empty, never encoded) and loads one transcript
+on demand (`loadTranscript(for:)`) when the meeting is opened, exported, resumed, summarized,
+sent to a webhook or synced. Saving a summary writes the manifest only and never touches
+`transcript.json`; a full encoding (a sync record) of a summary throws, so a summary can't
+truncate a transcript here or on another Mac. Sync records stay full `MeetingSession`s with
+`transcriptTokens` inline. Legacy folders (tokens inline in `manifest.json`, no
+`transcript.json`) read unchanged and are never rewritten by reading; their next save moves the
+inline tokens to `transcript.json` before the manifest that held them is replaced. When both
+exist, `transcript.json` wins. Timeline search matches title, notes and app only, so it never
+needs a transcript.
 System and microphone audio are kept as separate one-minute, 16 kHz mono CAF segments. A private
 Core Audio process tap captures system audio before output volume and device routing; manual meetings
 use a global tap excluding WonderWhisper, while automatic meetings include only matching meeting-app
@@ -253,7 +271,7 @@ microphone/system capture distinction and suppress matching acoustic echo at ren
 tokens may carry a diarizer speaker label (Soniox, Grok 1-based, or the on-Mac pass); microphone
 tokens never do. Tokens from the retired single-stream Soniox beta use the `mixed` source.
 Soniox non-final tokens are shown only as a replaceable transient live tail. They are never persisted
-or used for context; only final tokens enter the manifest.
+or used for context; only final tokens are saved (in `transcript.json`).
 
 Manual notes are atomically saved as a small local sidecar file while the user types, then committed
 to the manifest on focus loss or meeting stop; an empty sidecar records an intentional clear. They

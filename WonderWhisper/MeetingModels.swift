@@ -144,7 +144,16 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
   var automaticallyStarted: Bool
   var transcriptionEngine: MeetingTranscriptionEngine?
   var status: MeetingStatus
+  /// The transcript, or empty while only the meeting's summary is in memory: see
+  /// `isTranscriptLoaded`. On disk it lives in `transcript.json`, not in `manifest.json`.
   var transcriptTokens: [MeetingTranscriptToken]
+  /// False for a meeting read from `manifest.json` alone, whose transcript is still on disk;
+  /// `transcriptTokens` is then empty and `transcriptSummary` describes it. Only a loaded
+  /// transcript is ever written to `transcript.json` or sent to another Mac, so a summary
+  /// can never truncate one. Never encoded.
+  private(set) var isTranscriptLoaded: Bool
+  /// The summary `manifest.json` gave for a transcript that is not loaded; nil once it is.
+  private var unloadedTranscriptSummary: MeetingTranscriptSummary?
   var manualNotesMarkdown: String?
   var notesMarkdown: String?
   var audioFiles: [String]
@@ -206,6 +215,8 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
     self.transcriptionEngine = transcriptionEngine
     self.status = status
     self.transcriptTokens = transcriptTokens
+    self.isTranscriptLoaded = true
+    self.unloadedTranscriptSummary = nil
     self.manualNotesMarkdown = manualNotesMarkdown
     self.notesMarkdown = notesMarkdown
     self.audioFiles = audioFiles
@@ -223,7 +234,7 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case id, title, startedAt, endedAt, recordedDuration, recordingStartedAt, detectedApp
-    case automaticallyStarted, transcriptionEngine, status, transcriptTokens
+    case automaticallyStarted, transcriptionEngine, status, transcriptTokens, transcriptSummary
     case manualNotesMarkdown, notesMarkdown, audioFiles, exportedMarkdownPath, errorMessage
     case pendingDiscard
     case attendees, speakerNames, speakerMerges, speakerSuggestions
@@ -246,10 +257,23 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
       forKey: .transcriptionEngine
     )
     status = try container.decode(MeetingStatus.self, forKey: .status)
-    transcriptTokens = try container.decode(
-      [MeetingTranscriptToken].self,
-      forKey: .transcriptTokens
-    )
+    // `manifest.json` written since the split leaves the tokens out (they are in
+    // `transcript.json`); older manifests and sync records carry them inline.
+    if container.contains(.transcriptTokens) {
+      transcriptTokens = try container.decode(
+        [MeetingTranscriptToken].self,
+        forKey: .transcriptTokens
+      )
+      isTranscriptLoaded = true
+      unloadedTranscriptSummary = nil
+    } else {
+      transcriptTokens = []
+      isTranscriptLoaded = false
+      unloadedTranscriptSummary = (try? container.decodeIfPresent(
+        MeetingTranscriptSummary.self,
+        forKey: .transcriptSummary
+      )) ?? nil
+    }
     manualNotesMarkdown = try container.decodeIfPresent(
       String.self,
       forKey: .manualNotesMarkdown
@@ -289,6 +313,76 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
     askTurns = (try? container.decodeIfPresent([MeetingAskTurn].self, forKey: .askTurns)) ?? []
   }
 
+  /// A sync record or any other full encoding carries the transcript inline and refuses a
+  /// meeting whose transcript is not loaded.
+  func encode(to encoder: Encoder) throws {
+    try encode(to: encoder, asManifest: false)
+  }
+
+  /// `manifest.json` (`asManifest`) leaves the tokens out, for `transcript.json`, and keeps a
+  /// `transcriptSummary` instead.
+  func encode(to encoder: Encoder, asManifest: Bool) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(id, forKey: .id)
+    try container.encode(title, forKey: .title)
+    try container.encode(startedAt, forKey: .startedAt)
+    try container.encodeIfPresent(endedAt, forKey: .endedAt)
+    try container.encodeIfPresent(recordedDuration, forKey: .recordedDuration)
+    try container.encodeIfPresent(recordingStartedAt, forKey: .recordingStartedAt)
+    try container.encodeIfPresent(detectedApp, forKey: .detectedApp)
+    try container.encode(automaticallyStarted, forKey: .automaticallyStarted)
+    try container.encodeIfPresent(transcriptionEngine, forKey: .transcriptionEngine)
+    try container.encode(status, forKey: .status)
+    if asManifest {
+      try container.encode(transcriptSummary, forKey: .transcriptSummary)
+    } else {
+      guard isTranscriptLoaded else {
+        throw EncodingError.invalidValue(self, .init(
+          codingPath: encoder.codingPath,
+          debugDescription: "The meeting's transcript is not loaded."
+        ))
+      }
+      try container.encode(transcriptTokens, forKey: .transcriptTokens)
+    }
+    try container.encodeIfPresent(manualNotesMarkdown, forKey: .manualNotesMarkdown)
+    try container.encodeIfPresent(notesMarkdown, forKey: .notesMarkdown)
+    try container.encode(audioFiles, forKey: .audioFiles)
+    try container.encodeIfPresent(exportedMarkdownPath, forKey: .exportedMarkdownPath)
+    try container.encodeIfPresent(errorMessage, forKey: .errorMessage)
+    try container.encodeIfPresent(pendingDiscard, forKey: .pendingDiscard)
+    try container.encode(attendees, forKey: .attendees)
+    try container.encode(speakerNames, forKey: .speakerNames)
+    try container.encode(speakerMerges, forKey: .speakerMerges)
+    try container.encode(speakerSuggestions, forKey: .speakerSuggestions)
+    try container.encodeIfPresent(microphoneGateMode, forKey: .microphoneGateMode)
+    try container.encode(microphoneMutedRanges, forKey: .microphoneMutedRanges)
+    try container.encode(askTurns, forKey: .askTurns)
+  }
+
+  /// What is known of the transcript without loading it.
+  var transcriptSummary: MeetingTranscriptSummary {
+    isTranscriptLoaded
+      ? MeetingTranscriptSummary(tokens: transcriptTokens)
+      : unloadedTranscriptSummary ?? MeetingTranscriptSummary(tokens: [])
+  }
+
+  /// This meeting with its transcript left on disk, as the Timeline keeps it.
+  func summarized() -> MeetingSession {
+    guard isTranscriptLoaded else { return self }
+    var summary = self
+    summary.unloadedTranscriptSummary = transcriptSummary
+    summary.transcriptTokens = []
+    summary.isTranscriptLoaded = false
+    return summary
+  }
+
+  /// Puts the transcript read from disk in place of the summary.
+  mutating func attachTranscript(_ tokens: [MeetingTranscriptToken]) {
+    transcriptTokens = tokens
+    isTranscriptLoaded = true
+    unloadedTranscriptSummary = nil
+  }
+
   /// Recorded time: the sum of the recording runs, without pauses or the gap before a
   /// Resume. The payload's `recordedSeconds` (and `durationSeconds`).
   var duration: TimeInterval {
@@ -317,6 +411,21 @@ struct MeetingSession: Codable, Identifiable, Equatable, Sendable {
 
   var transcriptPlainText: String {
     MeetingTranscriptFormatter.plainText(tokens: transcriptTokens, speakers: speakerDirectory)
+  }
+}
+
+/// What `manifest.json` records about the transcript in `transcript.json`, so the Timeline,
+/// the sidebar and MCP listings never load the tokens.
+struct MeetingTranscriptSummary: Codable, Equatable, Sendable {
+  let tokenCount: Int
+  /// Whether any token has visible text.
+  let hasText: Bool
+
+  init(tokens: [MeetingTranscriptToken]) {
+    tokenCount = tokens.count
+    hasText = tokens.contains {
+      !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
   }
 }
 

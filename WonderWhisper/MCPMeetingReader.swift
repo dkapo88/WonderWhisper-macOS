@@ -20,7 +20,7 @@ struct MCPMeetingSummary: Equatable, Sendable {
 /// in canonical form and must resolve to a direct child of the store, so a client id can never
 /// reach a file outside it (no `..`, no symlinks out).
 actor MCPMeetingReader {
-  /// Manifests larger than this are skipped rather than read into memory.
+  /// Manifests and transcripts larger than this are skipped rather than read into memory.
   static let maximumManifestBytes = 64 * 1024 * 1024
   static let maximumNotesBytes = 4 * 1024 * 1024
 
@@ -56,7 +56,7 @@ actor MCPMeetingReader {
     return UUID(uuidString: trimmed)
   }
 
-  /// Every readable meeting, newest first.
+  /// Every readable meeting, newest first, from the manifests alone (no `transcript.json`).
   func summaries() -> [MCPMeetingSummary] {
     var seen: Set<UUID> = []
     var result: [MCPMeetingSummary] = []
@@ -80,10 +80,23 @@ actor MCPMeetingReader {
     }
   }
 
-  /// One meeting, or nil when there is no readable meeting with this id.
+  /// One meeting with its whole transcript, or nil when there is no readable meeting with
+  /// this id: `transcript.json` when there is one, else the tokens a legacy manifest holds.
   func session(id: UUID) -> MeetingSession? {
-    guard let directory = meetingDirectory(for: id) else { return nil }
-    return loadSession(in: directory)
+    guard let directory = meetingDirectory(for: id),
+          var session = loadSession(in: directory) else { return nil }
+    guard !session.isTranscriptLoaded else { return session }
+    if let transcriptURL = fileInside(directory, named: MeetingSessionStore.transcriptFilename),
+       let data = readFile(transcriptURL, limit: Self.maximumManifestBytes),
+       let file = try? decoder.decode(MeetingTranscriptFile.self, from: data),
+       file.sessionID == id {
+      session.attachTranscript(file.tokens)
+      return session
+    }
+    // A transcript the summary promises but that can't be read is not served as empty.
+    guard session.transcriptSummary.tokenCount == 0 else { return nil }
+    session.attachTranscript([])
+    return session
   }
 
   // MARK: - Files
@@ -136,14 +149,14 @@ actor MCPMeetingReader {
       }
       return (attributes[.modificationDate] as? Date, attributes[.size] as? Int)
     }
-    let manifest = values("manifest.json")
+    let manifest = values(MeetingSessionStore.manifestFilename)
     let notes = values("manual-notes.md")
     return Stamp(manifestModified: manifest.0, manifestSize: manifest.1,
                  notesModified: notes.0, notesSize: notes.1)
   }
 
   private func loadSession(in directory: URL) -> MeetingSession? {
-    guard let manifestURL = fileInside(directory, named: "manifest.json"),
+    guard let manifestURL = fileInside(directory, named: MeetingSessionStore.manifestFilename),
           let data = readFile(manifestURL, limit: Self.maximumManifestBytes),
           var session = try? decoder.decode(MeetingSession.self, from: data),
           session.id.uuidString == directory.lastPathComponent,
@@ -169,9 +182,7 @@ actor MCPMeetingReader {
       status: session.status,
       hasNotes: !(session.notesMarkdown ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         .isEmpty || session.manualNotesMarkdown != nil,
-      hasTranscript: session.transcriptTokens.contains {
-        !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      }
+      hasTranscript: session.transcriptSummary.hasText
     )
   }
 }
