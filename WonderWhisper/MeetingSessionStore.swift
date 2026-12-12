@@ -197,12 +197,18 @@ actor MeetingSessionStore {
     let transcriptURL = directory.appendingPathComponent(Self.transcriptFilename)
     if session.isTranscriptLoaded {
       try writeTranscript(session.transcriptTokens, for: session.id, to: transcriptURL)
-    } else if !fileManager.fileExists(atPath: transcriptURL.path),
+    } else if validTranscript(at: transcriptURL, for: session.id) == nil,
               fileManager.fileExists(atPath: manifestURL.path) {
-      // Unreadable means unknown: refuse rather than replace tokens that may be in it.
-      let legacy = try decoder.decode(MeetingSession.self, from: Data(contentsOf: manifestURL))
-      if legacy.isTranscriptLoaded {
-        try writeTranscript(legacy.transcriptTokens, for: session.id, to: transcriptURL)
+      // No usable `transcript.json` (absent, damaged or another meeting's): the manifest about
+      // to be replaced may hold the only copy. Unreadable means unknown: refuse.
+      let previous = try decoder.decode(MeetingSession.self, from: Data(contentsOf: manifestURL))
+      if previous.isTranscriptLoaded {
+        try writeTranscript(previous.transcriptTokens, for: session.id, to: transcriptURL)
+      } else if fileManager.fileExists(atPath: transcriptURL.path),
+                previous.transcriptSummary.tokenCount > 0 {
+        throw CocoaError(.fileReadCorruptFile, userInfo: [
+          NSLocalizedDescriptionKey: "The meeting's transcript file can't be read."
+        ])
       }
     }
     try encoder.encode(MeetingManifestRecord(session: session))
@@ -217,30 +223,31 @@ actor MeetingSessionStore {
       .write(to: url, options: .atomic)
   }
 
+  /// The tokens of a `transcript.json` that decodes and belongs to this meeting; nil otherwise.
+  private func validTranscript(at url: URL, for sessionID: UUID) -> [MeetingTranscriptToken]? {
+    guard let data = try? Data(contentsOf: url),
+          let file = try? decoder.decode(MeetingTranscriptFile.self, from: data),
+          file.sessionID == sessionID else { return nil }
+    return file.tokens
+  }
+
   /// The meeting's transcript: `transcript.json`, or the tokens inline in a manifest written
   /// before the split. Reads only; a legacy meeting moves to the split form on its next save.
   /// Throws rather than answer empty when a transcript that should exist can't be read.
   func loadTranscript(for sessionID: UUID) throws -> [MeetingTranscriptToken] {
     let directory = rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true)
     let transcriptURL = directory.appendingPathComponent(Self.transcriptFilename)
-    var transcriptError: Error?
-    if fileManager.fileExists(atPath: transcriptURL.path) {
-      do {
-        let file = try decoder.decode(
-          MeetingTranscriptFile.self, from: Data(contentsOf: transcriptURL)
-        )
-        guard file.sessionID == sessionID else { throw CocoaError(.fileReadCorruptFile) }
-        return file.tokens
-      } catch {
-        transcriptError = error
-      }
-    }
+    if let tokens = validTranscript(at: transcriptURL, for: sessionID) { return tokens }
     let manifest = try decoder.decode(
       MeetingSession.self,
       from: Data(contentsOf: directory.appendingPathComponent(Self.manifestFilename))
     )
     if manifest.isTranscriptLoaded { return manifest.transcriptTokens }
-    if let transcriptError { throw transcriptError }
+    if fileManager.fileExists(atPath: transcriptURL.path) {
+      throw CocoaError(.fileReadCorruptFile, userInfo: [
+        NSLocalizedDescriptionKey: "The meeting's transcript file can't be read."
+      ])
+    }
     guard manifest.transcriptSummary.tokenCount == 0 else {
       throw CocoaError(.fileReadNoSuchFile, userInfo: [
         NSLocalizedDescriptionKey: "The meeting's transcript file is missing."

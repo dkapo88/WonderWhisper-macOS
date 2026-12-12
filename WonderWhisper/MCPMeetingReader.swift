@@ -85,7 +85,8 @@ actor MCPMeetingReader {
   func session(id: UUID) -> MeetingSession? {
     guard let directory = meetingDirectory(for: id),
           var session = loadSession(in: directory) else { return nil }
-    guard !session.isTranscriptLoaded else { return session }
+    // Same precedence as `MeetingSessionStore.loadTranscript`: a valid `transcript.json` for
+    // this meeting, else the manifest's inline tokens.
     if let transcriptURL = fileInside(directory, named: MeetingSessionStore.transcriptFilename),
        let data = readFile(transcriptURL, limit: Self.maximumManifestBytes),
        let file = try? decoder.decode(MeetingTranscriptFile.self, from: data),
@@ -93,6 +94,7 @@ actor MCPMeetingReader {
       session.attachTranscript(file.tokens)
       return session
     }
+    if session.isTranscriptLoaded { return session }
     // A transcript the summary promises but that can't be read is not served as empty.
     guard session.transcriptSummary.tokenCount == 0 else { return nil }
     session.attachTranscript([])

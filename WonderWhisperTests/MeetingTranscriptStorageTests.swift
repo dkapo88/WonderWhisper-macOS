@@ -116,6 +116,75 @@ struct MeetingTranscriptStorageTests {
     ))
   }
 
+  /// A legacy manifest beside a `transcript.json` that is damaged or belongs to another
+  /// meeting: the inline tokens are the only good copy, so a summary save moves them first.
+  @Test(arguments: [false, true])
+  func summarySaveMigratesInlineTokensOverAnUnusableTranscript(wrongMeeting: Bool) async throws {
+    let root = try Self.makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = Self.meeting(tokenCount: 12)
+    let folder = try Self.writeLegacy(session, in: root)
+    let transcriptURL = folder.appendingPathComponent("transcript.json")
+    let unusable = wrongMeeting
+      ? try Self.encoder.encode(MeetingTranscriptFile(sessionID: UUID(), tokens: Self.tokens(2)))
+      : Data("{ not a transcript".utf8)
+    try unusable.write(to: transcriptURL)
+    let store = MeetingSessionStore(rootDirectory: root)
+    #expect(try await store.loadTranscript(for: session.id) == session.transcriptTokens)
+
+    var summary = try #require(await store.loadAll().first)
+    summary.title = "Renamed"
+    try await store.save(summary)
+
+    let migrated = try Self.decoder.decode(
+      MeetingTranscriptFile.self, from: Data(contentsOf: transcriptURL)
+    )
+    #expect(migrated.sessionID == session.id)
+    #expect(migrated.tokens == session.transcriptTokens)
+    #expect(try await store.loadTranscript(for: session.id) == session.transcriptTokens)
+    #expect(try #require(await store.loadAll().first).title == "Renamed")
+  }
+
+  @Test func summarySaveRefusesWhenNoGoodTranscriptCanBeFound() async throws {
+    let root = try Self.makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = MeetingSessionStore(rootDirectory: root)
+    let session = Self.meeting(tokenCount: 7)
+    try await store.save(session)
+    let folder = root.appendingPathComponent(session.id.uuidString)
+    let transcriptURL = folder.appendingPathComponent("transcript.json")
+    let manifestURL = folder.appendingPathComponent("manifest.json")
+    try Data("damaged".utf8).write(to: transcriptURL)
+    let manifestBytes = try Data(contentsOf: manifestURL)
+
+    var summary = try #require(await store.loadAll().first)
+    summary.title = "Renamed"
+    await #expect(throws: (any Error).self) { try await store.save(summary) }
+    #expect(try Data(contentsOf: manifestURL) == manifestBytes)
+    #expect(try Data(contentsOf: transcriptURL) == Data("damaged".utf8))
+  }
+
+  @Test func mcpReaderPrefersAValidTranscriptAndFallsBackToInlineTokens() async throws {
+    let root = try Self.makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let withValid = Self.meeting(tokenCount: 4)
+    let withDamaged = Self.meeting(tokenCount: 6, startedAt: Date(timeIntervalSince1970: 1_000))
+    let validFolder = try Self.writeLegacy(withValid, in: root)
+    let damagedFolder = try Self.writeLegacy(withDamaged, in: root)
+    let newer = Self.tokens(9, offset: 40)
+    try Self.encoder.encode(MeetingTranscriptFile(sessionID: withValid.id, tokens: newer))
+      .write(to: validFolder.appendingPathComponent("transcript.json"))
+    try Data("damaged".utf8).write(to: damagedFolder.appendingPathComponent("transcript.json"))
+
+    let reader = MCPMeetingReader(rootDirectory: root)
+    #expect(await reader.session(id: withValid.id)?.transcriptTokens == newer)
+    #expect(await reader.session(id: withDamaged.id)?.transcriptTokens
+      == withDamaged.transcriptTokens)
+    let store = MeetingSessionStore(rootDirectory: root)
+    #expect(try await store.loadTranscript(for: withValid.id) == newer)
+    #expect(try await store.loadTranscript(for: withDamaged.id) == withDamaged.transcriptTokens)
+  }
+
   // MARK: - Truncation guard
 
   @Test func savingAnUnloadedMeetingNeverTouchesItsTranscript() async throws {

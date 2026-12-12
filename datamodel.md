@@ -218,7 +218,8 @@ truncate a transcript here or on another Mac. Sync records stay full `MeetingSes
 `transcriptTokens` inline. Legacy folders (tokens inline in `manifest.json`, no
 `transcript.json`) read unchanged and are never rewritten by reading; their next save moves the
 inline tokens to `transcript.json` before the manifest that held them is replaced. When both
-exist, `transcript.json` wins. Timeline search matches title, notes and app only, so it never
+exist, a `transcript.json` that decodes for this meeting wins; a damaged or foreign one never
+hides the inline tokens, and a summary save over it migrates them first (or refuses). Timeline search matches title, notes and app only, so it never
 needs a transcript.
 System and microphone audio are kept as separate one-minute, 16 kHz mono CAF segments. A private
 Core Audio process tap captures system audio before output volume and device routing; manual meetings
