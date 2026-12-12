@@ -39,25 +39,21 @@ struct AudioUploadEncoderTests {
     #expect(decoded == original)
   }
 
-  @Test func sourceWAVIsLeftUntouchedAndNoTemporaryFLACRemains() async throws {
+  @Test func sourceWAVIsLeftUntouchedAndNoTemporaryFLACRemains() throws {
     let wav = try Self.makeSpeechLikeWAV(seconds: 1)
     defer { try? FileManager.default.removeItem(at: wav) }
     let before = try Data(contentsOf: wav)
-    let tempDir = FileManager.default.temporaryDirectory
-    let leftovers = { () -> Set<String> in
-      let names = (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path)) ?? []
-      return Set(names.filter { $0.hasPrefix("ww-upload-") })
-    }
-    let existing = leftovers()
+    // A private staging folder, so the check never lists the shared temporary directory.
+    let staging = FileManager.default.temporaryDirectory
+      .appendingPathComponent("upload-staging-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: staging) }
 
-    _ = AudioUploadEncoder.upload(forWAV: wav, data: before)
+    let upload = AudioUploadEncoder.upload(forWAV: wav, data: before, temporaryDirectory: staging)
 
+    #expect(upload.format == "flac")
     #expect(try Data(contentsOf: wav) == before)
-    // Other suites may be encoding in parallel; their files go within milliseconds too.
-    for _ in 0..<100 where !leftovers().subtracting(existing).isEmpty {
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(leftovers().subtracting(existing).isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
   }
 
   @Test func invalidOrCompressedInputFallsBackToOriginalWAVBytes() throws {
@@ -73,12 +69,14 @@ struct AudioUploadEncoderTests {
     #expect(fallback.mimeType == "audio/wav")
     #expect(fallback.format == "wav")
 
-    // Already-compressed audio named .wav (AAC in a CAF) is not RIFF PCM: sent as it is.
-    let compressed = try Self.makeAACFile()
+    // Already-compressed audio in a WAV container (format tag 0x55, MP3) is sent as it is.
+    let compressed = FileManager.default.temporaryDirectory
+      .appendingPathComponent("mp3-\(UUID().uuidString).wav")
+    let mp3 = Self.riffHeader(formatTag: 0x55) + Data(repeating: 0xAB, count: 2_048)
+    try mp3.write(to: compressed)
     defer { try? FileManager.default.removeItem(at: compressed) }
-    let aac = try Data(contentsOf: compressed)
-    let passthrough = AudioUploadEncoder.upload(forWAV: compressed, data: aac)
-    #expect(passthrough.data == aac)
+    let passthrough = AudioUploadEncoder.upload(forWAV: compressed, data: mp3)
+    #expect(passthrough.data == mp3)
     #expect(passthrough.format == "wav")
 
     // A missing file cannot be encoded; the bytes the caller already holds are sent.
@@ -210,22 +208,18 @@ struct AudioUploadEncoderTests {
     return url
   }
 
-  private static func makeAACFile() throws -> URL {
-    let caf = FileManager.default.temporaryDirectory
-      .appendingPathComponent("aac-\(UUID().uuidString).caf")
-    let pcm = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
-    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 16_000))
-    buffer.frameLength = 16_000
-    for i in 0..<16_000 { buffer.floatChannelData?[0][i] = Float(sin(Double(i) / 7)) * 0.2 }
-    do {
-      let file = try AVAudioFile(forWriting: caf, settings: [
-        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1
-      ])
-      try file.write(from: buffer)
-    }
-    let renamed = caf.deletingPathExtension().appendingPathExtension("wav")
-    try FileManager.default.moveItem(at: caf, to: renamed)
-    return renamed
+  /// A RIFF/WAVE header with a `JUNK` chunk before `fmt `, as CoreAudio writes it, naming
+  /// `formatTag` as the audio format.
+  private static func riffHeader(formatTag: UInt16) -> Data {
+    var data = Data()
+    func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+    func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+    data.append(Data("RIFF".utf8)); u32(4_096); data.append(Data("WAVE".utf8))
+    data.append(Data("JUNK".utf8)); u32(28); data.append(Data(count: 28))
+    data.append(Data("fmt ".utf8)); u32(16)
+    u16(formatTag); u16(1); u32(16_000); u32(4_000); u16(1); u16(0)
+    data.append(Data("data".utf8)); u32(2_048)
+    return data
   }
 
   /// Every frame of the file; a single read can return fewer frames than asked for.

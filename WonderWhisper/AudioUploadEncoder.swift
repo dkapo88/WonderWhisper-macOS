@@ -21,12 +21,18 @@ enum AudioUploadEncoder {
   private static let framesPerRead: UInt32 = 8_192
 
   /// The upload for a WAV recording: FLAC when it encodes losslessly and smaller, otherwise the
-  /// WAV itself. `data` is the file's bytes, already read by the caller for its cache key.
-  static func upload(forWAV fileURL: URL, data: Data) -> AudioUpload {
+  /// WAV itself. `data` is the file's bytes, already read by the caller for its cache key. The
+  /// FLAC is staged in `temporaryDirectory` and removed before this returns.
+  static func upload(
+    forWAV fileURL: URL,
+    data: Data,
+    temporaryDirectory: URL = FileManager.default.temporaryDirectory
+  ) -> AudioUpload {
     let wav = AudioUpload(
       data: data, filename: fileURL.lastPathComponent, mimeType: "audio/wav", format: "wav"
     )
-    guard isPCMWAV(data), let flac = encodeFLAC(from: fileURL), flac.count < data.count else {
+    guard isPCMWAV(data), let flac = encodeFLAC(from: fileURL, in: temporaryDirectory),
+          flac.count < data.count else {
       return wav
     }
     let name = fileURL.deletingPathExtension().lastPathComponent
@@ -64,7 +70,7 @@ enum AudioUploadEncoder {
   /// Encodes the WAV at `sourceURL` to FLAC in a temporary file and returns its bytes, or nil
   /// when the source is not 16-bit integer PCM or CoreAudio fails. The temporary file is always
   /// removed before returning.
-  private static func encodeFLAC(from sourceURL: URL) -> Data? {
+  private static func encodeFLAC(from sourceURL: URL, in temporaryDirectory: URL) -> Data? {
     var source: ExtAudioFileRef?
     guard ExtAudioFileOpenURL(sourceURL as CFURL, &source) == noErr, let source else { return nil }
     defer { ExtAudioFileDispose(source) }
@@ -106,8 +112,7 @@ enum AudioUploadEncoder {
     guard AudioFormatGetProperty(kAudioFormatProperty_FormatInfo, 0, nil, &infoSize, &flacFormat)
             == noErr else { return nil }
 
-    let tempURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("ww-upload-\(UUID().uuidString).flac")
+    let tempURL = temporaryDirectory.appendingPathComponent("ww-upload-\(UUID().uuidString).flac")
     defer { try? FileManager.default.removeItem(at: tempURL) }
 
     var destination: ExtAudioFileRef?
