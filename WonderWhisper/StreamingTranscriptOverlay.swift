@@ -36,10 +36,10 @@ final class StreamingTranscriptOverlay {
     w.contentView = contentView
     self.window = w
 
-    // Start hidden
+    // Start hidden and off screen: the panel is ordered in only while it shows, so idle it
+    // keeps no window-server surface or shadow on every Space.
     window.alphaValue = 0
     positionAtTopCenter()
-    window.orderFrontRegardless()
 
     // Drive visibility and text directly from the view model, independent of any SwiftUI
     // view lifecycle. Previously these were `.onReceive` modifiers on ContentView, so the
@@ -133,8 +133,11 @@ final class StreamingTranscriptOverlay {
       ctx.allowsImplicitAnimation = true
       window.animator().alphaValue = 0
     }, completionHandler: { [weak self] in
+      guard let self else { return }
       // Clear stale preview so it can't flash on the next session before the first token.
-      self?.contentView.setText("")
+      self.contentView.setText("")
+      // A show or error flash that began during the fade keeps the panel on screen.
+      if !self.isVisible { self.window.orderOut(nil) }
     })
   }
 
