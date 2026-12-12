@@ -9,10 +9,13 @@ struct LocalModelMemoryTests {
 
   @Test func evictingDropsTheModelAndReportsWhetherOneWasHeld() {
     var cache = EvictableModelCache<String>()
-    #expect(!cache.evict())
-    #expect(cache.keep("ctc", loadedAt: cache.beginLoad()))
+    let evictedEmpty = cache.evict()
+    #expect(!evictedEmpty)
+    let kept = cache.keep("ctc", loadedAt: cache.beginLoad())
+    #expect(kept)
     #expect(cache.model == "ctc")
-    #expect(cache.evict())
+    let evicted = cache.evict()
+    #expect(evicted)
     #expect(cache.model == nil)
   }
 
@@ -21,9 +24,11 @@ struct LocalModelMemoryTests {
     var cache = EvictableModelCache<String>()
     let token = cache.beginLoad()
     cache.evict()
-    #expect(!cache.keep("late", loadedAt: token))
+    let keptLate = cache.keep("late", loadedAt: token)
+    #expect(!keptLate)
     #expect(cache.model == nil)
-    #expect(cache.keep("fresh", loadedAt: cache.beginLoad()))
+    let keptFresh = cache.keep("fresh", loadedAt: cache.beginLoad())
+    #expect(keptFresh)
     #expect(cache.model == "fresh")
   }
 
