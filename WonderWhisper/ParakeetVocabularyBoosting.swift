@@ -158,7 +158,9 @@ actor ParakeetCtcModelStore {
       }
       loadTask = task
     }
-    defer { loadTask = nil }
+    // Only this load's handle: after an eviction a newer load may own `loadTask`, and clearing
+    // it would let the next caller start a second CoreML load instead of joining that one.
+    defer { if loadTask == task { loadTask = nil } }
     do {
       let loaded = try await task.value
       cache.keep(loaded, loadedAt: token)
