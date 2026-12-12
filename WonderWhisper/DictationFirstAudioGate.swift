@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 
 /// Decides when a dictation's microphone is really delivering audio, so the start chime plays
 /// then and not before. A wired or built-in mic counts from its first buffer. A Bluetooth headset
@@ -29,8 +30,9 @@ struct DictationFirstAudioGate {
 
   /// RMS level of samples in dBFS (full scale 1.0); -160 for silence or no samples.
   static func rmsDBFS(_ samples: UnsafeBufferPointer<Float>) -> Float {
-    guard !samples.isEmpty else { return -160 }
-    let meanSquare = samples.reduce(Float(0)) { $0 + $1 * $1 } / Float(samples.count)
+    guard let base = samples.baseAddress, !samples.isEmpty else { return -160 }
+    var meanSquare: Float = 0
+    vDSP_measqv(base, 1, &meanSquare, vDSP_Length(samples.count))
     guard meanSquare > 0, meanSquare.isFinite else { return -160 }
     return max(-160, 10 * log10(meanSquare))
   }

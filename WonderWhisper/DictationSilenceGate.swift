@@ -31,9 +31,11 @@ enum DictationSilenceGate {
     var durationSeconds: Double = 0
     /// Every sample was exactly zero: the mic sent no signal at all (a real mic always has noise).
     var isDigitalSilence = false
-    /// 10th-percentile window level, ignoring windows with no energy. Nil without such windows.
+    /// 10th-percentile window level, ignoring windows with no energy. Nil without such windows,
+    /// and not measured (nil) for a clip whose loudest window reaches the silence threshold.
     var noiseFloorDBFS: Double?
-    /// Loud windows in the longest run above the quiet-speech threshold.
+    /// Loud windows in the longest run above the quiet-speech threshold; not measured (0) for a
+    /// clip whose loudest window reaches the silence threshold.
     var sustainedWindows = 0
 
     var isSilent: Bool {
@@ -68,9 +70,19 @@ enum DictationSilenceGate {
     }
     var peak: Float = 0
     if let base = samples.baseAddress { vDSP_maxmgv(base, 1, &peak, vDSP_Length(count)) }
+    let loudest = levels.max() ?? floorDBFS
+    // A clip that reaches the threshold is speech whatever its noise floor, so the quiet-speech
+    // rescue (a sort of every window, then a scan) is only measured for quieter clips.
+    guard loudest < silenceThresholdDBFS else {
+      return Analysis(
+        loudestWindowDBFS: loudest,
+        windowCount: levels.count,
+        isDigitalSilence: peak == 0
+      )
+    }
     let floor = noiseFloor(levels)
     return Analysis(
-      loudestWindowDBFS: levels.max() ?? floorDBFS,
+      loudestWindowDBFS: loudest,
       windowCount: levels.count,
       isDigitalSilence: peak == 0,
       noiseFloorDBFS: floor,

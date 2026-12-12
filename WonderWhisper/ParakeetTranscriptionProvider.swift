@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 import AVFoundation
 
 #if canImport(FluidAudio)
@@ -858,16 +859,32 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         return try await mgr.finish()
     }
 
-    private static func liveBuffer(pcm16 data: Data) -> AVAudioPCMBuffer? {
+    /// 16 kHz mono Float32, made once instead of for every chunk.
+    private nonisolated(unsafe) static let liveFormat = AVAudioFormat(
+        standardFormatWithSampleRate: 16_000, channels: 1
+    )
+
+    /// One streamed PCM16 chunk as the Float32 buffer the live manager takes (sample / 32,768).
+    static func liveBuffer(pcm16 data: Data) -> AVAudioPCMBuffer? {
         let frames = data.count / MemoryLayout<Int16>.size
         guard frames > 0,
-              let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1),
+              let format = liveFormat,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
               let samples = buffer.floatChannelData?[0] else { return nil }
         data.withUnsafeBytes { raw in
-            for index in 0..<frames {
-                let value = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))
-                samples[index] = Float(value) / 32_768
+            guard let base = raw.baseAddress else { return }
+            if Int(bitPattern: base) % MemoryLayout<Int16>.alignment == 0 {
+                // Little-endian host and aligned bytes: widen and scale in two vector passes.
+                // Scaling by 1/32,768 (a power of two) is exact, as the division was.
+                let pcm = base.assumingMemoryBound(to: Int16.self)
+                vDSP_vflt16(pcm, 1, samples, 1, vDSP_Length(frames))
+                var scale = Float(1) / 32_768
+                vDSP_vsmul(samples, 1, &scale, samples, 1, vDSP_Length(frames))
+            } else {
+                for index in 0..<frames {
+                    let value = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))
+                    samples[index] = Float(value) / 32_768
+                }
             }
         }
         buffer.frameLength = AVAudioFrameCount(frames)
@@ -953,7 +970,10 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
     /// holds a boosting session. Returns the raw model text; the caller cleans it up.
     private func transcribeBark(mgr: AsrManager, slot: ParakeetTdtBoostingSlot, fileURL: URL) async throws -> String {
         AppLog.dictation.log("[Parakeet] Bark ASR begin file=\(fileURL.lastPathComponent)")
-        var samples = try AudioConverter().resampleAudioFile(fileURL)
+        // The dictation backup is already 16 kHz mono: read it without a converter. Any other
+        // file (a different rate, stereo) is resampled as before.
+        var samples = try Mono16kAudioFileReader.samples(contentsOf: fileURL)
+            ?? AudioConverter().resampleAudioFile(fileURL)
         guard !samples.isEmpty else {
             AppLog.dictation.log("[Parakeet] Bark: empty/invalid audio file")
             return ""

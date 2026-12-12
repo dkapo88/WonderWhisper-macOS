@@ -284,7 +284,7 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     /// Dictation is close-mic, so it runs several times hotter than the far-field
     /// meeting capture the shared curve was tuned for. Without headroom, normal speech
     /// clips at 1.0 and the bars sit permanently full.
-    private static let dictationHeadroom: Float = 2.6
+    static let dictationHeadroom: Float = 2.6
 
     /// Converts AVAudioRecorder dB meters into the same linear amplitude domain
     /// `MeetingAudioMeter` works in, then applies the identical response curve, so
@@ -298,30 +298,25 @@ final class AudioRecorder: NSObject, DictationAudioCapturing {
     private static func visualMeterLevel(from buffer: AVAudioPCMBuffer) -> Float {
         guard buffer.frameLength > 0 else { return 0 }
         let frameCount = Int(buffer.frameLength)
-        var sumSquares: Float = 0
-        var peak: Float = 0
-
+        let levels: (rms: Float, peak: Float)
         if let channels = buffer.floatChannelData {
-            let channel = channels.pointee
-            for sampleIndex in 0..<frameCount {
-                let value = abs(channel[sampleIndex])
-                sumSquares += value * value
-                peak = max(peak, value)
-            }
+            levels = rmsAndPeak(channels.pointee, count: frameCount)
         } else if let channels = buffer.int16ChannelData {
-            let channel = channels.pointee
-            let scale = Float(Int16.max)
-            for sampleIndex in 0..<frameCount {
-                let value = abs(Float(channel[sampleIndex]) / scale)
-                sumSquares += value * value
-                peak = max(peak, value)
+            // Widen once, measure, then scale the two results instead of every sample.
+            var floats = [Float](repeating: 0, count: frameCount)
+            vDSP_vflt16(channels.pointee, 1, &floats, 1, vDSP_Length(frameCount))
+            let raw = floats.withUnsafeBufferPointer { values in
+                values.baseAddress.map { rmsAndPeak($0, count: frameCount) } ?? (rms: 0, peak: 0)
             }
+            let scale = Float(Int16.max)
+            levels = (raw.rms / scale, raw.peak / scale)
         } else {
             return 0
         }
 
-        let rms = sqrtf(sumSquares / Float(frameCount)) / dictationHeadroom
-        return MeetingAudioMeter.level(rms: rms, peak: peak / dictationHeadroom)
+        return MeetingAudioMeter.level(
+            rms: levels.rms / dictationHeadroom, peak: levels.peak / dictationHeadroom
+        )
     }
 }
 
@@ -1000,16 +995,23 @@ extension AudioRecorder {
         let sliceLength = max(1, frames / slices)
         return stride(from: 0, to: frames, by: sliceLength).prefix(slices).map { start in
             let end = min(frames, start + sliceLength)
-            var sumSquares: Float = 0
-            var peak: Float = 0
-            for index in start..<end {
-                let value = abs(channel[index])
-                sumSquares += value * value
-                peak = max(peak, value)
-            }
-            let rms = sqrtf(sumSquares / Float(end - start)) / dictationHeadroom
-            return MeetingAudioMeter.level(rms: rms, peak: peak / dictationHeadroom)
+            let (rms, peak) = rmsAndPeak(channel + start, count: end - start)
+            return MeetingAudioMeter.level(
+                rms: rms / dictationHeadroom, peak: peak / dictationHeadroom
+            )
         }
+    }
+
+    /// RMS and peak magnitude of `count` samples, one vectorised pass each.
+    static func rmsAndPeak(
+        _ samples: UnsafePointer<Float>, count: Int
+    ) -> (rms: Float, peak: Float) {
+        guard count > 0 else { return (0, 0) }
+        var rms: Float = 0
+        var peak: Float = 0
+        vDSP_rmsqv(samples, 1, &rms, vDSP_Length(count))
+        vDSP_maxmgv(samples, 1, &peak, vDSP_Length(count))
+        return (rms, peak)
     }
 
     private static func bind(_ input: AVAudioInputNode, to deviceID: AudioDeviceID) throws {

@@ -133,6 +133,9 @@ actor DictationController {
     /// The caller's capture-stopped callback, running alongside transcription; its value is
     /// how long it took from the capture stopping.
     private var captureStoppedCallback: Task<TimeInterval, Never>?
+    /// The speculative-shadow comparison, run beside the LLM request instead of ahead of it and
+    /// collected into the timings when the session ends (`endSession`).
+    private var speculativeHitsTask: Task<DictationSpeculativeShadow.Hits, Never>?
     /// Resumed when screen terms arrive or the screen capture ends (see the wait after
     /// transcription).
     private var screenContextWaiter: CheckedContinuation<Void, Never>?
@@ -761,7 +764,7 @@ actor DictationController {
             let contextStart = now()
             stageTimings?.vocabulary = contextStart - vocabularyStart
             if let shadow, !looksEmptyOrPunctuation(transcript) {
-                await noteSpeculativeHits(shadow, finalTranscript: transcript)
+                startSpeculativeHits(shadow, finalTranscript: transcript)
             }
 
             // Read when recording started; at most this waits for that read to finish.
@@ -1068,6 +1071,7 @@ actor DictationController {
         resumeScreenContextWaiter()
         discardSessionPreparation()
         captureStoppedCallback = nil
+        speculativeHitsTask = nil
         recorder.captureProfile = .standard16k
     }
 
@@ -1277,13 +1281,24 @@ actor DictationController {
     /// Compares the snapshots with the final transcript and puts the result on the timing
     /// line. The snapshots get the vocabulary corrections the final transcript got, since a
     /// speculative request would have been built from the corrected text.
-    private func noteSpeculativeHits(
+    /// Starts comparing the shadow snapshots with the final transcript. Log-only work (up to
+    /// three vocabulary-correction passes), so it runs off the actor while the LLM request goes
+    /// out; `endSession` waits for it and records the flags.
+    private func startSpeculativeHits(
         _ shadow: DictationSpeculativeShadow, finalTranscript: String
-    ) async {
+    ) {
         let vocabulary = AppConfig.defaults.string(forKey: "vocab.custom") ?? ""
-        let hits = await shadow.hits(finalTranscript: finalTranscript) {
-            VocabularyTextCorrector.apply(to: $0, vocabulary: vocabulary)
+        speculativeHitsTask = Task.detached(priority: .utility) {
+            await shadow.hits(finalTranscript: finalTranscript) {
+                VocabularyTextCorrector.apply(to: $0, vocabulary: vocabulary)
+            }
         }
+    }
+
+    private func collectSpeculativeHits() async {
+        guard let task = speculativeHitsTask else { return }
+        speculativeHitsTask = nil
+        let hits = await task.value
         stageTimings?.specHitKeyUp = hits.keyUp
         stageTimings?.specHit150ms = hits.afterDelay
         stageTimings?.specHitCaptureStop = hits.captureStop
@@ -1311,6 +1326,7 @@ actor DictationController {
     /// by the time the state changes here, so `finish` still returns only after it ran, and its
     /// time (from the capture stopping to the callback returning) reaches the timing line.
     private func endSession(_ newState: State) async {
+        await collectSpeculativeHits()
         if let callback = captureStoppedCallback {
             captureStoppedCallback = nil
             stageTimings?.onCaptureStopped = await callback.value
