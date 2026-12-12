@@ -1,33 +1,47 @@
 import Foundation
 
 enum VocabularyTextCorrector {
+  /// A vocabulary term that can correct a word: its text and its normalized characters.
+  private struct Term: Sendable {
+    let text: String
+    let normalized: [Character]
+  }
+
+  /// Words the corrector looks at, compiled once (immutable, so safe to share across threads).
+  private static let wordRegex = try? NSRegularExpression(pattern: #"[A-Za-z][A-Za-z'’-]*"#)
+  /// The vocabulary is parsed and normalized once per vocabulary text, not once per dictation.
+  private static let parsedTerms = SingleEntryCache<String, [Term]>()
+
   static func apply(to text: String, vocabulary: String) -> String {
-    let terms = parseVocabulary(vocabulary)
-      .filter { !$0.contains(" ") && !$0.contains("\t") }
-    guard !terms.isEmpty, !text.isEmpty else { return text }
-
-    // Pre-normalize the term list once instead of recomputing normalized(term) for every
-    // (matched word x term) pair. Terms shorter than 4 normalized chars can never match.
-    let normalizedTerms: [(term: String, normalized: String)] = terms.compactMap {
-      let n = normalized($0)
-      return n.count >= 4 ? (term: $0, normalized: n) : nil
-    }
-    guard !normalizedTerms.isEmpty else { return text }
-
-    let pattern = #"[A-Za-z][A-Za-z'’-]*"#
-    guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+    guard !text.isEmpty, let regex = wordRegex else { return text }
+    let terms = parsedTerms.value(for: vocabulary) { correctableTerms(in: $0) }
+    guard !terms.isEmpty else { return text }
 
     let nsText = text as NSString
     let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-    var corrected = text
-
-    for match in matches.reversed() {
+    // Built front to back in one pass instead of copying the whole text for every replacement.
+    let corrected = NSMutableString()
+    var cursor = 0
+    for match in matches {
       let word = nsText.substring(with: match.range)
-      guard let replacement = bestReplacement(for: word, vocabularyTerms: normalizedTerms) else { continue }
-      corrected = (corrected as NSString).replacingCharacters(in: match.range, with: replacement)
+      guard let replacement = bestReplacement(for: word, vocabularyTerms: terms) else { continue }
+      let gap = NSRange(location: cursor, length: match.range.location - cursor)
+      corrected.append(nsText.substring(with: gap))
+      corrected.append(replacement)
+      cursor = NSMaxRange(match.range)
     }
+    guard cursor > 0 else { return text }
+    corrected.append(nsText.substring(from: cursor))
+    return corrected as String
+  }
 
-    return corrected
+  /// Single-word terms whose normalized form is long enough to ever match (4+ characters).
+  private static func correctableTerms(in vocabulary: String) -> [Term] {
+    parseVocabulary(vocabulary).compactMap { term in
+      guard !term.contains(" "), !term.contains("\t") else { return nil }
+      let normalizedTerm = Array(normalized(term))
+      return normalizedTerm.count >= 4 ? Term(text: term, normalized: normalizedTerm) : nil
+    }
   }
 
   private static func parseVocabulary(_ vocabulary: String) -> [String] {
@@ -46,24 +60,25 @@ enum VocabularyTextCorrector {
     return result
   }
 
-  private static func bestReplacement(for word: String, vocabularyTerms: [(term: String, normalized: String)]) -> String? {
+  private static func bestReplacement(for word: String, vocabularyTerms: [Term]) -> String? {
     let normalizedWord = normalized(word)
     guard normalizedWord.count >= 4 else { return nil }
     guard !commonWords.contains(normalizedWord) else { return nil }
+    let wordCharacters = Array(normalizedWord)
 
     var best: (term: String, distance: Int)?
     for entry in vocabularyTerms {
       let normalizedTerm = entry.normalized
-      guard abs(normalizedWord.count - normalizedTerm.count) <= 2 else { continue }
-      guard normalizedWord.first == normalizedTerm.first else { continue }
-      guard normalizedWord != normalizedTerm else { continue }
+      guard abs(wordCharacters.count - normalizedTerm.count) <= 2 else { continue }
+      guard wordCharacters.first == normalizedTerm.first else { continue }
+      guard wordCharacters != normalizedTerm else { continue }
 
-      let distance = levenshtein(normalizedWord, normalizedTerm)
       let limit = maxDistance(forLength: normalizedTerm.count)
+      let distance = BoundedEditDistance.distance(wordCharacters, normalizedTerm, maxDistance: limit)
       guard distance <= limit else { continue }
 
-      if best == nil || distance < best!.distance {
-        best = (entry.term, distance)
+      if best.map({ distance < $0.distance }) ?? true {
+        best = (entry.text, distance)
       }
     }
 
@@ -87,27 +102,4 @@ enum VocabularyTextCorrector {
     "talk", "than", "that", "then", "there", "these", "this", "those", "through",
     "want", "were", "what", "when", "where", "which", "will", "with", "would", "your"
   ]
-
-  private static func levenshtein(_ lhs: String, _ rhs: String) -> Int {
-    let a = Array(lhs)
-    let b = Array(rhs)
-    if a.isEmpty { return b.count }
-    if b.isEmpty { return a.count }
-
-    var previous = Array(0...b.count)
-    var current = Array(repeating: 0, count: b.count + 1)
-
-    for i in 1...a.count {
-      current[0] = i
-      for j in 1...b.count {
-        let substitution = previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1)
-        let insertion = current[j - 1] + 1
-        let deletion = previous[j] + 1
-        current[j] = min(substitution, insertion, deletion)
-      }
-      swap(&previous, &current)
-    }
-
-    return previous[b.count]
-  }
 }

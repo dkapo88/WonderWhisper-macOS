@@ -123,10 +123,16 @@ actor MeetingVaultIndex {
     try rebuild(root: Self.vaultRoot(containing: selectedFolder))
   }
 
+  // Compiled once (immutable, safe to share across threads): identifiers are extracted from the
+  // query and from every vault file while indexing.
+  private static let initialismRegex =
+    try? NSRegularExpression(pattern: #"\b(?:[A-Z][\s.]+){1,5}[A-Z](?=[\s.-]*\d{2,7}\b)"#)
+  private static let identifierRegex =
+    try? NSRegularExpression(pattern: #"\b([A-Z][A-Z0-9]{1,9}?)[\s-]*(\d{2,7})\b"#)
+
   static func extractIdentifiers(from text: String) -> [String] {
     var searchable = text
-    let initialismPattern = #"\b(?:[A-Z][\s.]+){1,5}[A-Z](?=[\s.-]*\d{2,7}\b)"#
-    if let initialismRegex = try? NSRegularExpression(pattern: initialismPattern) {
+    if let initialismRegex {
       let range = NSRange(searchable.startIndex..<searchable.endIndex, in: searchable)
       for match in initialismRegex.matches(in: searchable, range: range).reversed() {
         guard let swiftRange = Range(match.range, in: searchable) else { continue }
@@ -135,8 +141,7 @@ actor MeetingVaultIndex {
       }
     }
 
-    let pattern = #"\b([A-Z][A-Z0-9]{1,9}?)[\s-]*(\d{2,7})\b"#
-    guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+    guard let regex = identifierRegex else { return [] }
     let range = NSRange(searchable.startIndex..<searchable.endIndex, in: searchable)
     var seen: Set<String> = []
     return regex.matches(in: searchable, range: range).compactMap { match in
@@ -417,13 +422,14 @@ struct MeetingContextSummarizer {
     }.joined(separator: "\n\n---\n\n")
   }
 
+  private static let batchSummaryRegex = try? NSRegularExpression(
+    pattern: #"^\s*CONTEXT\s+(\d+)\s*:\s*(.+?)\s*$"#,
+    options: [.anchorsMatchLines, .caseInsensitive]
+  )
+
   static func parseBatchSummaries(_ text: String, count: Int) -> [String?] {
     var result = Array<String?>(repeating: nil, count: count)
-    let pattern = #"^\s*CONTEXT\s+(\d+)\s*:\s*(.+?)\s*$"#
-    guard let regex = try? NSRegularExpression(
-      pattern: pattern,
-      options: [.anchorsMatchLines, .caseInsensitive]
-    ) else { return result }
+    guard let regex = batchSummaryRegex else { return result }
     let range = NSRange(text.startIndex..<text.endIndex, in: text)
     for match in regex.matches(in: text, range: range) {
       guard let numberRange = Range(match.range(at: 1), in: text),

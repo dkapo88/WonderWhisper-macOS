@@ -18,7 +18,6 @@ struct ScreenCaptureSnapshot: Sendable {
   let width: Int
   let height: Int
   let method: Method
-  let suggestedFilename: String
 }
 
 final class ScreenCaptureService: NSObject {

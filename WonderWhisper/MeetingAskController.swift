@@ -44,7 +44,6 @@ struct MeetingAskPreparedQuestion: Sendable {
   let request: MeetingAskRequest
   let notes: [MeetingAskNoteExcerpt]?
   let notesWarning: String?
-  let transcript: MeetingAskTranscriptContext
 }
 
 enum MeetingAskPreparation {
@@ -87,8 +86,7 @@ enum MeetingAskPreparation {
     return MeetingAskPreparedQuestion(
       request: request,
       notes: notes,
-      notesWarning: warning,
-      transcript: context.transcript
+      notesWarning: warning
     )
   }
 }

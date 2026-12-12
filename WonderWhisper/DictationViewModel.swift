@@ -499,12 +499,6 @@ final class DictationViewModel: ObservableObject {
         return max(5, min(120, v))
     }() { didSet { AppConfig.defaults.set(transcriptionTimeoutSeconds, forKey: "transcription.timeout"); updateProviders() } }
     // Audio
-    @Published var voiceProcessingEnabled: Bool = {
-        if AppConfig.defaults.object(forKey: "audio.voiceProcessing.enabled") == nil { return true }
-        return AppConfig.defaults.bool(forKey: "audio.voiceProcessing.enabled")
-    }() {
-        didSet { AppConfig.defaults.set(voiceProcessingEnabled, forKey: "audio.voiceProcessing.enabled") }
-    }
     @Published var chimeVolume: Double = Double(SoundFeedback.currentVolumeScale()) {
         didSet {
             // Ensure value is in valid range and update SoundFeedback immediately
@@ -1040,19 +1034,17 @@ final class DictationViewModel: ObservableObject {
 
     func toggle() {
         let trigger = DictationTriggerTimes()
+        // The view model is @MainActor, so this Task runs on the main actor: the state below is
+        // read and written directly, with no MainActor.run hops.
         Task {
             // Guard against rapid re-entry. The start path has a >100ms async preamble during which
             // the controller is still .idle; without this, a second press reads .idle too and spins
             // up a duplicate session that lands as a near-empty stop -> "Transcription empty".
-            let proceed = await MainActor.run { () -> Bool in
-                if self.toggleInFlight { return false }
-                self.toggleInFlight = true
-                return true
-            }
-            guard proceed else {
+            guard !toggleInFlight else {
                 AppLog.dictation.log("toggle() ignored: a toggle transition is already in flight")
                 return
             }
+            toggleInFlight = true
             defer {
                 Task { @MainActor in
                     self.toggleInFlight = false
@@ -1080,11 +1072,10 @@ final class DictationViewModel: ObservableObject {
                 await startDictationSession(promptID: SimplePromptKind.dictation.promptID, trigger: trigger)
 
             case .recording:
-                await MainActor.run { self.beginOptimisticStop() }
-                await MainActor.run { self.persistPromptLibrary() }
-                let prompt = await MainActor.run { self.userPrompt }
-                let activePrompt = await MainActor.run { self.prompts.first(where: { $0.id == self.selectedPromptID }) }
-                await controller.toggle(userPrompt: prompt, activePrompt: activePrompt, trigger: trigger)
+                beginOptimisticStop()
+                persistPromptLibrary()
+                let activePrompt = prompts.first(where: { $0.id == selectedPromptID })
+                await controller.toggle(userPrompt: userPrompt, activePrompt: activePrompt, trigger: trigger)
 
             default:
                 break
@@ -1105,13 +1096,11 @@ final class DictationViewModel: ObservableObject {
                 return
             }
 
-            // Optimistically update UI immediately for snappy visual feedback
-            await MainActor.run { self.beginOptimisticStop() }
-
-
-            let prompt = await MainActor.run { self.userPrompt }
-            let activePrompt = await MainActor.run { self.prompts.first(where: { $0.id == self.selectedPromptID }) }
-            await controller.finish(userPrompt: prompt, activePrompt: activePrompt)
+            // Optimistically update UI immediately for snappy visual feedback. Main actor already
+            // (inherited from the @MainActor view model), so no MainActor.run hops.
+            beginOptimisticStop()
+            let activePrompt = prompts.first(where: { $0.id == selectedPromptID })
+            await controller.finish(userPrompt: userPrompt, activePrompt: activePrompt)
         }
     }
 
@@ -1174,7 +1163,9 @@ final class DictationViewModel: ObservableObject {
             configuration: configuration
         )
         let started = await controller.currentState() == .recording
-        persistPromptLibrary()
+        // No persistPromptLibrary() here: a changed selection was already persisted by
+        // applySelection() above, and an unchanged one has nothing to save. Persisting after the
+        // start could also move the visible sidebar once the sync suppression has lapsed.
         endOptimisticRecordingStartup()
 
         switch dictationSessions.startFinished(session: session, started: started) {
@@ -1810,12 +1801,12 @@ final class DictationViewModel: ObservableObject {
 
     /// Editable form: an emptied Header, Rules or Footer stays empty (issue #42). Defaults are
     /// applied only when the prompt is composed, in `buildSimplePromptConfigurations()`.
-    private func sanitizedSimpleSettings(_ settings: SimplePromptSettings, for kind: SimplePromptKind) -> SimplePromptSettings {
-        SimpleModeDefaults.editableSettings(settings, for: kind)
+    private func sanitizedSimpleSettings(_ settings: SimplePromptSettings) -> SimplePromptSettings {
+        SimpleModeDefaults.editableSettings(settings)
     }
 
     private func applySimpleSettings(_ settings: SimplePromptSettings, for kind: SimplePromptKind) {
-        let sanitized = sanitizedSimpleSettings(settings, for: kind)
+        let sanitized = sanitizedSimpleSettings(settings)
         switch kind {
         case .dictation:
             guard simpleDictationSettings != sanitized else { return }
@@ -2082,7 +2073,7 @@ final class DictationViewModel: ObservableObject {
     }
 
     private func persistSimpleSettings(kind: SimplePromptKind, settings: SimplePromptSettings) {
-        let sanitized = sanitizedSimpleSettings(settings, for: kind)
+        let sanitized = sanitizedSimpleSettings(settings)
         let key = (kind == .dictation) ? SimpleDefaultsKey.dictationSettings : SimpleDefaultsKey.commandSettings
         if let data = try? JSONEncoder().encode(sanitized) {
             AppConfig.defaults.set(data, forKey: key)
@@ -2273,8 +2264,8 @@ final class DictationViewModel: ObservableObject {
     }
 
     private func configureSimpleModeState(preferredKind: SimplePromptKind? = nil) {
-        simpleDictationSettings = sanitizedSimpleSettings(simpleDictationSettings, for: .dictation)
-        simpleCommandSettings = sanitizedSimpleSettings(simpleCommandSettings, for: .command)
+        simpleDictationSettings = sanitizedSimpleSettings(simpleDictationSettings)
+        simpleCommandSettings = sanitizedSimpleSettings(simpleCommandSettings)
         llmEnabled = simpleLLMEnabled
         llmModel = simpleSelectedModel
         transcriptionModel = Self.voiceModel(
@@ -3805,7 +3796,6 @@ final class DictationViewModel: ObservableObject {
             clipboardContextEnabled: resolvedClipboardContext(for: prompt),
             selectedTextEnabled: resolvedSelectedText(for: prompt),
             activeTextFieldEnabled: resolvedActiveTextField(for: prompt),
-            screenImageEnabled: resolvedScreenImage(for: prompt),
             autoMuteEnabled: autoMuteEnabled
         )
     }
@@ -4187,14 +4177,6 @@ private extension DictationViewModel {
         return true
     }
 
-    func resolvedScreenImage(for prompt: PromptConfiguration?) -> Bool {
-        guard resolvedScreenContext(for: prompt) else { return false }
-        if let override = prompt?.includeScreenImageOverride {
-            return override
-        }
-        return false
-    }
-
     func resolvedVoiceModel(for prompt: PromptConfiguration?) -> String {
         if let override = prompt?.voiceModelOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty {
             if override == SimpleVoiceEngine.openRouterTranscription.transcriptionModel {
@@ -4252,7 +4234,7 @@ extension DictationViewModel {
                 defaults.set(upgradedData, forKey: key)
             }
             // An emptied part loads empty; its default applies when the prompt is composed.
-            return SimpleModeDefaults.editableSettings(decoded, for: kind)
+            return SimpleModeDefaults.editableSettings(decoded)
         }
         return SimpleModeDefaults.settings(for: kind)
     }

@@ -143,4 +143,47 @@ struct HistoryStoreInitialLoadTests {
 
     #expect(history.entries.isEmpty)
   }
+
+  /// Files are ranked by their modification date, read once per file with the creation date.
+  @Test func theNewestModifiedFilesAreTheOnesLoaded() async throws {
+    let folder = try Folder()
+    let limit = HistoryStore(directory: folder.url.appendingPathComponent("probe")).maxEntries
+    var written: [HistoryEntry] = []
+    for index in 0..<(limit + 3) { written.append(try folder.write(index)) }
+    // The three oldest entries get the newest files, so only modification dates rank them.
+    for (offset, entry) in written.enumerated() {
+      let file = folder.entries.appendingPathComponent("\(entry.id).json")
+      let modified = offset < 3
+        ? Date(timeIntervalSince1970: 2_000_000 + Double(offset))
+        : Date(timeIntervalSince1970: 1_000_000 + Double(offset))
+      try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+    }
+
+    let history = HistoryStore(directory: folder.url)
+    try await waitUntil { history.entries.count == limit }
+
+    let loaded = Set(history.entries.map(\.id))
+    #expect(written.prefix(3).allSatisfy { loaded.contains($0.id) })
+    #expect(loaded.count == limit)
+  }
+
+  /// Deleting removes the entry's files directly; files that are already gone are no error.
+  @Test func deleteRemovesTheEntryFilesAndToleratesMissingOnes() async throws {
+    let folder = try Folder()
+    var entry = HistoryEntry(
+      id: UUID(), date: Date(timeIntervalSince1970: 1_000),
+      transcript: "sample", output: "Sample."
+    )
+    entry.audioFilename = "missing.wav"
+    entry.screenImageFilename = "missing.png"
+    let json = folder.entries.appendingPathComponent("\(entry.id).json")
+    try JSONEncoder().encode(entry).write(to: json)
+    let history = HistoryStore(directory: folder.url)
+    try await waitUntil { history.entries.count == 1 }
+
+    history.delete(entry: entry)
+
+    #expect(history.entries.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: json.path))
+  }
 }

@@ -9,7 +9,6 @@ final class StreamingTranscriptOverlay {
   private let window: NSWindow
   private let contentView: TranscriptContentView
   private var cancellables: Set<AnyCancellable> = []
-  private weak var vm: DictationViewModel?
 
   // Track visibility state
   private var isVisible: Bool = false
@@ -17,8 +16,6 @@ final class StreamingTranscriptOverlay {
   private var errorDismissTask: Task<Void, Never>?
 
   init(viewModel: DictationViewModel) {
-    self.vm = viewModel
-
     // Create content view
     contentView = TranscriptContentView()
 

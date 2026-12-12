@@ -960,7 +960,8 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         }
         if padsInput {
             let padded = ParakeetInputPadding.paddedSampleCount(forModelSamples: samples.count)
-            samples += [Float](repeating: 0, count: padded - samples.count)
+            // Appended in place: no temporary zero-filled array.
+            samples.append(contentsOf: repeatElement(Float(0), count: padded - samples.count))
         }
         let result: ASRResult
         do {

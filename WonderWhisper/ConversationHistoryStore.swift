@@ -43,7 +43,6 @@ struct ConversationHistoryMetadata: Codable {
 // MARK: - Conversation History Store
 
 final class ConversationHistoryStore {
-    private let baseDir: URL
     private let conversationsDir: URL
     private let decoder = JSONDecoder()
     private let encoder: JSONEncoder = {
@@ -58,7 +57,6 @@ final class ConversationHistoryStore {
         let fm = FileManager.default
         let root = AppStoragePaths.appSupportRoot(fileManager: fm)
         let base = root.appendingPathComponent("ConversationHistory", isDirectory: true)
-        self.baseDir = base
         self.conversationsDir = base.appendingPathComponent("conversations", isDirectory: true)
         try? fm.createDirectory(at: self.conversationsDir, withIntermediateDirectories: true)
 

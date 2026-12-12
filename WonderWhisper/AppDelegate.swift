@@ -7,10 +7,17 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
   private(set) lazy var vm = DictationViewModel()
+  // These controllers subscribe to the view model themselves and are never read again: the
+  // delegate only holds them so they live as long as the app.
+  // periphery:ignore - only held, to keep the menu bar item alive
   private var menuBar: MenuBarController?
+  // periphery:ignore - only held, to keep the recording bar overlay alive
   private var recordingBarOverlay: RecordingBarOverlayController?
+  // periphery:ignore - only held, to keep the self-subscribing transcript overlay alive
   private var streamingTranscriptOverlay: StreamingTranscriptOverlay?
+  // periphery:ignore - only held, to keep the Beeper reply window controller alive
   private var hermesResponseWindow: HermesResponseWindowController?
+  // periphery:ignore - only held, to keep the meeting overlay alive
   private var meetingOverlay: MeetingOverlayWindowController?
 
   func applicationWillFinishLaunching(_ notification: Notification) {

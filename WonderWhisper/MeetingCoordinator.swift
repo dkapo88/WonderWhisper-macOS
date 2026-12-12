@@ -1390,10 +1390,6 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  func restoreDefaultNotePrompt() {
-    notePrompt = MeetingNoteGenerator.defaultPrompt
-  }
-
   private func updateNoteGenerationStatus(
     _ status: String,
     error: String? = nil,
@@ -2965,9 +2961,18 @@ final class MeetingCoordinator: ObservableObject {
     }
   }
 
-  private static func defaultTitle(detectedApp: String?) -> String {
+  /// Built once and never changed; locale and time zone follow the system's live, as a
+  /// formatter built per call did.
+  private static let defaultTitleFormatter: DateFormatter = {
     let formatter = DateFormatter()
+    formatter.locale = .autoupdatingCurrent
+    formatter.timeZone = .autoupdatingCurrent
     formatter.dateFormat = "EEE, d MMM • h:mm a"
+    return formatter
+  }()
+
+  private static func defaultTitle(detectedApp: String?) -> String {
+    let formatter = defaultTitleFormatter
     if let detectedApp {
       return "\(detectedApp) — \(formatter.string(from: Date()))"
     }

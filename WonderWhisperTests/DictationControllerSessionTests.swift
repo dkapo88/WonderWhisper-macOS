@@ -258,7 +258,6 @@ struct DictationControllerSessionTests {
       clipboardContextEnabled: false,
       selectedTextEnabled: false,
       activeTextFieldEnabled: false,
-      screenImageEnabled: false,
       autoMuteEnabled: false
     )
     await controller.toggle(userPrompt: "", configuration: configuration)

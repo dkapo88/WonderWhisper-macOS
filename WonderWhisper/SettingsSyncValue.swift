@@ -75,10 +75,6 @@ enum SettingsSyncValue: Equatable, Sendable {
     return SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
   }
 
-  static func fingerprint(of value: SettingsSyncValue?) -> String? {
-    value?.fingerprint
-  }
-
   private static func canonicalData(_ data: Data) -> Data {
     if let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
        let sorted = try? JSONSerialization.data(

@@ -94,6 +94,8 @@ actor MeetingSonioxAsyncRecoveryService {
   private let vocabularyProvider: @Sendable () -> VocabularySettings
   private let languageProvider: @Sendable () -> String?
   private let session: URLSession
+  /// Whether `session` was made here (and so must be invalidated here) rather than passed in.
+  private let ownsSession: Bool
 
   init(
     apiKeyProvider: @escaping @Sendable () -> String? = {
@@ -110,6 +112,7 @@ actor MeetingSonioxAsyncRecoveryService {
     self.apiKeyProvider = apiKeyProvider
     self.vocabularyProvider = vocabularyProvider
     self.languageProvider = languageProvider
+    ownsSession = session == nil
     if let session {
       self.session = session
     } else {
@@ -120,6 +123,12 @@ actor MeetingSonioxAsyncRecoveryService {
       configuration.timeoutIntervalForResource = 3_600
       self.session = URLSession(configuration: configuration)
     }
+  }
+
+  deinit {
+    // A session keeps its connection pool (and itself) alive until invalidated; let any
+    // recovery still uploading finish, then release it. A passed-in session is the caller's.
+    if ownsSession { session.finishTasksAndInvalidate() }
   }
 
   /// Recovers both sources with Soniox async. `participantNames` (the user, then the

@@ -24,12 +24,6 @@ final class MeetingMicrophoneMuteRecorder: @unchecked Sendable {
 
   private let runStart: TimeInterval
 
-  var isMuted: Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return muted
-  }
-
   func setMuted(_ muted: Bool) {
     lock.lock()
     defer { lock.unlock() }

@@ -93,8 +93,6 @@ enum MCPToken {
     return body.count == 43 && body.allSatisfy(alphabet.contains)
   }
 
-  /// The token with all but its prefix hidden, for display.
-  static func masked(_ token: String) -> String {
-    prefix + String(repeating: "•", count: 16)
-  }
+  /// A token with all but its prefix hidden, for display. It never depends on the token itself.
+  static let masked = prefix + String(repeating: "•", count: 16)
 }

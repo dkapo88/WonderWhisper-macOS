@@ -97,14 +97,39 @@ struct BeeperMessage: Equatable, Identifiable {
 }
 
 enum BeeperMessageTextFormatter {
+  // Every pattern is compiled once: `NSRegularExpression` is immutable and safe to share across
+  // threads, and these run on every Beeper message shown.
+  private static let htmlTagRegex = try? NSRegularExpression(
+    pattern: #"(?i)</?(?:p|br|div|span|strong|b|em|i|u|s|code|pre|h[1-6]|ul|ol|li|a|blockquote|hr|table|thead|tbody|tr|td|th)\b[^>]*>"#
+  )
+  /// Tag rewrites applied in order after `<code>` spans: line breaks for block tags, then
+  /// every remaining tag stripped.
+  private static let tagRewrites: [(regex: NSRegularExpression, template: String)] = [
+    (#"(?i)<br\s*/?>"#, "\n"),
+    (#"(?i)</p\s*>"#, "\n\n"),
+    (#"(?i)<p\b[^>]*>"#, ""),
+    (#"(?i)</div\s*>"#, "\n"),
+    (#"(?i)<div\b[^>]*>"#, ""),
+    (#"(?is)<[^>]+>"#, "")
+  ].compactMap { pattern, replacement in
+    (try? NSRegularExpression(pattern: pattern)).map {
+      ($0, NSRegularExpression.escapedTemplate(for: replacement))
+    }
+  }
+  private static let codeTagRegex = try? NSRegularExpression(
+    pattern: #"<code\b[^>]*>(.*?)</code>"#,
+    options: [.caseInsensitive, .dotMatchesLineSeparators]
+  )
+  private static let decimalEntityRegex = try? NSRegularExpression(pattern: #"&#(\d+);"#)
+  private static let hexEntityRegex = try? NSRegularExpression(pattern: #"&#x([0-9a-fA-F]+);"#)
+
   /// Detects a recognized HTML formatting tag (e.g. `<p>`, `<strong>`, `</code>`).
   /// Matching a known tag list avoids false positives on `a < b` or `Array<Int>`,
   /// which would otherwise be mangled by the HTML importer.
   static func containsHTMLTags(_ value: String) -> Bool {
-    value.range(
-      of: #"(?i)</?(?:p|br|div|span|strong|b|em|i|u|s|code|pre|h[1-6]|ul|ol|li|a|blockquote|hr|table|thead|tbody|tr|td|th)\b[^>]*>"#,
-      options: .regularExpression
-    ) != nil
+    guard let htmlTagRegex else { return false }
+    let range = NSRange(location: 0, length: (value as NSString).length)
+    return htmlTagRegex.firstMatch(in: value, range: range) != nil
   }
 
   static func displayText(from rawValue: String?) -> String {
@@ -113,48 +138,19 @@ enum BeeperMessageTextFormatter {
     guard !text.isEmpty else { return "" }
 
     text = replaceCodeTags(in: text)
-    text = text.replacingOccurrences(
-      of: #"(?i)<br\s*/?>"#,
-      with: "\n",
-      options: .regularExpression
-    )
-    text = text.replacingOccurrences(
-      of: #"(?i)</p\s*>"#,
-      with: "\n\n",
-      options: .regularExpression
-    )
-    text = text.replacingOccurrences(
-      of: #"(?i)<p\b[^>]*>"#,
-      with: "",
-      options: .regularExpression
-    )
-    text = text.replacingOccurrences(
-      of: #"(?i)</div\s*>"#,
-      with: "\n",
-      options: .regularExpression
-    )
-    text = text.replacingOccurrences(
-      of: #"(?i)<div\b[^>]*>"#,
-      with: "",
-      options: .regularExpression
-    )
-    text = text.replacingOccurrences(
-      of: #"(?is)<[^>]+>"#,
-      with: "",
-      options: .regularExpression
-    )
+    for rewrite in tagRewrites {
+      text = rewrite.regex.stringByReplacingMatches(
+        in: text,
+        range: NSRange(location: 0, length: (text as NSString).length),
+        withTemplate: rewrite.template
+      )
+    }
     text = decodeHTMLEntities(in: text)
     return normalizeLineBreaks(in: text)
   }
 
   private static func replaceCodeTags(in value: String) -> String {
-    let pattern = #"<code\b[^>]*>(.*?)</code>"#
-    guard let regex = try? NSRegularExpression(
-      pattern: pattern,
-      options: [.caseInsensitive, .dotMatchesLineSeparators]
-    ) else {
-      return value
-    }
+    guard let regex = codeTagRegex else { return value }
 
     let source = value as NSString
     let matches = regex.matches(
@@ -201,15 +197,15 @@ enum BeeperMessageTextFormatter {
     for (entity, replacement) in namedEntities {
       result = result.replacingOccurrences(of: entity, with: replacement)
     }
-    result = decodeNumericEntities(in: result, pattern: #"&#(\d+);"#, radix: 10)
-    result = decodeNumericEntities(in: result, pattern: #"&#x([0-9a-fA-F]+);"#, radix: 16)
+    result = decodeNumericEntities(in: result, regex: decimalEntityRegex, radix: 10)
+    result = decodeNumericEntities(in: result, regex: hexEntityRegex, radix: 16)
     return result
   }
 
   private static func decodeNumericEntities(in value: String,
-                                            pattern: String,
+                                            regex: NSRegularExpression?,
                                             radix: Int) -> String {
-    guard let regex = try? NSRegularExpression(pattern: pattern) else { return value }
+    guard let regex else { return value }
     let source = value as NSString
     let matches = regex.matches(
       in: value,

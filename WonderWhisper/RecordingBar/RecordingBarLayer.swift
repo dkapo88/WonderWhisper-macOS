@@ -331,7 +331,7 @@ final class RecordingBarLayer: CALayer {
       guide.path = line
       guide.opacity = Float(frame.guideAlpha)
     }
-    applyInk(frame, width: width, height: height)
+    applyInk(frame, width: width)
     applyNib(frame)
     applySlot(frame, width: width, height: height)
     applyControls(frame)
@@ -394,7 +394,7 @@ final class RecordingBarLayer: CALayer {
     }
   }
 
-  private func applyInk(_ frame: RecordingBarFrame, width: Double, height: Double) {
+  private func applyInk(_ frame: RecordingBarFrame, width: Double) {
     let visible = frame.inkAlpha > 0.003 && !frame.strokes.isEmpty
     inkGradient.isHidden = !visible
     glowGradient.isHidden = !visible || !palette.glows || frame.inkGlow < 0.01
@@ -569,7 +569,7 @@ final class RecordingBarLayer: CALayer {
 
   /// Hands the nib's breath to Core Animation so the host can stop its display link.
   /// `phase` is where the breath is in its cycle (0...1 of the period) right now.
-  func startBreathing(period: Double, phase: Double, base: RecordingBarFrame) {
+  func startBreathing(period: Double, phase: Double) {
     guard !breathing else { return }
     breathing = true
     let samples = 24

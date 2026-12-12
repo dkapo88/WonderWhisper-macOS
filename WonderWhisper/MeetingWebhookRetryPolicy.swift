@@ -81,13 +81,19 @@ enum MeetingWebhookRetryPolicy {
     if let seconds = Int(trimmed) {
       return seconds >= 0 ? min(TimeInterval(seconds), maximumRetryAfter) : nil
     }
+    guard let date = httpDateFormatter.date(from: trimmed) else { return nil }
+    return min(max(0, date.timeIntervalSince(now)), maximumRetryAfter)
+  }
+
+  /// HTTP-date `Retry-After` values (RFC 9110 IMF-fixdate). Built once and never changed,
+  /// so it is safe to share across deliveries.
+  private static let httpDateFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.timeZone = TimeZone(identifier: "GMT")
     formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-    guard let date = formatter.date(from: trimmed) else { return nil }
-    return min(max(0, date.timeIntervalSince(now)), maximumRetryAfter)
-  }
+    return formatter
+  }()
 
   private static let retryableURLErrorCodes: Set<URLError.Code> = [
     .timedOut,

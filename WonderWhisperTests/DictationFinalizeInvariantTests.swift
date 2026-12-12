@@ -150,7 +150,6 @@ struct DictationFinalizeInvariantTests {
         clipboardContextEnabled: false,
         selectedTextEnabled: false,
         activeTextFieldEnabled: false,
-        screenImageEnabled: false,
         autoMuteEnabled: false
       )
     )

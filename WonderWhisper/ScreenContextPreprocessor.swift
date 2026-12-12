@@ -280,26 +280,17 @@ enum ScreenContextTermExtractor {
   }
 
   private static func isVersionToken(_ token: String) -> Bool {
-    token.range(
-      of: #"^[vV]\d+(?:\.\d+)*$"#,
-      options: .regularExpression
-    ) != nil
+    matchesWhole(versionTokenRegex, token)
   }
 
   private static func isAcronymVersionToken(_ token: String) -> Bool {
-    token.range(
-      of: #"^[A-Z][A-Z0-9]{1,9}$"#,
-      options: .regularExpression
-    ) != nil
+    matchesWhole(acronymVersionRegex, token)
   }
 
   private static func isRomanNumeralNoise(_ term: String) -> Bool {
     let compact = term.replacingOccurrences(of: " ", with: "")
     guard compact.count >= 2, compact.count <= 7 else { return false }
-    return compact.range(
-      of: #"^[IVXLCDMivxlcdm]+$"#,
-      options: .regularExpression
-    ) != nil
+    return matchesWhole(romanNumeralRegex, compact)
   }
 
   private static func correctedByHint(_ term: String, correctionHints: [String]) -> String? {
@@ -341,33 +332,7 @@ enum ScreenContextTermExtractor {
   }
 
   private static func editDistance(_ lhs: String, _ rhs: String, maxDistance: Int) -> Int {
-    let left = Array(lhs)
-    let right = Array(rhs)
-    guard abs(left.count - right.count) <= maxDistance else { return maxDistance + 1 }
-    if left.isEmpty { return right.count }
-    if right.isEmpty { return left.count }
-
-    var previous = Array(0...right.count)
-    var current = Array(repeating: 0, count: right.count + 1)
-
-    for leftIndex in 1...left.count {
-      current[0] = leftIndex
-      var rowMinimum = current[0]
-      for rightIndex in 1...right.count {
-        let substitutionCost = left[leftIndex - 1] == right[rightIndex - 1] ? 0 : 1
-        current[rightIndex] = min(
-          previous[rightIndex] + 1,
-          current[rightIndex - 1] + 1,
-          previous[rightIndex - 1] + substitutionCost
-        )
-        rowMinimum = min(rowMinimum, current[rightIndex])
-      }
-
-      if rowMinimum > maxDistance { return maxDistance + 1 }
-      swap(&previous, &current)
-    }
-
-    return previous[right.count]
+    BoundedEditDistance.distance(Array(lhs), Array(rhs), maxDistance: maxDistance)
   }
 
   private static func addNamedEntities(from text: String, add: (String, Int, Int) -> Void) {
@@ -383,7 +348,7 @@ enum ScreenContextTermExtractor {
     ) { tag, range in
       guard let tag, tag == .personalName || tag == .placeName || tag == .organizationName else { return true }
       let term = String(text[range])
-      add(term, 60, text.distance(from: text.startIndex, to: range.lowerBound))
+      add(term, 60, utf16Offset(of: range.lowerBound, in: text))
       return true
     }
   }
@@ -400,14 +365,16 @@ enum ScreenContextTermExtractor {
     }
 
     let tokens = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-    var searchStart = text.startIndex
+    // Each token is a slice of `text`, so its start index is its position: walk the UTF-16
+    // offset forward token by token instead of searching for (and measuring to) every token
+    // from the start of the text, which made dense screens quadratic.
+    var lastIndex = text.startIndex
+    var lastOffset = 0
 
     for rawToken in tokens {
-      let tokenRange = text.range(of: rawToken, range: searchStart..<text.endIndex)
-      let location = tokenRange.map { text.distance(from: text.startIndex, to: $0.lowerBound) } ?? 0
-      if let upper = tokenRange?.upperBound {
-        searchStart = upper
-      }
+      lastOffset += text.utf16.distance(from: lastIndex, to: rawToken.startIndex)
+      lastIndex = rawToken.startIndex
+      let location = lastOffset
 
       let raw = String(rawToken)
       let cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`[]{}()<>"))
@@ -427,17 +394,38 @@ enum ScreenContextTermExtractor {
     flush()
   }
 
-  private static func addRegexTerms(from text: String, add: (String, Int, Int) -> Void) {
-    let patterns = [
-      #"\b[A-Z]{2,}-\d+\b"#,
-      #"\b[A-Za-z]+(?:-[A-Za-z0-9]+)+\b"#,
-      #"\b[A-Z]{2,}[A-Z0-9]*\b"#,
-      #"\b[A-Za-z]*\d[A-Za-z0-9-]*\b"#
-    ]
+  /// Term-shaped patterns (ticket keys, hyphenated names, acronyms, words with digits),
+  /// compiled once: `NSRegularExpression` is immutable and safe to share across threads.
+  private static let termRegexes: [NSRegularExpression] = [
+    #"\b[A-Z]{2,}-\d+\b"#,
+    #"\b[A-Za-z]+(?:-[A-Za-z0-9]+)+\b"#,
+    #"\b[A-Z]{2,}[A-Z0-9]*\b"#,
+    #"\b[A-Za-z]*\d[A-Za-z0-9-]*\b"#
+  ].compactMap { try? NSRegularExpression(pattern: $0) }
 
-    for pattern in patterns {
-      guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-      let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+  private static let versionTokenRegex =
+    try? NSRegularExpression(pattern: #"^[vV]\d+(?:\.\d+)*$"#)
+  private static let acronymVersionRegex =
+    try? NSRegularExpression(pattern: #"^[A-Z][A-Z0-9]{1,9}$"#)
+  private static let romanNumeralRegex =
+    try? NSRegularExpression(pattern: #"^[IVXLCDMivxlcdm]+$"#)
+
+  private static func matchesWhole(_ regex: NSRegularExpression?, _ text: String) -> Bool {
+    guard let regex else { return false }
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    return regex.firstMatch(in: text, range: range) != nil
+  }
+
+  /// The UTF-16 offset of `index`, the unit `NSRegularExpression` match locations use, so
+  /// every candidate's first-seen location is comparable. O(1) amortised on native strings
+  /// (UTF-16 breadcrumbs), unlike `String.distance`, which walks every Character from the start.
+  private static func utf16Offset(of index: String.Index, in text: String) -> Int {
+    text.utf16.distance(from: text.startIndex, to: index)
+  }
+
+  private static func addRegexTerms(from text: String, add: (String, Int, Int) -> Void) {
+    let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+    for regex in termRegexes {
       regex.enumerateMatches(in: text, range: nsRange) { match, _, _ in
         guard let match,
               let range = Range(match.range, in: text) else { return }
