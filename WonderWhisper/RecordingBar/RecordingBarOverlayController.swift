@@ -64,7 +64,7 @@ final class RecordingBarOverlayController {
       }
       .store(in: &cancellables)
 
-    viewModel.$audioLevel
+    viewModel.audioLevelPublisher
       .sink { [weak self] level in self?.barView.setLevel(level) }
       .store(in: &cancellables)
 

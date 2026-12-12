@@ -363,6 +363,11 @@ actor ParakeetTranscriptionProvider: TranscriptionProvider {
         if hadModels { loadedKind = nil }
         await releaseTdtManager()
         if hadModels { publishRuntime() }
+        // The dictation model owns the shared CTC boosting model's residency: release it too.
+        // Other providers (recovery, fallback) unload on their own idle clock and leave it.
+        if residency == .whileSelected {
+            await ParakeetCtcModelStore.shared.unload(reason: reason)
+        }
     }
 
     /// Detaches the TDT manager (Ultra or Bark Clean), then cleans it up under the TDT lock: a

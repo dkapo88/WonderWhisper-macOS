@@ -131,8 +131,22 @@ final class DictationViewModel: ObservableObject {
         toggle()
     }
     private var captureLostDuringToggle = false
-    @Published var audioLevel: Float = 0
-    @Published var sonioxPreviewText: String = ""  // Live transcript preview for Soniox streaming
+    /// Live input level (~30 Hz while recording). Deliberately not `@Published`: a published
+    /// level fired `objectWillChange` 30 times a second and re-rendered every view observing the
+    /// view model. The recording bar subscribes to `audioLevelPublisher` instead.
+    private let audioLevelSubject = CurrentValueSubject<Float, Never>(0)
+    var audioLevel: Float { audioLevelSubject.value }
+    var audioLevelPublisher: AnyPublisher<Float, Never> { audioLevelSubject.eraseToAnyPublisher() }
+    func setAudioLevel(_ level: Float) { audioLevelSubject.send(level) }
+    /// Live transcript preview for streaming engines (Soniox, xAI, Parakeet Live). Not
+    /// `@Published` for the same reason as `audioLevel`; `StreamingTranscriptOverlay` subscribes
+    /// to `sonioxPreviewTextPublisher` itself, so it updates with the main window closed.
+    private let sonioxPreviewTextSubject = CurrentValueSubject<String, Never>("")
+    var sonioxPreviewText: String { sonioxPreviewTextSubject.value }
+    var sonioxPreviewTextPublisher: AnyPublisher<String, Never> {
+        sonioxPreviewTextSubject.eraseToAnyPublisher()
+    }
+    func setSonioxPreviewText(_ text: String) { sonioxPreviewTextSubject.send(text) }
     /// Whether the current dictation captured a Parakeet Unified Live session (controller's capture).
     @Published var parakeetLiveActive = false
     /// Last user-facing dictation failure. The live preview overlay hides on stop, so without
@@ -821,7 +835,7 @@ final class DictationViewModel: ObservableObject {
         // Now that self is fully initialized, hook up level monitoring
         recorder.onLevel = { [weak self] level in
             guard let self = self else { return }
-            Task { @MainActor in self.audioLevel = level }
+            Task { @MainActor in self.setAudioLevel(level) }
         }
         dictationRecorder = recorder
         recorder.onFirstAudio = { [weak self] in
@@ -1297,7 +1311,7 @@ final class DictationViewModel: ObservableObject {
         }
         Task {
             await provider.setOnLivePreview { [weak self] text in
-                Task { @MainActor in self?.sonioxPreviewText = text }
+                Task { @MainActor in self?.setSonioxPreviewText(text) }
             }
         }
         Task {
@@ -1505,6 +1519,20 @@ final class DictationViewModel: ObservableObject {
         refreshParakeetResidency()
     }
 
+    /// Memory pressure: drops the process-wide local models that are idle. Qwen keeps a decode
+    /// in progress and frees its weights only when idle; the CTC boosting model and the meeting
+    /// diarizer are released outright (a running user keeps its own reference until done).
+    static func releaseSharedLocalModels(
+        reason: String,
+        qwen: QwenASRRuntime = .shared,
+        ctc: ParakeetCtcModelStore = .shared,
+        diarizer: MeetingOfflineDiarizerRunner = .shared
+    ) async {
+        await qwen.handleMemoryPressure()
+        await ctc.unload(reason: reason)
+        await diarizer.unload(reason: reason)
+    }
+
     private func startParakeetResidencyMonitoring() {
         // The Parakeet model picker writes `parakeet.version` straight to defaults.
         // Only the app's own defaults, and only a change to the Parakeet model or selection
@@ -1521,6 +1549,7 @@ final class DictationViewModel: ObservableObject {
         source.setEventHandler { [weak self] in
             Task { @MainActor in
                 await CohereNanoTranscriptionProvider.shared.unload(reason: "memory pressure")
+                await Self.releaseSharedLocalModels(reason: "memory pressure")
                 guard let provider = self?.dictationParakeet else { return }
                 AppLog.dictation.log("Memory pressure warning; unloading Parakeet")
                 await provider.handleMemoryPressure()
@@ -3829,7 +3858,7 @@ final class DictationViewModel: ObservableObject {
             Task {
                 await sonioxProvider.setOnPreviewUpdate { [weak self] text in
                     Task { @MainActor in
-                        self?.sonioxPreviewText = text
+                        self?.setSonioxPreviewText(text)
                     }
                 }
             }
@@ -3847,7 +3876,7 @@ final class DictationViewModel: ObservableObject {
             Task {
                 await xaiStreamingProvider.setOnPreviewUpdate { [weak self] text in
                     Task { @MainActor in
-                        self?.sonioxPreviewText = text
+                        self?.setSonioxPreviewText(text)
                     }
                 }
             }

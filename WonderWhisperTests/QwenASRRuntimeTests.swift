@@ -59,6 +59,7 @@ private final class FakeQwenLoader: QwenASREngineLoader, @unchecked Sendable {
   private var steps: [Step]
   private var calls = 0
   private var cacheClears = 0
+  private var decodeReleases = 0
   let fallbackEngine: FakeQwenEngine
 
   init(
@@ -71,6 +72,7 @@ private final class FakeQwenLoader: QwenASREngineLoader, @unchecked Sendable {
 
   var loadCalls: Int { lock.withLock { calls } }
   var cacheClearCount: Int { lock.withLock { cacheClears } }
+  var decodeReleaseCount: Int { lock.withLock { decodeReleases } }
 
   func verifyFiles(directory: URL) throws -> String { "fake" }
 
@@ -93,6 +95,11 @@ private final class FakeQwenLoader: QwenASREngineLoader, @unchecked Sendable {
 
   func clearCache() {
     lock.withLock { cacheClears += 1 }
+  }
+
+  /// Counted apart from `clearCache` so the retire counts above keep their meaning.
+  func releaseDecodeBuffers() {
+    lock.withLock { decodeReleases += 1 }
   }
 }
 
@@ -360,6 +367,60 @@ struct QwenASRRuntimeTests {
     #expect([a, b, c] == [canaryText, canaryText, canaryText])
     #expect(await runtime.loadsStarted == 2)
     #expect(await runtime.currentHealth() == .healthy, "stale failure must not mark Qwen unhealthy")
+  }
+
+  @Test func everyDecodeReleasesItsMLXBuffersAndKeepsTheWeights() async throws {
+    let engine = healthyEngine()
+    let loader = FakeQwenLoader(steps: [.engine(engine)])
+    let runtime = makeRuntime(loader: loader)
+    try await runtime.warmUp()
+    #expect(loader.decodeReleaseCount == 0, "the canary decode is part of the load")
+
+    _ = try await runtime.transcribe(samples: [0.1], language: nil, context: nil)
+    _ = try await runtime.transcribe(samples: [0.1], language: nil, context: nil)
+
+    #expect(loader.decodeReleaseCount == 2)
+    #expect(await runtime.isEngineLoaded)
+    #expect(engine.unloadCount == 0)
+  }
+
+  @Test func memoryPressureUnloadsAnIdleEngineAndTheNextDictationReloads() async throws {
+    let first = healthyEngine()
+    let second = healthyEngine()
+    let loader = FakeQwenLoader(steps: [.engine(first), .engine(second)])
+    let runtime = makeRuntime(loader: loader)
+    try await runtime.warmUp()
+
+    #expect(await runtime.handleMemoryPressure())
+    #expect(!(await runtime.isEngineLoaded))
+    #expect(first.unloadCount == 1)
+    #expect(loader.cacheClearCount == 1)
+    #expect(!(await runtime.handleMemoryPressure()), "nothing left to unload")
+
+    #expect(try await runtime.transcribe(samples: [0.1], language: nil, context: nil) == canaryText)
+    #expect(await runtime.loadsStarted == 2)
+    #expect(await runtime.currentHealth() == .healthy)
+  }
+
+  @Test func memoryPressureNeverUnloadsUnderAnInFlightDecode() async throws {
+    let engine = healthyEngine()
+    let loader = FakeQwenLoader(steps: [.engine(engine)])
+    let runtime = makeRuntime(loader: loader)
+    try await runtime.warmUp()
+    let decodeGate = DispatchSemaphore(value: 0)
+    engine.decodeGate = decodeGate
+    let dictation = Task { try await runtime.transcribe(samples: [0.1], language: nil, context: nil) }
+    #expect(await waitUntil { engine.isDecoding })
+
+    #expect(!(await runtime.handleMemoryPressure()))
+    #expect(await runtime.isEngineLoaded)
+
+    decodeGate.signal()
+    engine.decodeGate = nil
+    #expect(try await dictation.value == canaryText)
+    #expect(!engine.unloadedWhileDecoding)
+    #expect(engine.unloadCount == 0)
+    #expect(loader.decodeReleaseCount == 1)
   }
 
   @Test func idleUnloadNeverRacesInFlightDecode() async throws {

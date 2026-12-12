@@ -2,7 +2,7 @@ import Foundation
 import AVFoundation
 import OSLog
 
-/// Generates simple, clean two-tone audio feedback for recording start/stop
+/// Simple, clean two-tone audio feedback for recording start/stop
 final class SoundFeedback {
   private static let sampleRate: Double = 44100
   private static let toneDuration: Double = 0.06  // 60ms per tone - short and crisp
@@ -21,73 +21,71 @@ final class SoundFeedback {
   private static let lowFreq: Double = 600   // Low tone (E5)
   private static let highFreq: Double = 800  // High tone (G#5)
   
+  enum Chime {
+    case start, stop
+  }
+
+  /// The two chimes as 16-bit mono WAV, synthesised once per process with their base volume
+  /// built in. Playing one only rewinds a prepared player: no audio engine is started and no
+  /// thread is blocked waiting for it to finish.
+  static let startChimeWAV = makeTwoToneWAV(
+    firstFreq: lowFreq, secondFreq: highFreq, volume: startBaseVolume
+  )
+  static let stopChimeWAV = makeTwoToneWAV(
+    firstFreq: highFreq, secondFreq: lowFreq, volume: stopBaseVolume
+  )
+
+  @MainActor private static var players: [Chime: AVAudioPlayer] = [:]
+
   /// Play start sound: low → high (ascending)
+  @MainActor
   static func playStart() {
-    let vol = effectiveVolume(for: startBaseVolume)
-    AppLog.dictation.debug("Playing start chime: baseVolume=\(startBaseVolume), volumeScale=\(volumeScale), effectiveVolume=\(vol)")
-    playTwoTone(firstFreq: lowFreq, secondFreq: highFreq, volume: vol)
+    play(.start)
   }
 
   /// Play stop sound: high → low (descending)
+  @MainActor
   static func playStop() {
-    let vol = effectiveVolume(for: stopBaseVolume)
-    AppLog.dictation.debug("Playing stop chime: baseVolume=\(stopBaseVolume), volumeScale=\(volumeScale), effectiveVolume=\(vol)")
-    playTwoTone(firstFreq: highFreq, secondFreq: lowFreq, volume: vol)
+    play(.stop)
   }
 
-  private static func playTwoTone(firstFreq: Double, secondFreq: Double, volume: Float) {
-    let adjustedVolume = max(0, min(1, volume))
-    AppLog.dictation.log("Chime: adjustedVolume=\(adjustedVolume)")
-    
-    guard adjustedVolume > 0.0001 else {
-      AppLog.dictation.error("Chime: Volume too low (adjustedVolume=\(adjustedVolume)), aborting")
-      return
-    }
-
-    DispatchQueue.global(qos: .userInitiated).async {
-      AppLog.dictation.log("Chime: Starting async audio generation")
-      
-      guard let buffer = generateTwoToneBuffer(firstFreq: firstFreq, secondFreq: secondFreq, volume: adjustedVolume) else {
-        AppLog.dictation.error("Chime: Failed to generate audio buffer")
-        return
-      }
-      
-      AppLog.dictation.log("Chime: Buffer generated successfully, samples=\(buffer.frameLength)")
-
-      let player = AVAudioPlayerNode()
-      let engine = AVAudioEngine()
-
-      engine.attach(player)
-      engine.connect(player, to: engine.mainMixerNode, format: buffer.format)
-      // Explicitly connect mainMixerNode to output to ensure audio is routed to speakers
-      engine.connect(engine.mainMixerNode, to: engine.outputNode, format: buffer.format)
-
-      do {
-        AppLog.dictation.log("Chime: Starting audio engine")
-        try engine.start()
-        AppLog.dictation.log("Chime: Engine started, playing at volume \(adjustedVolume)")
-        // Set player volume to 1.0 since volume is already embedded in the buffer
-        player.volume = 1.0
-        player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
-        player.play()
-        AppLog.dictation.log("Chime: Player started")
-
-        // Keep engine alive for the duration of playback
-        let totalDuration = toneDuration * 2 + toneGap + 0.05
-        Thread.sleep(forTimeInterval: totalDuration)
-
-        player.stop()
-        engine.stop()
-        AppLog.dictation.log("Chime: Playback completed successfully")
-      } catch {
-        // Log audio engine errors for debugging
-        AppLog.dictation.error("Chime audio playback failed: \(error.localizedDescription)")
-      }
-    }
+  /// The player volume for a chime at the current volume setting, or nil when it should stay
+  /// silent (volume slider at zero).
+  static func playbackVolume(for chime: Chime, scale: Float) -> Float? {
+    let base = chime == .start ? startBaseVolume : stopBaseVolume
+    let effective = max(0, min(1, base * scale))
+    guard effective > 0.0001 else { return nil }
+    // The base volume is already in the samples; the player applies only the user's scale.
+    return clampScale(scale)
   }
 
-  private static func effectiveVolume(for baseVolume: Float) -> Float {
-    return baseVolume * volumeScale
+  @MainActor
+  @discardableResult
+  static func play(_ chime: Chime) -> Bool {
+    guard let volume = playbackVolume(for: chime, scale: volumeScale) else {
+      AppLog.dictation.debug("Chime: muted (volumeScale=\(volumeScale))")
+      return false
+    }
+    guard let player = player(for: chime) else { return false }
+    player.volume = volume
+    player.currentTime = 0
+    let started = player.play()
+    if !started { AppLog.dictation.error("Chime: playback did not start") }
+    return started
+  }
+
+  @MainActor
+  private static func player(for chime: Chime) -> AVAudioPlayer? {
+    if let player = players[chime] { return player }
+    do {
+      let player = try AVAudioPlayer(data: chime == .start ? startChimeWAV : stopChimeWAV)
+      player.prepareToPlay()
+      players[chime] = player
+      return player
+    } catch {
+      AppLog.dictation.error("Chime: could not create player: \(error.localizedDescription)")
+      return nil
+    }
   }
 
   static func setVolumeScale(_ scale: Double) {
@@ -105,51 +103,54 @@ final class SoundFeedback {
     Float(max(0.0, min(1.0, value)))
   }
   
-  private static func generateTwoToneBuffer(firstFreq: Double, secondFreq: Double, volume: Float) -> AVAudioPCMBuffer? {
-    let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)
-    guard let format = format else { return nil }
-    
-    let totalSamples = Int((toneDuration * 2 + toneGap) * sampleRate)
-    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(totalSamples)) else {
-      return nil
-    }
-    buffer.frameLength = buffer.frameCapacity
-    
-    guard let samples = buffer.floatChannelData?[0] else { return nil }
-    
-    let tone1Samples = Int(toneDuration * sampleRate)
+  /// The two tones and the gap between them as samples in -1...1.
+  static func twoToneSamples(firstFreq: Double, secondFreq: Double, volume: Float) -> [Float] {
+    let toneSamples = Int(toneDuration * sampleRate)
     let gapSamples = Int(toneGap * sampleRate)
-    let tone2Samples = Int(toneDuration * sampleRate)
-    
-    var sampleIndex = 0
-    
-    // First tone with fade in/out envelope and volume scaling
-    for i in 0..<tone1Samples {
-      let t = Double(i) / sampleRate
-      let envelope = envelopeFactor(sample: i, totalSamples: tone1Samples)
-      let value = sin(2.0 * .pi * firstFreq * t) * envelope * Double(volume)
-      samples[sampleIndex] = Float(value)
-      sampleIndex += 1
+    func tone(_ freq: Double) -> [Float] {
+      (0..<toneSamples).map { i in
+        let t = Double(i) / sampleRate
+        let envelope = envelopeFactor(sample: i, totalSamples: toneSamples)
+        return Float(sin(2.0 * .pi * freq * t) * envelope * Double(volume))
+      }
     }
-    
-    // Gap (silence)
-    for _ in 0..<gapSamples {
-      samples[sampleIndex] = 0
-      sampleIndex += 1
-    }
-    
-    // Second tone with fade in/out envelope and volume scaling
-    for i in 0..<tone2Samples {
-      let t = Double(i) / sampleRate
-      let envelope = envelopeFactor(sample: i, totalSamples: tone2Samples)
-      let value = sin(2.0 * .pi * secondFreq * t) * envelope * Double(volume)
-      samples[sampleIndex] = Float(value)
-      sampleIndex += 1
-    }
-    
-    return buffer
+    return tone(firstFreq) + [Float](repeating: 0, count: gapSamples) + tone(secondFreq)
   }
-  
+
+  static func makeTwoToneWAV(firstFreq: Double, secondFreq: Double, volume: Float) -> Data {
+    wavData(
+      samples: twoToneSamples(firstFreq: firstFreq, secondFreq: secondFreq, volume: volume),
+      sampleRate: Int(sampleRate)
+    )
+  }
+
+  /// A canonical 44-byte-header PCM WAV file: mono, 16-bit little-endian.
+  static func wavData(samples: [Float], sampleRate: Int) -> Data {
+    let bytesPerSample = 2
+    let dataSize = samples.count * bytesPerSample
+    var data = Data(capacity: 44 + dataSize)
+    func append<T: FixedWidthInteger>(_ value: T) {
+      withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+    }
+    data.append(contentsOf: Array("RIFF".utf8))
+    append(UInt32(36 + dataSize))
+    data.append(contentsOf: Array("WAVE".utf8))
+    data.append(contentsOf: Array("fmt ".utf8))
+    append(UInt32(16))                                   // fmt chunk size
+    append(UInt16(1))                                    // PCM
+    append(UInt16(1))                                    // mono
+    append(UInt32(sampleRate))
+    append(UInt32(sampleRate * bytesPerSample))          // byte rate
+    append(UInt16(bytesPerSample))                       // block align
+    append(UInt16(16))                                   // bits per sample
+    data.append(contentsOf: Array("data".utf8))
+    append(UInt32(dataSize))
+    for sample in samples {
+      append(Int16((max(-1, min(1, sample)) * Float(Int16.max)).rounded()))
+    }
+    return data
+  }
+
   /// Simple fade in/out envelope to avoid clicks and make sound smooth
   private static func envelopeFactor(sample: Int, totalSamples: Int) -> Double {
     let fadeLength = min(totalSamples / 8, Int(0.005 * sampleRate)) // 5ms fade or 1/8 of tone
