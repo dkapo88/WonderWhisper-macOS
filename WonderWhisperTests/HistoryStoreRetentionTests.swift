@@ -66,6 +66,76 @@ struct HistoryStoreRetentionTests {
     #expect(fixture.count("images") == 2)
   }
 
+  /// A stored media name that climbs out of History (`../../…`) or is absolute is never
+  /// followed: the file it names, outside History, survives retention.
+  @Test func retentionNeverDeletesAFileOutsideHistory() async throws {
+    let fixture = try Fixture(limit: 3, entries: 4)
+    defer { fixture.remove() }
+    let outside = FileManager.default.temporaryDirectory
+      .appendingPathComponent("history-sentinel-\(UUID().uuidString)")
+    try Data("keep me".utf8).write(to: outside)
+    defer { try? FileManager.default.removeItem(at: outside) }
+    // `audio/../../<name>` and `images/../../<name>` both resolve to the sentinel.
+    let climbing = "../../\(outside.lastPathComponent)"
+    let crafted = [
+      try fixture.writeOlderEntry(audio: climbing, image: climbing, secondsBefore: 10),
+      try fixture.writeOlderEntry(audio: outside.path, image: outside.path, secondsBefore: 20)
+    ]
+    let history = fixture.store()
+    try await waitUntil { history.entries.count == 3 && !history.isLoadingMore }
+
+    history.maxEntries = 2
+    try await waitUntil { fixture.count("entries") == 2 }
+    try await Task.sleep(for: .milliseconds(100))
+
+    #expect(FileManager.default.fileExists(atPath: outside.path), "a file outside History was deleted")
+    #expect(try Data(contentsOf: outside) == Data("keep me".utf8))
+    #expect(!fixture.names("entries").contains { name in crafted.contains { "\($0).json" == name } })
+  }
+
+  /// A pruned entry naming a kept entry's media in another case (one file on a case-insensitive
+  /// volume) leaves that media in place.
+  @Test func mediaKeptUnderAnotherCaseIsNotDeleted() async throws {
+    let fixture = try Fixture(limit: 3, entries: 3)
+    defer { fixture.remove() }
+    let newest = try #require(fixture.written.last)
+    let keptAudio = try #require(newest.audioFilename)
+    let keptImage = try #require(newest.screenImageFilename)
+    try fixture.writeOlderEntry(
+      audio: keptAudio.uppercased(), image: keptImage.uppercased(), secondsBefore: 10
+    )
+    let history = fixture.store()
+    try await waitUntil { history.entries.count == 3 && !history.isLoadingMore }
+
+    history.maxEntries = 1
+    try await waitUntil { fixture.count("entries") == 1 }
+    try await Task.sleep(for: .milliseconds(100))
+
+    #expect(fixture.names("audio").contains(keptAudio))
+    #expect(fixture.names("images").contains(keptImage))
+    #expect(fixture.count("audio") == 1)
+    #expect(fixture.count("images") == 1)
+  }
+
+  /// A lower limit set before the first load has published still prunes the files past it,
+  /// unloaded ones included, once the load lands.
+  @Test func aLowerLimitDuringTheFirstLoadStillPrunesUnloadedFiles() async throws {
+    let fixture = try Fixture(limit: 10, entries: 12)
+    defer { fixture.remove() }
+
+    let history = fixture.store()
+    // Still on the main actor: the first load can't have published yet.
+    history.maxEntries = 3
+    try await waitUntil { fixture.count("entries") == 3 && !history.isLoadingMore }
+    try await Task.sleep(for: .milliseconds(100))
+
+    let kept = Array(fixture.written.suffix(3))
+    #expect(history.entries.map(\.id) == kept.reversed().map(\.id))
+    #expect(Set(fixture.names("entries")) == Set(kept.map { "\($0.id).json" }))
+    #expect(Set(fixture.names("audio")) == Set(kept.compactMap(\.audioFilename)))
+    #expect(Set(fixture.names("images")) == Set(kept.compactMap(\.screenImageFilename)))
+  }
+
   // MARK: - Helpers
 
   private func waitUntil(_ condition: () -> Bool) async throws {
@@ -125,6 +195,22 @@ struct HistoryStoreRetentionTests {
         }
       }
       written = entries
+    }
+
+    /// An entry file older than every fixture entry, naming the given media, with no media of
+    /// its own written.
+    @discardableResult
+    func writeOlderEntry(audio: String, image: String, secondsBefore: Double) throws -> UUID {
+      let id = UUID()
+      let date = Date(timeIntervalSince1970: 1_700_000_000 - secondsBefore)
+      let entry = HistoryEntry(
+        id: id, date: date, transcript: "crafted", output: "Crafted.",
+        audioFilename: audio, screenImageFilename: image
+      )
+      let file = directory.appendingPathComponent("entries/\(id).json")
+      try JSONEncoder().encode(entry).write(to: file)
+      try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+      return id
     }
 
     @MainActor func store() -> HistoryStore { HistoryStore(directory: directory, defaults: defaults) }

@@ -436,6 +436,26 @@ struct RecordSyncTests {
     #expect(await b.engine.importedRecords.map(\.record) == [Note(text: "edited")])
   }
 
+  /// A `deletes.log` that can be listed but not read caches nothing: once it reads again, the
+  /// journaled delete counts even though its size, date and file number never changed.
+  @Test func anUnreadableJournalIsNotCachedAsEmpty() async throws {
+    let world = SyncWorld()
+    let a = world.mac("Mac A"), b = world.mac("Mac B")
+    let id = a.create("deleted on B")
+    _ = await a.engine.sync()
+    _ = await b.engine.sync()
+    #expect(await b.engine.importedRecords.count == 1)
+
+    #expect(b.userDelete(id))
+    let path = b.journalURL.path
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path) }
+    _ = await b.engine.importedRecords
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+
+    #expect(await b.engine.importedRecords.isEmpty)
+  }
+
   /// Imported copies live one per file beside a small index, so a change rewrites only the
   /// copies that changed, and an older build can still read the index.
   @Test func importedCopiesAreStoredOnePerFileAndOnlyChangedOnesAreRewritten() async throws {

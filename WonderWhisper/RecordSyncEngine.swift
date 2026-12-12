@@ -165,7 +165,10 @@ actor RecordSyncEngine<Local: RecordSyncLocal> {
       (attributes?[.systemFileNumber] as? NSNumber)?.stringValue
     ].map { $0 ?? "-" }
     if let journalCache, journalCache.stamp == stamp { return journalCache.ids }
-    let ids = RecordSyncJournal.read(journalURL)
+    // A read that fails (missing file, or a transient error after the stat) caches nothing, so
+    // the next call reads again; the ids already known still count, since the log only grows.
+    guard let data = try? Data(contentsOf: journalURL) else { return journalCache?.ids ?? [] }
+    let ids = RecordSyncJournal.ids(in: data)
     journalCache = (stamp, ids)
     return ids
   }
@@ -460,8 +463,12 @@ enum RecordSyncJournal {
   }
 
   static func read(_ url: URL) -> Set<UUID> {
-    // Bad bytes or lines are skipped; the valid ids around them still count.
-    let text = (try? Data(contentsOf: url)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    (try? Data(contentsOf: url)).map(ids(in:)) ?? []
+  }
+
+  /// Bad bytes or lines are skipped; the valid ids around them still count.
+  static func ids(in data: Data) -> Set<UUID> {
+    let text = String(decoding: data, as: UTF8.self)
     return Set(text.split(whereSeparator: \.isNewline).compactMap { UUID(uuidString: String($0)) })
   }
 }

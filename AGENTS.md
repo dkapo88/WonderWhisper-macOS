@@ -558,7 +558,10 @@ This repository includes Cursor-specific rules in `.cursor/rules/` covering proj
   in one parse, and rereads `deletes.log` only when its size, date or file number changed.
   `HistoryStore.enforceMaxEntries()` (on a save or a lower limit) also removes entry files past
   the limit that were never loaded, with their audio and screenshots, keeping media a retained
-  entry references; loading still never deletes.
+  entry references (case-insensitively and by file identity); loading still never deletes. A
+  media name is only followed when it is a plain file name inside History, so `../` or absolute
+  names can't reach outside it. A lower limit or save during the first load prunes once that
+  load lands. `allEntryFiles`/`currentIndex` are main-actor only; the queue scans and decodes.
 - 2026-12-12: Performance Tier 2 2A/2B (issue #176). Meeting live previews and audio levels
   publish on `MeetingCoordinator.liveTelemetry` (`MeetingLiveTelemetry`), observed only by the
   live transcript lists and the bubble's level bar, never through the coordinator's
