@@ -131,7 +131,17 @@ actor MeetingSessionStore {
     pending.recordingStartedAt = nil
     pending.endedAt = pending.endedAt ?? endedAt
     pending.errorMessage = "Discard did not finish. Choose Retry Discard to finish cleanup."
-    try save(pending)
+    do {
+      try save(pending)
+    } catch where !pending.isTranscriptLoaded {
+      // A retry after relaunch holds a summary, and the resumed run's `transcript.json` may be
+      // damaged. Discard deletes this run's content (or the whole meeting) and the checkpoint
+      // restores the earlier transcript and manifest, so record the intent without it.
+      try encoder.encode(MeetingManifestRecord(session: pending)).write(
+        to: try self.directory(for: session.id).appendingPathComponent(Self.manifestFilename),
+        options: .atomic
+      )
+    }
     guard resuming else {
       // Keep the retry manifest discoverable until every audio/sidecar file is gone.
       let directory = rootDirectory.appendingPathComponent(session.id.uuidString, isDirectory: true)
@@ -204,10 +214,10 @@ actor MeetingSessionStore {
       let previous = try decoder.decode(MeetingSession.self, from: Data(contentsOf: manifestURL))
       if previous.isTranscriptLoaded {
         try writeTranscript(previous.transcriptTokens, for: session.id, to: transcriptURL)
-      } else if fileManager.fileExists(atPath: transcriptURL.path),
-                previous.transcriptSummary.tokenCount > 0 {
+      } else if previous.transcriptSummary.tokenCount > 0 || previous.transcriptSummary.hasText {
+        // The manifest promises a transcript that is missing or damaged: keep it as it is.
         throw CocoaError(.fileReadCorruptFile, userInfo: [
-          NSLocalizedDescriptionKey: "The meeting's transcript file can't be read."
+          NSLocalizedDescriptionKey: "The meeting's transcript file is missing or can't be read."
         ])
       }
     }

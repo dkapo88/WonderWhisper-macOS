@@ -145,7 +145,9 @@ struct MeetingTranscriptStorageTests {
     #expect(try #require(await store.loadAll().first).title == "Renamed")
   }
 
-  @Test func summarySaveRefusesWhenNoGoodTranscriptCanBeFound() async throws {
+  /// A split manifest that promises tokens, with its `transcript.json` damaged or missing.
+  @Test(arguments: [false, true])
+  func summarySaveRefusesWhenNoGoodTranscriptCanBeFound(missing: Bool) async throws {
     let root = try Self.makeRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let store = MeetingSessionStore(rootDirectory: root)
@@ -154,14 +156,59 @@ struct MeetingTranscriptStorageTests {
     let folder = root.appendingPathComponent(session.id.uuidString)
     let transcriptURL = folder.appendingPathComponent("transcript.json")
     let manifestURL = folder.appendingPathComponent("manifest.json")
-    try Data("damaged".utf8).write(to: transcriptURL)
+    if missing {
+      try FileManager.default.removeItem(at: transcriptURL)
+    } else {
+      try Data("damaged".utf8).write(to: transcriptURL)
+    }
     let manifestBytes = try Data(contentsOf: manifestURL)
 
     var summary = try #require(await store.loadAll().first)
     summary.title = "Renamed"
     await #expect(throws: (any Error).self) { try await store.save(summary) }
     #expect(try Data(contentsOf: manifestURL) == manifestBytes)
-    #expect(try Data(contentsOf: transcriptURL) == Data("damaged".utf8))
+    if missing {
+      #expect(!FileManager.default.fileExists(atPath: transcriptURL.path))
+    } else {
+      #expect(try Data(contentsOf: transcriptURL) == Data("damaged".utf8))
+    }
+  }
+
+  /// Retry Discard after relaunch holds a summary and the resumed run left a damaged
+  /// `transcript.json`: the intact checkpoint still restores the earlier meeting.
+  @Test func retryDiscardRestoresTheCheckpointOverADamagedResumedTranscript() async throws {
+    let root = try Self.makeRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = MeetingSessionStore(rootDirectory: root)
+    let original = Self.meeting(tokenCount: 9)
+    try await store.save(original)
+    let folder = root.appendingPathComponent(original.id.uuidString)
+    let transcriptURL = folder.appendingPathComponent("transcript.json")
+    let manifestURL = folder.appendingPathComponent("manifest.json")
+    let earlierTranscript = try Data(contentsOf: transcriptURL)
+    let earlierManifest = try Data(contentsOf: manifestURL)
+
+    let runID = UUID()
+    try await store.beginRecording(original, runID: runID, resuming: true)
+    var resumed = original
+    resumed.status = .recording
+    resumed.transcriptTokens.append(contentsOf: Self.tokens(3, offset: 200))
+    try await store.save(resumed, runID: runID)
+    try Data("damaged by a crash".utf8).write(to: transcriptURL)
+
+    let relaunched = MeetingSessionStore(rootDirectory: root)
+    let summary = try #require(await relaunched.loadAll().first)
+    #expect(!summary.isTranscriptLoaded)
+    let restored = try #require(
+      await relaunched.discardRecording(summary, runID: runID, resuming: true)
+    )
+    #expect(restored == original)
+    #expect(try Data(contentsOf: transcriptURL) == earlierTranscript)
+    #expect(try Data(contentsOf: manifestURL) == earlierManifest)
+    #expect(try await relaunched.loadTranscript(for: original.id) == original.transcriptTokens)
+    #expect(!FileManager.default.fileExists(
+      atPath: folder.appendingPathComponent(".resume-checkpoint.json").path
+    ))
   }
 
   @Test func mcpReaderPrefersAValidTranscriptAndFallsBackToInlineTokens() async throws {
