@@ -1,8 +1,6 @@
 import Foundation
 
 struct AppConfig {
-    static let appDisplayName = "WonderWhisper"
-
     /// The one UserDefaults the app reads and writes. In a normal launch this reads and writes
     /// the app's standard domain (`suiteName: nil` is the standard search list).
     /// Under the test runner it is a scratch suite wiped at load, so unit tests running inside
@@ -131,7 +129,6 @@ struct AppConfig {
         return url
     }
 
-    static let previousAppDisplayName = "HermesWhisper"
     // Keep the Hermes-era runtime identity so an in-place rebrand preserves the user's
     // existing data, macOS privacy grants, UserDefaults, and Keychain credentials.
     static let appSupportDirectoryName = "HermesWhisper"

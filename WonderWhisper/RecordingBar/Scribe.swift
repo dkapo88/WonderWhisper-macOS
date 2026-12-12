@@ -59,9 +59,6 @@ struct Scribe {
   private var pendingOnset = 0.0
   private var startStroke = false
 
-  /// The pen rests on the writing line.
-  var restY: Double { baseline }
-
   static let substep = 1.0 / 240.0
 
   init() {}

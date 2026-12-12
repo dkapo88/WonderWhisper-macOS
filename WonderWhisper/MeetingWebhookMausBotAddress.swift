@@ -16,10 +16,9 @@ enum MeetingWebhookMausBotAddress {
 
   static let authorizationHeader = "Authorization"
 
-  /// MausBot cuts the payload it shows its automation at this many characters (UTF-16 code
-  /// units of the JSON re-indented with 2 spaces).
-  static let formattedCharacterLimit = 48_000
-  /// What WonderWhisper keeps every part under: the limit less a safety margin.
+  /// MausBot cuts the payload it shows its automation at 48,000 characters (UTF-16 code units
+  /// of the JSON re-indented with 2 spaces). WonderWhisper keeps every part under that limit
+  /// less a safety margin.
   static let formattedCharacterBudget = 47_000
 
   /// Delivery settings applied once to a new webhook when a MausBot address is recognised.

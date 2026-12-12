@@ -851,15 +851,3 @@ struct MeetingSpeakerActions {
   let dismiss: (MeetingSpeakerSuggestion) -> Void
   let suggest: () -> Void
 }
-
-extension View {
-  /// Shows only the label's icon when `iconOnly` is true; the title stays as the accessibility
-  /// label. Pair with `ViewThatFits` so a row of actions drops to icons instead of clipping.
-  @ViewBuilder func iconOnlyLabel(_ iconOnly: Bool) -> some View {
-    if iconOnly {
-      labelStyle(.iconOnly)
-    } else {
-      self
-    }
-  }
-}

@@ -346,11 +346,6 @@ enum ParakeetManager {
         #endif
     }
 
-    static func modelsPresent() -> Bool {
-        guard let dir = discoverInstalledModelDirectory() else { return false }
-        return validateModels(at: dir).ok
-    }
-
     // MARK: - Per-model helpers
 
     /// Canonical install directory for a given model under `FluidAudio/Models`.

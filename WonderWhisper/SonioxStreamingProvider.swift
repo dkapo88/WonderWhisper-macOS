@@ -207,7 +207,7 @@ actor SonioxStreamingProvider: TranscriptionProvider, DictationPreviewTranscript
   }
 
   /// Set the actual input sample rate from the audio recorder
-  /// Must be called before beginRealtime() or feedPCM16()
+  /// Must be called before beginRealtime() or enqueuePCM16()
   func setInputSampleRate(_ rate: Double) {
     inputSampleRate = rate
     AppLog.dictation.log("SonioxStreaming: Input sample rate set to \(rate) Hz")
@@ -311,11 +311,6 @@ actor SonioxStreamingProvider: TranscriptionProvider, DictationPreviewTranscript
     }
   }
 
-  /// Feed PCM16 audio data to the streaming session
-  func feedPCM16(_ data: Data) async throws {
-    await sendQueuedPCM16(data)
-  }
-
   private func sendQueuedPCM16(_ data: Data) async {
     guard isStreaming else { return }
     guard !data.isEmpty else { return }
@@ -337,7 +332,7 @@ actor SonioxStreamingProvider: TranscriptionProvider, DictationPreviewTranscript
     }
 
     guard let task = webSocketTask else {
-      AppLog.dictation.log("SonioxStreaming: feedPCM16 skipped - no WebSocket task")
+      AppLog.dictation.log("SonioxStreaming: audio send skipped - no WebSocket task")
       return
     }
 

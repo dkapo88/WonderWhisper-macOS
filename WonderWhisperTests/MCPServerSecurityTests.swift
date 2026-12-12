@@ -127,7 +127,8 @@ struct MCPServerSecurityTests {
       seen.insert(token)
     }
     #expect(seen.count == 200)
-    #expect(!MCPToken.masked("wwmcp_abcdef").contains("abcdef"))
+    #expect(MCPToken.masked.hasPrefix(MCPToken.prefix))
+    #expect(!seen.contains { MCPToken.masked.contains($0.dropFirst(MCPToken.prefix.count)) })
   }
 
   // MARK: - Failed-auth rate limit

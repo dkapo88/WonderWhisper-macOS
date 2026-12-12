@@ -143,7 +143,7 @@ struct MCPServerSettingsForm: View {
       SettingsRow("Access token", info: "Agents send it as Authorization: Bearer <token>.") {
         HStack(spacing: DesignTokens.Spacing.xSmall) {
           if let token = controller.token {
-            Text(isTokenRevealed ? token : MCPToken.masked(token))
+            Text(isTokenRevealed ? token : MCPToken.masked)
               .font(.callout.monospaced())
               .textSelection(.enabled)
               .lineLimit(1)

@@ -141,11 +141,6 @@ actor XAIStreamingTranscriptionProvider: TranscriptionProvider, DictationPreview
     audioChunkSource.send(data)
   }
 
-  func feedPCM16(_ data: Data) async throws {
-    guard let streamID = activeSessionID else { return }
-    await sendQueuedPCM16(data, streamID: streamID)
-  }
-
   /// Ends the stream and returns its transcript.
   ///
   /// Every wait in here can outlast the stream: an abort ends it (a silent clip, Escape), and

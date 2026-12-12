@@ -358,10 +358,7 @@ enum SimpleModeDefaults {
 
   /// The settings as edited and stored: an emptied Header, Rules or Footer stays empty so the
   /// editor never refills while the user types. Only the legacy screen-context tag is migrated.
-  static func editableSettings(
-    _ settings: SimplePromptSettings,
-    for kind: SimplePromptKind
-  ) -> SimplePromptSettings {
+  static func editableSettings(_ settings: SimplePromptSettings) -> SimplePromptSettings {
     var editable = settings
     editable.rules = migratingLegacyScreenContextTag(in: editable.rules)
     editable.footer = migratingLegacyScreenContextTag(in: editable.footer)
@@ -374,7 +371,7 @@ enum SimpleModeDefaults {
     _ settings: SimplePromptSettings,
     for kind: SimplePromptKind
   ) -> SimplePromptSettings {
-    var effective = editableSettings(settings, for: kind)
+    var effective = editableSettings(settings)
     if isBlank(effective.rules) {
       effective.rules = defaultRules(for: kind)
     }

@@ -165,8 +165,10 @@ actor QwenASRRuntime {
   ) -> ChunkedDecode {
     var parts: [String] = []
     for (index, range) in ranges.enumerated() {
+      // A clip short enough for one chunk is decoded as is, without copying every sample.
+      let chunk = range == samples.indices ? samples : Array(samples[range])
       let part = engine.decode(
-        samples: Array(samples[range]),
+        samples: chunk,
         language: language,
         context: context,
         maxTokens: QwenASRManager.chunkMaxTokens

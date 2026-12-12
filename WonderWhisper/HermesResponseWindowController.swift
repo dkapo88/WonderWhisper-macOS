@@ -1633,7 +1633,6 @@ private struct HermesReplyTextView: NSViewRepresentable {
     textView.textContainer?.widthTracksTextView = true
     textView.textContainerInset = NSSize(width: 2, height: 4)
     scrollView.documentView = textView
-    context.coordinator.textView = textView
     return scrollView
   }
 
@@ -1654,7 +1653,6 @@ private struct HermesReplyTextView: NSViewRepresentable {
 
   final class Coordinator: NSObject, NSTextViewDelegate {
     var text: Binding<String>
-    weak var textView: NSTextView?
 
     init(text: Binding<String>) {
       self.text = text

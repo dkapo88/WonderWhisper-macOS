@@ -180,12 +180,10 @@ public struct LLMImageAttachment {
     public let data: Data
     public let mimeType: String
     public let detail: Detail
-    public let filename: String?
 
-    public init(data: Data, mimeType: String, detail: Detail = .high, filename: String? = nil) {
+    public init(data: Data, mimeType: String, detail: Detail = .high) {
         self.data = data
         self.mimeType = mimeType
         self.detail = detail
-        self.filename = filename
     }
 }

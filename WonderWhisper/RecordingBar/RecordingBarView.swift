@@ -21,7 +21,7 @@ final class RecordingBarView: NSView {
   private var lastTick: CFTimeInterval = 0
   private var sleptAt: CFTimeInterval = 0
   private var trackingArea: NSTrackingArea?
-  private var lastMaskHeight: CGFloat = 0
+  private var lastMaskBucket = 0
   private lazy var cancelElement = ControlElement(label: "Cancel recording") { [weak self] in
     self?.onCancel?()
   }
@@ -152,8 +152,7 @@ final class RecordingBarView: NSView {
       pause()
       barLayer.startBreathing(
         period: RecordingBarModel.breathPeriod,
-        phase: (model.time / RecordingBarModel.breathPeriod).truncatingRemainder(dividingBy: 1),
-        base: model.makeFrame()
+        phase: (model.time / RecordingBarModel.breathPeriod).truncatingRemainder(dividingBy: 1)
       )
       // Only the clock needs the app now: once a second.
       let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -194,22 +193,12 @@ final class RecordingBarView: NSView {
     let size = CGSize(width: pill.width * frame.scale, height: pill.height * frame.scale)
     effectView.frame = CGRect(x: pill.midX - size.width / 2, y: top - size.height, width: size.width, height: size.height)
     effectView.alphaValue = frame.alpha
-    if abs(size.height - lastMaskHeight) > 0.25 {
-      lastMaskHeight = size.height
-      effectView.maskImage = Self.capsuleMask(height: size.height)
+    // Masks are cached per half-point; only a change of bucket swaps the image.
+    let maskBucket = RecordingBarCapsuleMask.bucket(forHeight: size.height)
+    if maskBucket != lastMaskBucket {
+      lastMaskBucket = maskBucket
+      effectView.maskImage = RecordingBarCapsuleMask.mask(height: size.height)
     }
-  }
-
-  private static func capsuleMask(height: CGFloat) -> NSImage {
-    let h = max(2, height)
-    let image = NSImage(size: NSSize(width: h + 1, height: h), flipped: false) { rect in
-      NSColor.black.setFill()
-      NSBezierPath(roundedRect: rect, xRadius: h / 2, yRadius: h / 2).fill()
-      return true
-    }
-    image.capInsets = NSEdgeInsets(top: 0, left: h / 2, bottom: 0, right: h / 2)
-    image.resizingMode = .stretch
-    return image
   }
 
   // MARK: - Pointer

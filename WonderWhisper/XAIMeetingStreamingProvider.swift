@@ -98,6 +98,9 @@ actor XAIMeetingStreamingProvider {
     guard let url = Self.websocketURL(keyterms: keyterms, language: language) else {
       throw ProviderError.invalidURL
     }
+    // One session per stream, invalidated in cleanup(); a session left by a stream that was
+    // never cleaned up is released here rather than leaking its connection pool.
+    urlSession?.invalidateAndCancel()
     let configuration = URLSessionConfiguration.default
     configuration.timeoutIntervalForRequest = 30
     let session = URLSession(configuration: configuration)

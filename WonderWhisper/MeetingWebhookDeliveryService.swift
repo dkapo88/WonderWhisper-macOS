@@ -213,16 +213,6 @@ actor MeetingWebhookDeliveryService {
     }
   }
 
-  /// When the rate-limit cooldown on `endpointID` ends, if one was recorded.
-  func rateLimitCooldown(for endpointID: UUID) -> Date? {
-    rateLimitedUntil[endpointID]
-  }
-
-  /// The time the last request to `endpointID` finished, if any (for tests and status).
-  func lastRequestEnd(for endpointID: UUID) -> Date? {
-    lastRequestEnded[endpointID]
-  }
-
   /// Failed records for parts that were never attempted.
   private func unsent(
     _ jobs: ArraySlice<MeetingWebhookDeliveryJob>,

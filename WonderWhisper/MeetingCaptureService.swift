@@ -483,22 +483,6 @@ final class MeetingCaptureService: NSObject {
     }
   }
 
-  func start(
-    directory: URL,
-    includedApplicationFamily: String?,
-    onChunk: @escaping (MeetingAudioChunk) -> Void,
-    onError: @escaping (Error) -> Void
-  ) async throws {
-    try await start(
-      directory: directory,
-      includedApplicationScope: includedApplicationFamily.map {
-        MeetingApplicationScope.knownFamily($0)
-      },
-      onChunk: onChunk,
-      onError: onError
-    )
-  }
-
   /// Resets the timeline and opens the durable writers for a new capture.
   func prepareRecording(
     directory: URL,

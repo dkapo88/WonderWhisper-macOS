@@ -650,16 +650,6 @@ actor MeetingTranscriptionService {
     return sources
   }
 
-  func markRecoveryRequired(
-    source: MeetingAudioSource,
-    fullSource: Bool = false
-  ) {
-    recoverySources.insert(source)
-    if fullSource {
-      fullRecoverySources.insert(source)
-    }
-  }
-
   private func finishParakeet() async throws {
     var failures: [String] = []
     var rescoredTexts: [(source: MeetingAudioSource, text: String)] = []

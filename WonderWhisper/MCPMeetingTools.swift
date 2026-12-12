@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The MCP server's read-only meeting tools: `list_meetings`, `get_meeting` and
 /// `search_meetings`. Meeting text is returned as data and never interpreted.
@@ -597,10 +598,7 @@ struct MCPMeetingTools: Sendable {
   }
 
   func format(_ date: Date) -> String {
-    let formatter = ISO8601DateFormatter()
-    formatter.timeZone = timeZone
-    formatter.formatOptions = [.withInternetDateTime]
-    return formatter.string(from: date)
+    DateFormats.forTimeZone(timeZone).output.string(from: date)
   }
 
   static func durationText(_ seconds: Int) -> String {
@@ -672,17 +670,9 @@ struct MCPMeetingTools: Sendable {
           text.count <= 40 else {
       throw ArgumentError(message: "`\(name)` must be an ISO 8601 date or date and time.")
     }
-    let full = ISO8601DateFormatter()
-    full.formatOptions = [.withInternetDateTime]
-    if let date = full.date(from: text) { return date }
-    full.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let date = full.date(from: text) { return date }
-    let day = DateFormatter()
-    day.calendar = Calendar(identifier: .gregorian)
-    day.locale = Locale(identifier: "en_US_POSIX")
-    day.timeZone = timeZone
-    day.dateFormat = "yyyy-MM-dd"
-    if text.count == 10, let start = day.date(from: text) {
+    if let date = DateFormats.internetDateTime.date(from: text) { return date }
+    if let date = DateFormats.fractionalInternetDateTime.date(from: text) { return date }
+    if text.count == 10, let start = DateFormats.forTimeZone(timeZone).day.date(from: text) {
       guard endOfDay else { return start }
       var calendar = Calendar(identifier: .gregorian)
       calendar.timeZone = timeZone
@@ -690,5 +680,49 @@ struct MCPMeetingTools: Sendable {
     }
     throw ArgumentError(message: "`\(name)` must be an ISO 8601 date (2026-12-01) or date "
       + "and time with offset (2026-12-01T09:00:00+08:00).")
+  }
+
+  /// Formatters are costly to build, so they are made once (per time zone where it matters)
+  /// and shared: none is changed after it is built, and Foundation's date formatters are safe
+  /// to use from several threads when they are not mutated.
+  private final class DateFormats: @unchecked Sendable {
+    /// Parsing needs no time zone: an internet date-time always carries its own offset.
+    static let internetDateTime = iso([.withInternetDateTime])
+    static let fractionalInternetDateTime = iso([.withInternetDateTime, .withFractionalSeconds])
+    private static let byTimeZone = OSAllocatedUnfairLock<[TimeZone: DateFormats]>(initialState: [:])
+
+    /// Dates written in replies, in the tools' time zone.
+    let output: ISO8601DateFormatter
+    /// Bare `yyyy-MM-dd` arguments, read as days in the tools' time zone.
+    let day: DateFormatter
+
+    private init(timeZone: TimeZone) {
+      output = Self.iso([.withInternetDateTime], timeZone: timeZone)
+      let day = DateFormatter()
+      day.calendar = Calendar(identifier: .gregorian)
+      day.locale = Locale(identifier: "en_US_POSIX")
+      day.timeZone = timeZone
+      day.dateFormat = "yyyy-MM-dd"
+      self.day = day
+    }
+
+    static func forTimeZone(_ timeZone: TimeZone) -> DateFormats {
+      byTimeZone.withLock { cache in
+        if let formats = cache[timeZone] { return formats }
+        let formats = DateFormats(timeZone: timeZone)
+        cache[timeZone] = formats
+        return formats
+      }
+    }
+
+    private static func iso(
+      _ options: ISO8601DateFormatter.Options,
+      timeZone: TimeZone? = nil
+    ) -> ISO8601DateFormatter {
+      let formatter = ISO8601DateFormatter()
+      if let timeZone { formatter.timeZone = timeZone }
+      formatter.formatOptions = options
+      return formatter
+    }
   }
 }

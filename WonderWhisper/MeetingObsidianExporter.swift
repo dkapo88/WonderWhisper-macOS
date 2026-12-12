@@ -2,6 +2,18 @@ import AppKit
 import Foundation
 
 enum MeetingObsidianExporter {
+  // Built once and never changed afterwards, which keeps sharing them thread-safe.
+  /// Front-matter `date:` (UTC internet date-time).
+  private static let isoFormatter = ISO8601DateFormatter()
+  /// Note filenames, in the user's current time zone (followed live, as a new formatter was).
+  private static let filenameFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = .autoupdatingCurrent
+    formatter.timeZone = .autoupdatingCurrent
+    formatter.dateFormat = "yyyy-MM-dd HHmm"
+    return formatter
+  }()
+
   static func export(session: MeetingSession, to folder: URL) throws -> URL {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let filename = uniqueFilename(for: session, in: folder)
@@ -15,7 +27,7 @@ enum MeetingObsidianExporter {
   /// `## Transcript` section (front matter, title, generated and manual notes stay); the
   /// section is left out structurally, never stripped from the text afterwards.
   static func document(for session: MeetingSession, includeTranscript: Bool = true) -> String {
-    let iso = ISO8601DateFormatter().string(from: session.startedAt)
+    let iso = isoFormatter.string(from: session.startedAt)
     let durationMinutes = max(1, Int((session.duration / 60).rounded()))
     let source = session.detectedApp ?? "Manual"
     let escapedTitle = yamlDoubleQuoted(session.title)
@@ -106,9 +118,7 @@ enum MeetingObsidianExporter {
   }
 
   private static func uniqueFilename(for session: MeetingSession, in folder: URL) -> String {
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd HHmm"
-    let base = "\(formatter.string(from: session.startedAt)) — \(sanitized(session.title))"
+    let base = "\(filenameFormatter.string(from: session.startedAt)) — \(sanitized(session.title))"
     var candidate = "\(base).md"
     var suffix = 2
     while FileManager.default.fileExists(

@@ -108,8 +108,6 @@ final class SettingsSyncService: ObservableObject {
   var deviceID: String { engine.deviceID }
   /// This Mac's Lamport counter: highest counter issued or accepted.
   var counter: Int64 { engine.counter }
-  /// Highest version this Mac has issued or accepted.
-  var latestVersion: SettingsSyncVersion? { engine.latest }
   /// Number of files written by this instance; lets tests prove there is no echo.
   private(set) var writeCount = 0
   /// Keys whose received values failed validation in the most recent sync.

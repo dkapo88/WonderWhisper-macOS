@@ -18,7 +18,6 @@ struct DictationConfiguration {
     var clipboardContextEnabled: Bool
     var selectedTextEnabled: Bool
     var activeTextFieldEnabled: Bool
-    var screenImageEnabled: Bool
     var autoMuteEnabled: Bool
 }
 
@@ -112,7 +111,6 @@ actor DictationController {
 
     private var llmEnabled: Bool = true
     private var screenContextEnabled: Bool = true
-    private var screenImageEnabled: Bool = false
     private var clipboardContextEnabled: Bool = false
     private var selectedTextEnabled: Bool = true
     private var activeTextFieldEnabled: Bool = true
@@ -147,7 +145,6 @@ actor DictationController {
 
     private var screenContextCaptureMode: ScreenContextCaptureMode = .image
     private var autoMuteEnabled: Bool = false
-    var autoMuteEnabledForTesting: Bool { autoMuteEnabled }
 
     /// The streaming provider instance captured at session start. Finalizing this exact
     /// instance (instead of re-reading `transcriber`) prevents a mid-session provider swap
@@ -1202,7 +1199,6 @@ actor DictationController {
         screenContextEnabled = configuration.screenContextEnabled
         screenContextCaptureMode = configuration.screenContextCaptureMode
         updateClipboardContextEnabled(configuration.clipboardContextEnabled)
-        screenImageEnabled = configuration.screenImageEnabled
         autoMuteEnabled = configuration.autoMuteEnabled
     }
 
@@ -1590,8 +1586,7 @@ actor DictationController {
                 screenAttachment = LLMImageAttachment(
                     data: data,
                     mimeType: inferredMime,
-                    detail: .high,
-                    filename: imageURL.lastPathComponent
+                    detail: .high
                 )
             }
 

@@ -111,6 +111,7 @@ final class HistoryStore: ObservableObject {
     private func loadEntryFiles() {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey]
+        let keySet = Set(keys)
         
         // Use shallow enumeration without prefetching all metadata upfront
         // This avoids the expensive I/O of reading all file metadata at once
@@ -122,17 +123,9 @@ final class HistoryStore: ObservableObject {
             // Only process JSON files
             guard fileURL.pathExtension.lowercased() == "json" else { continue }
             
-            // Get file date with lazy evaluation
-            let date: Date
-            if let values = try? fileURL.resourceValues(forKeys: Set(keys)),
-               let modDate = values.contentModificationDate {
-                date = modDate
-            } else if let values = try? fileURL.resourceValues(forKeys: Set(keys)),
-                      let creationDate = values.creationDate {
-                date = creationDate
-            } else {
-                date = .distantPast
-            }
+            // One metadata read per file serves both dates (prefetched by the enumerator).
+            let values = try? fileURL.resourceValues(forKeys: keySet)
+            let date = values?.contentModificationDate ?? values?.creationDate ?? .distantPast
             
             filesByDate.append((url: fileURL, date: date))
         }
@@ -203,11 +196,6 @@ final class HistoryStore: ObservableObject {
         isInitialized = false
         isLoadingInitial = false
         loadInitialEntries()
-    }
-
-    func load() {
-        // Legacy method - now just refreshes
-        refresh()
     }
 
     func append(fileURL: URL?,
@@ -411,15 +399,14 @@ final class HistoryStore: ObservableObject {
         let fm = FileManager.default
         // Remove JSON
         let jsonURL = entriesDir.appendingPathComponent("\(entry.id).json")
-        if fm.fileExists(atPath: jsonURL.path) { try? fm.removeItem(at: jsonURL) }
+        // removeItem fails harmlessly on a missing file, so no fileExists check first.
+        try? fm.removeItem(at: jsonURL)
         // Remove audio
         if let name = entry.audioFilename {
-            let aURL = audioDir.appendingPathComponent(name)
-            if fm.fileExists(atPath: aURL.path) { try? fm.removeItem(at: aURL) }
+            try? fm.removeItem(at: audioDir.appendingPathComponent(name))
         }
         if let imageName = entry.screenImageFilename {
-            let imgURL = imageDir.appendingPathComponent(imageName)
-            if fm.fileExists(atPath: imgURL.path) { try? fm.removeItem(at: imgURL) }
+            try? fm.removeItem(at: imageDir.appendingPathComponent(imageName))
         }
         // Update in-memory list
         entries.removeAll { $0.id == entry.id }
@@ -464,26 +451,20 @@ private extension HistoryStore {
             
             for entry in entriesToRemove {
                 // Remove JSON
+                // removeItem fails harmlessly on a missing file, so no fileExists check first.
                 let jsonURL = self.entriesDir.appendingPathComponent("\(entry.id).json")
-                if fm.fileExists(atPath: jsonURL.path) { 
-                    try? fm.removeItem(at: jsonURL)
+                if (try? fm.removeItem(at: jsonURL)) != nil {
                     filesToRemoveFromArray.append(jsonURL)
                 }
-                
+
                 // Remove audio
                 if let name = entry.audioFilename {
-                    let aURL = self.audioDir.appendingPathComponent(name)
-                    if fm.fileExists(atPath: aURL.path) { 
-                        try? fm.removeItem(at: aURL) 
-                    }
+                    try? fm.removeItem(at: self.audioDir.appendingPathComponent(name))
                 }
-                
+
                 // Remove image
                 if let imageName = entry.screenImageFilename {
-                    let imgURL = self.imageDir.appendingPathComponent(imageName)
-                    if fm.fileExists(atPath: imgURL.path) { 
-                        try? fm.removeItem(at: imgURL) 
-                    }
+                    try? fm.removeItem(at: self.imageDir.appendingPathComponent(imageName))
                 }
             }
             

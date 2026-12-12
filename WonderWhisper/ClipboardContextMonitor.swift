@@ -20,10 +20,6 @@ actor ClipboardContextMonitor {
         monitorTask?.cancel()
     }
 
-    func start() {
-        startMonitorIfNeeded()
-    }
-
     /// Polls the pasteboard (macOS has no change notification) only while enabled.
     func setMonitoringEnabled(_ enabled: Bool) async {
         defer { startMonitorIfNeeded() }

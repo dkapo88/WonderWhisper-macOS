@@ -18,7 +18,6 @@ struct MCPProtocolHandler: MCPRequestHandling {
     static let invalidRequest: Int64 = -32600
     static let methodNotFound: Int64 = -32601
     static let invalidParams: Int64 = -32602
-    static let internalError: Int64 = -32603
     static let headerMismatch: Int64 = -32020
     static let unsupportedProtocolVersion: Int64 = -32022
   }

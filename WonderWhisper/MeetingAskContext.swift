@@ -184,6 +184,16 @@ enum MeetingAskContextBuilder {
 
   /// The meeting header and transcript: title, when, who is Me and who is Them, attendees, the
   /// transcript so far and any words still being transcribed.
+  /// "Started:" in the meeting header. Built once and never changed (so safe to share);
+  /// the time zone follows the system's, as a formatter built per call did.
+  private static let startedFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_GB")
+    formatter.timeZone = .autoupdatingCurrent
+    formatter.dateFormat = "EEEE d MMMM yyyy, HH:mm"
+    return formatter
+  }()
+
   static func meetingContext(
     session: MeetingSession,
     livePreviews: [MeetingAudioSource: String] = [:],
@@ -192,9 +202,7 @@ enum MeetingAskContextBuilder {
   ) -> (text: String, transcript: MeetingAskTranscriptContext) {
     let directory = session.speakerDirectory
     let transcript = transcript(lines(for: session), budget: budget)
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_GB")
-    formatter.dateFormat = "EEEE d MMMM yyyy, HH:mm"
+    let formatter = startedFormatter
     let elapsed = MeetingCompanionStyle.elapsed(since: session.startedAt, now: now)
 
     var header = [
