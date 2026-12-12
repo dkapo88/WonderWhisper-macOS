@@ -136,6 +136,29 @@ struct HistoryStoreRetentionTests {
     #expect(Set(fixture.names("images")) == Set(kept.compactMap(\.screenImageFilename)))
   }
 
+  /// A higher limit set before the first load publishes: entry #2 (kept, not loaded yet)
+  /// shares its audio with #4 (past the limit). #4 goes; #2 and the shared audio stay.
+  @Test func mediaSharedWithAKeptEntryNotYetLoadedIsNotDeleted() async throws {
+    let fixture = try Fixture(limit: 1, entries: 4, secondNewestSharesOldestAudio: true)
+    defer { fixture.remove() }
+    // Newest first: #1 is written[3], #2 written[2], #3 written[1], #4 written[0].
+    let second = fixture.written[2], fourth = fixture.written[0]
+    let shared = try #require(second.audioFilename)
+    #expect(fourth.audioFilename == shared)
+
+    let history = fixture.store()
+    // Still on the main actor: the first load can't have published yet.
+    history.maxEntries = 3
+    try await waitUntil { fixture.count("entries") == 3 && !history.isLoadingMore }
+    try await waitUntil { history.entries.count == 3 }
+    try await Task.sleep(for: .milliseconds(100))
+
+    #expect(!fixture.names("entries").contains("\(fourth.id).json"))
+    #expect(fixture.names("entries").contains("\(second.id).json"))
+    #expect(fixture.names("audio").contains(shared), "a kept entry's audio was deleted")
+    #expect(!fixture.names("images").contains("\(fourth.id).png"))
+  }
+
   // MARK: - Helpers
 
   private func waitUntil(_ condition: () -> Bool) async throws {
@@ -153,7 +176,10 @@ struct HistoryStoreRetentionTests {
     let suiteName: String
     let written: [HistoryEntry]
 
-    init(limit: Int, entries count: Int, oldestSharesNewestAudio: Bool = false) throws {
+    init(
+      limit: Int, entries count: Int, oldestSharesNewestAudio: Bool = false,
+      secondNewestSharesOldestAudio: Bool = false
+    ) throws {
       directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("HistoryStoreRetentionTests-\(UUID().uuidString)", isDirectory: true)
       suiteName = "HistoryStoreRetentionTests-\(UUID().uuidString)"
@@ -178,6 +204,9 @@ struct HistoryStoreRetentionTests {
       }
       if oldestSharesNewestAudio, let newest = entries.last {
         entries[0].audioFilename = newest.audioFilename
+      }
+      if secondNewestSharesOldestAudio, entries.count >= 2 {
+        entries[0].audioFilename = entries[entries.count - 2].audioFilename
       }
       for (index, entry) in entries.enumerated() {
         let file = directory.appendingPathComponent("entries/\(entry.id).json")

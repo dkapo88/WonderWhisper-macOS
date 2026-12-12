@@ -457,19 +457,27 @@ private extension HistoryStore {
         let keptIDs = Set(retained.map(\.id))
         let excessIDs = Set(excess.map(\.id))
         // The listing is newest first, so files past the limit are older than every kept entry.
-        // It is only complete once the first load listed the folder; until then the unloaded
-        // files are pruned when that load lands.
-        if isLoadingInitial { pendingRetentionPrune = true }
-        let unloaded = isLoadingInitial ? [] : allEntryFiles.dropFirst(maxEntries).filter { url in
-            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else {
-                return false
-            }
+        // It is only complete once the first load listed the folder. Until then no file is
+        // removed (a kept entry not yet listed could share media); the prune runs when the load
+        // lands, and the trimmed entries' files are past the limit in that listing.
+        if isLoadingInitial {
+            pendingRetentionPrune = true
+            return
+        }
+        let id = { (url: URL) in UUID(uuidString: url.deletingPathExtension().lastPathComponent) }
+        let unloaded = allEntryFiles.dropFirst(maxEntries).filter { url in
+            guard let id = id(url) else { return false }
             return !keptIDs.contains(id) && !excessIDs.contains(id)
         }
         guard !excess.isEmpty || !unloaded.isEmpty else { return }
-        // Media a kept entry still points at is never removed, whatever the name's case.
+        // Media a kept entry still points at is never removed, whatever the name's case. Kept
+        // entries within the limit that are not loaded yet are read from disk for this.
         let keptAudio = retained.compactMap(\.audioFilename)
         let keptImages = retained.compactMap(\.screenImageFilename)
+        let keptUnloaded = allEntryFiles.prefix(maxEntries).filter { url in
+            guard let id = id(url) else { return true }
+            return !keptIDs.contains(id) && !excessIDs.contains(id)
+        }
         let entriesDir = entriesDir, audioDir = audioDir, imageDir = imageDir, baseDir = baseDir
 
         // Remove the files in the background, then drop them from the listing on the main actor.
@@ -487,13 +495,27 @@ private extension HistoryStore {
                     })
                 }
             var removedPaths: Set<String> = []
-            let keptAudioFiles = RetainedMedia(names: keptAudio, in: audioDir, under: baseDir)
-            let keptImageFiles = RetainedMedia(names: keptImages, in: imageDir, under: baseDir)
+            let keptOnDisk = keptUnloaded.map { url in
+                (try? Data(contentsOf: url)).flatMap {
+                    try? decoder.decode(HistoryEntry.self, from: $0)
+                }
+            }
+            // A kept entry that can't be read might share media: this pass removes no media.
+            let mayRemoveMedia = !keptOnDisk.contains { $0 == nil }
+            let keptAudioFiles = RetainedMedia(
+                names: keptAudio + keptOnDisk.compactMap { $0?.audioFilename }, in: audioDir,
+                under: baseDir
+            )
+            let keptImageFiles = RetainedMedia(
+                names: keptImages + keptOnDisk.compactMap { $0?.screenImageFilename }, in: imageDir,
+                under: baseDir
+            )
 
             for (file, entry) in pruned {
                 // removeItem fails harmlessly on a missing file, so no fileExists check first.
                 if (try? fm.removeItem(at: file)) != nil { removedPaths.insert(file.path) }
                 // Only a plain file name directly inside its own folder is ever removed.
+                guard mayRemoveMedia else { continue }
                 if let url = entry?.audioFilename
                     .flatMap({ Self.mediaURL($0, in: audioDir, under: baseDir) }),
                    !keptAudioFiles.contains(url) {
